@@ -34,6 +34,20 @@ class ModeSwitch(CurateTestCase):
         self.repo.curate("write")
         self.assertEqual(self.repo.mtimes(), before)
 
+    def test_a_lost_write_index_rebuilds_keeping_the_stat_cache(self) -> None:
+        """The case that prompted it: in read mode, with anything left unread,
+        rebuilding index.write fell back to a bare read-tree, and the refresh
+        after it hashed every file -- 6s in a big repository. A fetch that
+        moves the working line's upstream is what drops index.write."""
+        self.repo.curate("read")
+        for parked in (self.repo.path / ".git" / "curate").rglob("index.write"):
+            parked.unlink()
+        self.assertEqual(self.repo.curate("write").returncode, 0)
+        log = (self.repo.path / ".git" / "curate" / "log").read_text()
+        self.assertIn("note: rebuilding index.write", log)
+        self.assertNotIn("failed", log)
+        self.assertEqual(sorted(self.repo.short_status()), [])
+
     def test_unstaged_in_review_mode_is_the_review_to_do_list(self) -> None:
         self.repo.curate("read")
         self.assertEqual(sorted(self.repo.short_status()), [" M f.txt", "?? junk.txt"])

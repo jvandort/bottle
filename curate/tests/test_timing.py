@@ -73,7 +73,7 @@ class Timing(CurateTestCase):
         notes = [line for line in self.log.read_text().splitlines() if " note: " in line]
         self.assertEqual(len(notes), 2, self.log.read_text())
         self.assertRegex(notes[0], r"^    \+\d+\.\d{3}s note: rebuilding index\.write from ")
-        self.assertRegex(notes[1], r"note: read-tree -m \S+ over a copy of the live index failed, "
+        self.assertRegex(notes[1], r"note: read-tree -m -i \S+ over a copy of the live index failed, "
                                    r"exit \d+: .*resolve.*; read without it")
 
     def test_nothing_is_written_where_there_is_no_review(self) -> None:

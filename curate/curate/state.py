@@ -193,11 +193,16 @@ class Repo:
             shutil.copyfile(self.gitdir / "index", path)
         except OSError:
             pass                                 # no live index: nothing to keep
-        merged = run(["read-tree", "-m", tree], index=path)
+        # -i: this builds an index file and touches no files, so git must not
+        # check the working tree either. Without it, every entry `tree` replaces
+        # has to match its file: in read mode, where the live index is the
+        # clean line and the files the working line's, anything unread fails
+        # that, and the whole cache went with it -- a 6s switch to write mode.
+        merged = run(["read-tree", "-m", "-i", tree], index=path)
         if merged.returncode != 0:
             # An unmerged live index cannot be read over. Lose the cache, then,
             # and say so: whatever reads the working tree next hashes all of it.
-            note(f"read-tree -m {tree} over a copy of the live index failed, exit "
+            note(f"read-tree -m -i {tree} over a copy of the live index failed, exit "
                  f"{merged.returncode}: {merged.stderr.strip() or '(nothing on stderr)'}; "
                  f"read without it, so the stat cache is lost")
             path.unlink(missing_ok=True)
