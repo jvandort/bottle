@@ -58,6 +58,24 @@ class Timing(CurateTestCase):
                          [f"start --from {self.base}", "read",
                           "hook post-index-change 0 0"])
 
+    def test_a_lost_stat_cache_is_noted_however_fast(self) -> None:
+        """The case that prompted it: a read -> write switch that took 6s,
+        6.1 of them a refresh hashing the whole tree, because read-tree -m
+        had failed and the log could not say why."""
+        self.start(self.base)
+        self.curate("read")
+        for parked in self.log.parent.rglob("index.write"):
+            parked.unlink()
+        blob = self.repo.git("hash-object", "-w", "f.txt").strip()
+        subprocess.run(["git", "update-index", "--index-info"], cwd=self.repo.path, check=True,
+                       input=f"100644 {blob} 1\tunmerged.txt\n", text=True, timeout=TIMEOUT)
+        self.curate("write", slow="1000")
+        notes = [line for line in self.log.read_text().splitlines() if " note: " in line]
+        self.assertEqual(len(notes), 2, self.log.read_text())
+        self.assertRegex(notes[0], r"^    \+\d+\.\d{3}s note: rebuilding index\.write from ")
+        self.assertRegex(notes[1], r"note: read-tree -m \S+ over a copy of the live index failed, "
+                                   r"exit \d+: .*resolve.*; read without it")
+
     def test_nothing_is_written_where_there_is_no_review(self) -> None:
         """Whether .git/curate exists is how curate knows there is anything
         here, so the log must never be what creates it."""

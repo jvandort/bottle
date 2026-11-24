@@ -5,7 +5,9 @@ how long it took, and how much of that was git. A command slower than
 CURATE_SLOW seconds (default 1) also lists every subprocess it ran, in order,
 with when each started and how long it took. Time spent waiting for you to
 answer a question is listed too, but apart: it is not curate being slow. So when one feels slow, the log
-already says why, without having to reproduce it.
+already says why, without having to reproduce it. Some things are worth
+knowing however long the command took -- a fast path git refused, and why --
+and those are noted under it always (`note`).
 
 Always on, because the slow ones are the ones you did not expect. It costs a
 clock read per subprocess and one append per command. Nothing is written until
@@ -42,6 +44,13 @@ def log_into(state: Path) -> None:
 
 WAITING = ["(waiting for you)"]     # what `waiting` logs in place of a command
 LOOKUP = "(lookup)"                 # what `looked_up` logs before the name asked about
+NOTE = "note:"                      # what `note` logs before its text
+
+
+def note(text: str) -> None:
+    """Something this command should say in the log, slow or not: listed
+    where it happened, among the subprocesses, and on its own otherwise."""
+    _calls.append((time.perf_counter() - _began, 0.0, [NOTE, " ".join(text.split())]))
 
 
 @contextmanager
@@ -82,17 +91,18 @@ def entry(argv: list[str], code: int | str) -> str:
     total = time.perf_counter() - _began
     waited = sum(d for _, d, a in _calls if a is WAITING)
     lookups = [d for _, d, a in _calls if a[:1] == [LOOKUP]]
-    run = [d for _, d, a in _calls if a is not WAITING and a[:1] != [LOOKUP]]
+    run = [d for _, d, a in _calls if a is not WAITING and a[:1] not in ([LOOKUP], [NOTE])]
     when = _when.isoformat(timespec="milliseconds")
     asked = f"waited for you {waited:.3f}s; " if waited else ""
     looked = f"; lookups {sum(lookups):.3f}s in {len(lookups)}" if lookups else ""
     lines = [f"{when} pid {os.getpid()} {total:.3f}s "
              f"({asked}subprocesses {sum(run):.3f}s in {len(run)}{looked}) exit {code}: "
              f"curate {shlex.join(argv)}"]
-    if total - waited >= slow():
-        lines += [f"    +{start:.3f}s {d:.3f}s "
-                  f"{a[0] if a is WAITING else ' '.join(a) if a[:1] == [LOOKUP] else shlex.join(a)}"
-                  for start, d, a in _calls]
+    listed = total - waited >= slow()
+    lines += [f"    +{start:.3f}s {' '.join(a)}" if a[:1] == [NOTE] else
+              f"    +{start:.3f}s {d:.3f}s "
+              f"{a[0] if a is WAITING else ' '.join(a) if a[:1] == [LOOKUP] else shlex.join(a)}"
+              for start, d, a in _calls if listed or a[:1] == [NOTE]]
     return "\n".join(lines) + "\n"
 
 

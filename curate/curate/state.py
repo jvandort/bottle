@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .errors import Refused
 from .gitcmd import Objects, commit_tree, git, run
+from .timing import note
 
 VERSION = "0.1"                  # the tool version
 
@@ -158,6 +159,7 @@ class Session:
         path = self.index(mode)
         source = (self.ref if mode == "review" and self.repo.objects.rev(self.ref) else
                   self.clean if mode == "review" else self.working)
+        note(f"rebuilding {path.name} from {source}")
         tmp = path.with_suffix(".rebuilding")
         self.repo.index_of(source, tmp)
         run(["update-index", "--refresh", "-q"], index=tmp)   # non-zero is normal
@@ -191,8 +193,13 @@ class Repo:
             shutil.copyfile(self.gitdir / "index", path)
         except OSError:
             pass                                 # no live index: nothing to keep
-        if run(["read-tree", "-m", tree], index=path).returncode != 0:
-            # An unmerged live index cannot be read over. Lose the cache, then.
+        merged = run(["read-tree", "-m", tree], index=path)
+        if merged.returncode != 0:
+            # An unmerged live index cannot be read over. Lose the cache, then,
+            # and say so: whatever reads the working tree next hashes all of it.
+            note(f"read-tree -m {tree} over a copy of the live index failed, exit "
+                 f"{merged.returncode}: {merged.stderr.strip() or '(nothing on stderr)'}; "
+                 f"read without it, so the stat cache is lost")
             path.unlink(missing_ok=True)
             git("read-tree", tree, index=path)
 
