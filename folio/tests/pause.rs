@@ -610,6 +610,20 @@ fn within(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
 }
 
 #[test]
+fn a_new_thread_isnt_at_rest_for_an_older_ones_events() {
+    let mut f = Folio::new();
+    f.set("FOLIO_IDLE_SECONDS", "2");
+    f.set("FAKE_CLI_EVENT", "snapshot");
+    // An older thread of the name, its bottle's name, last at work a while ago.
+    at_work(&f);
+    std::thread::sleep(Duration::from_secs(3));
+    f.ok(&["new", "fix-it"]);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(events(&f).is_empty(), "{:?}", events(&f));
+    assert_eq!(taken(&f), None);
+}
+
+#[test]
 fn an_agent_at_rest_is_snapshotted_once_ready_and_again_only_after_more_work() {
     let f = idling("snapshot");
     // Never said it was at work: never asked.

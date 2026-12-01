@@ -4,7 +4,10 @@
 //! could make anything: any is the agent at work, and a while without one is the agent at rest.
 //!
 //! The last one is a file's time, `activity/<bottle>` in folio's home: folio serve's to write, anyone's
-//! to read, kept across folio serve's restarts.
+//! to read, kept across folio serve's restarts. A bottle's name is its thread's, so a thread made,
+//! deleted or renamed takes its file with it (forget, rename): a new thread of an old one's name
+//! would otherwise start out with that one's last event, at rest from the first, and be asked for a
+//! snapshot before its agent had done anything.
 
 use std::fs;
 use std::io;
@@ -54,6 +57,23 @@ pub fn record(bottle: &str) -> io::Result<()> {
     file.set_modified(SystemTime::now())
 }
 
+/// `bottle` has no agent's events yet: a new thread's, or none.
+pub fn forget(bottle: &str) -> io::Result<()> {
+    match fs::remove_file(path(bottle)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// `from`'s events are `to`'s: its thread was renamed. `to`'s own, an older thread's, go.
+pub fn rename(from: &str, to: &str) -> io::Result<()> {
+    forget(to)?;
+    match fs::rename(path(from), path(to)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +90,22 @@ mod tests {
         record("b").unwrap();
         assert!(last("b").unwrap() > first);
         assert_eq!(last("other"), None);
+    }
+
+    #[test]
+    fn forgotten_and_renamed_events_go_with_their_thread() {
+        let _home = crate::tempdir::isolated();
+        forget("b").unwrap();
+        record("b").unwrap();
+        forget("b").unwrap();
+        assert_eq!(last("b"), None);
+        record("old").unwrap();
+        let when = last("old").unwrap();
+        record("new").unwrap();
+        rename("old", "new").unwrap();
+        assert_eq!(last("old"), None);
+        assert_eq!(last("new"), Some(when));
+        rename("old", "new").unwrap();
+        assert_eq!(last("new"), None);
     }
 }

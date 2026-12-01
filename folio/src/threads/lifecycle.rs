@@ -77,6 +77,8 @@ pub fn create(
         },
         sidecar: None,
     };
+    // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
+    crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     make_bottle(engine, repo, &thread)?;
     let registered = (|| {
         if !is_broker {
@@ -326,6 +328,8 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
         ..thread.clone()
     };
     save(repo, &renamed, Vec::new())?;
+    crate::activity::rename(&thread.bottle, &renamed.bottle)
+        .map_err(|e| format!("{}: {e}", renamed.bottle))?;
     crate::log::log!("threads", "{}: renamed {new}", thread.name);
     Ok(renamed)
 }
@@ -364,6 +368,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     if !kept.exists() {
         fs::remove_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
+    crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: deleted", thread.name);
     Ok(())
 }
