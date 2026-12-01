@@ -196,6 +196,7 @@ dependencies = [
  "bottle-disk",
  "bottle-formats",
  "bottle-net",
+ "krun-arch",
  "libc",
  "libkrun",
  "rustix",

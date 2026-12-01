@@ -91,6 +91,8 @@ pub(super) fn create(machine: &Machine, args: &[String]) -> io::Result<()> {
     // The image's environment first: a machine's own -e overrides it.
     config.env.splice(0..0, image_env);
     (config.image, config.run) = (disks, run);
+    // Refused now, not when it's started.
+    crate::boot::room_for(config.mounts.len(), config.image.len())?;
     let mke2fs = crate::mke2fs()?;
     fs::create_dir_all(&machine.dir)?;
     let made = (|| {

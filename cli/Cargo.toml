@@ -14,6 +14,7 @@ bottle-formats.workspace = true
 bottle-net.workspace = true
 libc.workspace = true
 libkrun.workspace = true
+krun-arch.workspace = true
 rustix.workspace = true
 signal-hook.workspace = true
 serde.workspace = true

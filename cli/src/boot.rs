@@ -241,7 +241,29 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     ExitCode::from(FAILED)
 }
 
+/// The devices libkrun gives every VM of its own: a balloon, an rng and a console (its builder's
+/// attach_balloon_device, attach_rng_device and attach_console_devices, as of v1.19.8).
+const KRUN_DEVICES: usize = 3;
+
+/// Refused if a VM with `mounts` and `disks` stage disks has more devices than libkrun has
+/// interrupt lines for: each virtio device has one of its own, from IRQ_BASE to IRQ_MAX, and
+/// libkrun fails to start a VM it has run out for. On x86_64 that's 11 (5 to 15); on arm64, 128.
+pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
+    // Ours, as boot adds them: the vsock, the root, each mount, each stage disk, the machine's own.
+    let devices = KRUN_DEVICES + 1 + 1 + mounts + disks + 1;
+    let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
+    if devices > lines {
+        return Err(io::Error::other(format!(
+            "{mounts} mount(s) and an image of {disks} stage(s) make {devices} devices, and a VM \
+             here has room for {lines}: {} fewer mounts or stages",
+            devices - lines
+        )));
+    }
+    Ok(())
+}
+
 fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
+    room_for(args.mounts.len(), args.disks.len())?;
     let agent = guest_agent()?;
     let kernel = kernel()?;
     let mke2fs = crate::mke2fs()?;
@@ -489,6 +511,23 @@ mod tests {
 
     fn args(line: &str) -> Result<Args, String> {
         parse(line.split(' ').map(String::from))
+    }
+
+    #[test]
+    fn a_vm_has_room_for_as_many_devices_as_libkrun_has_lines() {
+        let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
+        // Six of its own, and three stages (an image of folio's), leave the rest for mounts.
+        let mounts = lines - 6 - 3;
+        assert!(room_for(mounts, 3).is_ok());
+        let refused = room_for(mounts + 1, 3).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!("room for {lines}: 1 fewer")),
+            "{refused}"
+        );
+        // On x86_64, two repos' mounts and three stages: all there is.
+        if cfg!(target_arch = "x86_64") {
+            assert_eq!(lines, 11);
+        }
     }
 
     #[test]

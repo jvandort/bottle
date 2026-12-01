@@ -35,6 +35,8 @@ time = { version = "0.3", default-features = false }
 # Upstream's release with this repo's patches, which `cargo xtask libkrun` makes (xtask/src/libkrun.rs
 # pins the release; xtask/libkrun has the patches).
 libkrun = { path = ".libkrun/src/libkrun", default-features = false, features = ["blk"] }
+# libkrun's own, for the interrupt lines it gives a VM's devices: no more than it builds already.
+krun-arch = { path = ".libkrun/src/arch" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
