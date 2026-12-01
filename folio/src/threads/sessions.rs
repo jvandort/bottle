@@ -19,9 +19,17 @@ use super::{TERM, Thread};
 /// bottles' messages reach its session; both checked in the bottle, at the moment the session
 /// starts. The channel isn't on Claude Code's allowlist, so it's loaded as a development channel,
 /// which Claude Code asks to confirm each time it starts.
+///
+/// Before it starts, the notes threads share (notes.rs) are brought up to the user's main, so what
+/// they approved since is what Claude reads first. Only a checkout on main, and only a fast-forward:
+/// a thread that left one elsewhere, or committed on main, keeps it as it is. Quietly, and whatever
+/// happens: Claude starts either way.
 pub(super) fn session_script(session: &str) -> &'static str {
     match session {
         CLAUDE => concat!(
+            "for notes in /repo-notes /global-notes; do ",
+            "[ \"$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)\" != main ] || ",
+            "git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ",
             "set --; ",
             // Claude keeps a directory's conversations under its path, /s and .s made -s.
             "if ls \"$HOME/.claude/projects/$(pwd | sed \"s|[/.]|-|g\")\"/*.jsonl >/dev/null 2>&1; ",

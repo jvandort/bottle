@@ -145,7 +145,15 @@ fn a_resume_makes_it_first_and_the_threads_bottle_ssh_es_to_it() {
         .iter()
         .map(|m| &m["path"])
         .collect();
-    assert_eq!(paths, [&json!("/workspace"), &json!("/notes")]);
+    assert_eq!(
+        paths,
+        [
+            &json!("/workspace"),
+            &json!("/notes"),
+            &json!("/repo-notes"),
+            &json!("/global-notes")
+        ]
+    );
     let remotes = |r: &Value| -> Vec<Value> {
         r["mounts"]
             .as_array()
@@ -162,7 +170,7 @@ fn a_resume_makes_it_first_and_the_threads_bottle_ssh_es_to_it() {
             .contains(&json!({"name": "agent", "fetch": "ns/fix-it-out", "push": "ns/fix-it-out"}))
     );
     let context = bottle["context"].as_str().unwrap();
-    assert!(context.contains("a push from there lands in this thread's lane"));
+    assert!(context.contains("A push from there lands in this thread's lane"));
     assert!(context.contains("`ssh sidecar` reaches this thread's sidecar"));
     assert!(
         context.contains("32G of memory and features `jvm:version=21`"),

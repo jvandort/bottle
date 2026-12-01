@@ -11,9 +11,10 @@
 //!     some to folio serve: its services (git: each mount's git remotes, at git.bottle.internal;
 //!     messages; the bottles running), ssh to bottles, and its credentials' hosts (see
 //!     services.rs; serve/)
-//!   - for each mount, a checkout at its path that borrows those objects via alternates. Which paths
-//!     is the bottle's creator's to say; none is special, but the first is where a shell or a
-//!     command starts (genie's home without one).
+//!   - for each mount, a checkout at its path that borrows those objects via alternates, or, for a
+//!     small repo, fetches them, so it costs the machine no mount (a VM has few on x86_64). Which
+//!     paths is the bottle's creator's to say; none is special, but the first is where a shell or
+//!     a command starts (genie's home without one).
 //!
 //! What it installs, and its memory, come from a spec its creator owns (see specs.rs). Its remotes
 //! are the ones it was created with, and nothing is registered in the repo: what the bottle pushes
@@ -38,7 +39,7 @@ mod machine;
 mod state;
 
 pub use bind::bindings;
-pub use create::{MountRequest, Order, create};
+pub use create::{MountRequest, Order, create, tracks};
 pub use machine::{abandon, delete, ensure_running, exec_command, readopt, runner_of, start};
 pub use state::{Known, State, Status, status};
 
@@ -160,9 +161,6 @@ mod tests {
                 && text.contains(specs::PERMISSIONS[1].1)
                 && !text.contains(specs::PERMISSIONS[0].1)
         );
-        let refused = "comes back 403, saying why. That's policy, not a fault: if you need it, tell the user.";
-        assert!(context_of(&bottle(&["github"], json!({}))).contains(refused));
-        assert!(!context_of(&bottle(&["tools"], json!({}))).contains(refused));
         let detached = Bottle {
             mounts: vec![Mount::new(
                 "/workspace",
@@ -170,11 +168,78 @@ mod tests {
                 None,
                 "c".repeat(40),
                 vec![],
+                false,
+                None,
             )],
             ..bottle(&[], json!({}))
         };
-        assert!(context_of(&detached).contains("checkout of `r`, at a detached commit."));
+        assert!(context_of(&detached).contains("  - `/workspace` is `r`, at a detached commit.\n"));
+        assert!(context_of(&detached).contains("\nThey have no remotes."));
+        // Each remote said once, with the repos that have it unless all do.
+        let remotes = |specs: &[&str]| {
+            specs
+                .iter()
+                .map(|s| crate::control::Remote::parse(s).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let lanes = |ns: &str| {
+            vec![
+                "host:fetch=heads".to_string(),
+                format!("agent:fetch=ns/{ns},push=ns/{ns}"),
+            ]
+        };
+        let mount = |path: &str, repo: &str, specs: Vec<String>| {
+            let specs: Vec<&str> = specs.iter().map(String::as_str).collect();
+            Mount::new(
+                path,
+                repo,
+                Some("main".into()),
+                "c".repeat(40),
+                remotes(&specs),
+                false,
+                None,
+            )
+        };
+        let two = Bottle {
+            mounts: vec![
+                mount(
+                    "/workspace",
+                    "/src/r",
+                    [vec!["origin:fetch=upstream".to_string()], lanes("t-out")].concat(),
+                ),
+                mount("/notes", "/f/t/notes", lanes("notes-out")),
+            ],
+            ..bottle(&[], json!({}))
+        };
+        let text = context_of(&two);
+        assert!(
+            text.contains(
+                "You have these repos checked out:\n  \
+                 - `/workspace` is `r`, on the `main` branch.\n  \
+                 - `/notes` is `notes`, on the `main` branch.\n\
+                 Their remotes are served by the host:\n  \
+                 - `origin` (`/workspace`) is the repo's upstream, up to date whenever you fetch. \
+                 It's read-only.\n  \
+                 - `host` has the user's own branches, as they stand in their repo. It's read-only.\n  \
+                 - `agent` has persistent branches for this bottle. Creating and fast-forwarding \
+                 branches are permitted. Pushes that rewrite history or delete branches are \
+                 forbidden."
+            ),
+            "{text}"
+        );
         assert_eq!(bottle(&[], json!({})).workdir(), "/home/genie");
+    }
+
+    #[test]
+    fn a_branch_tracks_its_namesake_on_the_remote_it_was_given() {
+        assert_eq!(
+            tracks("/notes", Some("main"), Some("agent")).unwrap(),
+            "git -C /notes config branch.main.remote agent && \
+             git -C /notes config branch.main.merge refs/heads/main"
+        );
+        // Not a detached commit, nor a branch it wasn't asked to.
+        assert_eq!(tracks("/notes", None, Some("agent")), None);
+        assert_eq!(tracks("/notes", Some("main"), None), None);
     }
 
     #[test]

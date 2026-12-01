@@ -668,7 +668,7 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// What each session runs, and the script that attaches to one (threads.rs).
-pub const CLAUDE_SESSION: &str = r#"set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[/.]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
+pub const CLAUDE_SESSION: &str = r#"for notes in /repo-notes /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[/.]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
 pub const SHELL_SESSION: &str = "exec bash -l";
 pub const ATTACH: &str = r#"attach() {
   for i in $(seq 20); do [ "$(stty size)" = "0 0" ] || { shpool attach -f "$1"; return; }; sleep 0.1; done
@@ -769,9 +769,18 @@ pub fn argv(words: &[&str]) -> Vec<String> {
 /// What a snapshot is (snapshots.rs): its files.
 pub const WORKSPACE_ARCHIVE: &str = "workspace.tar.gz";
 pub const NOTES_ARCHIVE: &str = "notes.tar.gz";
+pub const REPO_NOTES_ARCHIVE: &str = "repo-notes.tar.gz";
+pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";
 pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
 pub const WORK: &str = "work.txt";
-pub const SNAPSHOT: [&str; 4] = [WORKSPACE_ARCHIVE, NOTES_ARCHIVE, CLAUDE_ARCHIVE, WORK];
+pub const SNAPSHOT: [&str; 6] = [
+    WORKSPACE_ARCHIVE,
+    NOTES_ARCHIVE,
+    REPO_NOTES_ARCHIVE,
+    GLOBAL_NOTES_ARCHIVE,
+    CLAUDE_ARCHIVE,
+    WORK,
+];
 
 /// The start of the script that writes a workspace's archive (snapshots.rs).
 pub fn workspace_out(workspace: &str) -> String {

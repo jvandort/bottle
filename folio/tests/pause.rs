@@ -799,5 +799,6 @@ fn deleting_a_paused_thread_reads_what_would_be_lost_from_the_snapshot() {
         f.calls("delete"),
         [argv(&["delete", &f.bottle("fix-it"), "-f"])]
     );
-    assert_eq!(names(&f.thread_dir("fix-it")), ["notes"]);
+    // The notes, with nothing in them, with the rest.
+    assert!(!f.thread_dir("fix-it").exists());
 }

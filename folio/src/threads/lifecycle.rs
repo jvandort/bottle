@@ -56,6 +56,12 @@ pub fn create(
             crate::quoted(name)
         ));
     }
+    if name == notes::REPO_STORE {
+        return Err(format!(
+            "{} is where the repo's notes are kept: name the thread something else",
+            notes::REPO_STORE
+        ));
+    }
     if store::current_slot(&directory(repo, name)).is_some() {
         return Err(format!(
             "thread {name} already exists; attach with `folio claude {name}`"
@@ -103,6 +109,8 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
             repo: notes_path,
             checkout: None,
             remotes: notes::remotes(),
+            fetched: true,
+            tracks: Some(notes::PUSHED_TO.into()),
         }];
         return engine.create(&Order {
             owner: &directory(repo, &thread.name),
@@ -133,20 +141,40 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
         &notes_dir(repo, &thread.name),
         &format!("Notes of thread {}", thread.name),
     )?;
-    let repos_ = vec![
+    let mut repos_ = vec![
         Mount {
             path: WORKSPACE.into(),
             repo: repo.path.clone(),
             checkout: thread.base.clone(),
             remotes: lanes::bottle_remotes(&thread.name),
+            fetched: false,
+            tracks: None,
         },
+        // Fetched, as the shared notes are: nearly all its objects are the agent's, in the bottle
+        // already, and a snapshot keeps them; mounted, it would cost a VM one of the few devices it
+        // can have on x86_64.
         Mount {
             path: notes::MOUNT.into(),
             repo: notes_path,
             checkout: None,
             remotes: notes::remotes(),
+            fetched: true,
+            tracks: Some(notes::PUSHED_TO.into()),
         },
     ];
+    for shared in notes::shared(repo, &thread.name) {
+        repos_.push(Mount {
+            path: shared.mount.into(),
+            repo: shared.ensure()?,
+            checkout: None,
+            remotes: shared.remotes(),
+            // Small, and every thread has two: mounted, they'd cost a VM two of the few devices
+            // it can have on x86_64.
+            fetched: true,
+            // Its main is the user's, as they approved it.
+            tracks: Some(notes::APPROVED.into()),
+        });
+    }
     let mut told = String::new();
     let mut sidecar_bottle = None;
     match &thread.sidecar {
@@ -307,6 +335,12 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
             crate::quoted(new)
         ));
     }
+    if new == notes::REPO_STORE {
+        return Err(format!(
+            "{} is where the repo's notes are kept: name the thread something else",
+            notes::REPO_STORE
+        ));
+    }
     if store::current_slot(&directory(repo, new)).is_some() {
         return Err(format!("thread {new} already exists"));
     }
@@ -321,6 +355,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
         ));
     }
     lanes::rename(&repo.path, &thread.name, new)?;
+    notes::rename_shared(repo, &thread.name, new)?;
     fs::rename(directory(repo, &thread.name), directory(repo, new)).map_err(|e| e.to_string())?;
     let renamed = Thread {
         name: new.into(),
@@ -334,8 +369,9 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
     Ok(renamed)
 }
 
-/// Delete the thread: its bottle, its lane and remote, and its record and snapshot. Not its notes:
-/// they stay where they are, and a new thread of the same name finds them.
+/// Delete the thread: its bottle, its lane and remote, and its record and snapshot. Not its notes,
+/// unless there's nothing in them: they stay where they are, and a new thread of the same name finds
+/// them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     if !matches!(
         state_of(engine, repo, thread)?,
@@ -364,6 +400,9 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
             fs::remove_file(&path)
         };
         removed.map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    if kept.exists() && notes::is_empty(&kept) {
+        fs::remove_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     }
     if !kept.exists() {
         fs::remove_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

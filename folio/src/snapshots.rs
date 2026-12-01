@@ -1,7 +1,8 @@
 //! Snapshots: what a paused thread keeps of its bottle, in an archive per mount and one of Claude's.
 //!
-//! Each mount is archived the same way: `workspace.tar.gz` is /workspace, and `notes.tar.gz` /notes
-//! (a snapshot from before notes has none, and a resume then checks the notes out afresh). An
+//! Each mount is archived the same way: `workspace.tar.gz` is /workspace, `notes.tar.gz` /notes, and
+//! `repo-notes.tar.gz` and `global-notes.tar.gz` the notes it shares (a snapshot from before one of
+//! them has none, and a resume then checks it out afresh). An
 //! archive holds the checkout's `.git` (config, HEAD, the index, every ref, the stash, the reflog,
 //! the worktrees' own, and the objects the bottle made itself -- the ones it borrows from the repo
 //! through alternates aren't copied), and of the checkout and each of its worktrees, wherever it
@@ -44,6 +45,8 @@ use crate::shell::quote as q;
 
 pub const WORKSPACE_ARCHIVE: &str = "workspace.tar.gz";
 pub const NOTES_ARCHIVE: &str = "notes.tar.gz";
+pub const REPO_NOTES_ARCHIVE: &str = "repo-notes.tar.gz";
+pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";
 pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
 /// The workspace's branches and whether it had changes, as the bottle saw them at pause.
 pub const WORK: &str = "work.txt";
@@ -128,15 +131,18 @@ git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r r;
 done"#;
 
 /// Points the checkout at `path` at its bottle's objects and remotes' URLs, as bottle's status
-/// gives them.
-pub fn repoint(path: &str, objects: &str, urls: &BTreeMap<String, String>) -> String {
+/// gives them. None: its objects were fetched, so they're all in the snapshot's .git.
+pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String>) -> String {
+    let alternates = format!("{}/.git/objects/info/alternates", q(path));
     let mut lines = vec![
         "set -e".to_string(),
-        format!(
-            "echo {} > {}/.git/objects/info/alternates",
-            q(objects),
-            q(path)
-        ),
+        match objects {
+            Some(objects) => format!("echo {} > {alternates}", q(objects)),
+            // A snapshot of the checkout when it was mounted lacks what it borrowed.
+            None => {
+                format!("borrowed=; if [ -e {alternates} ]; then rm {alternates}; borrowed=1; fi")
+            }
+        },
     ];
     for (name, url) in urls {
         lines.push(format!(
@@ -144,6 +150,18 @@ pub fn repoint(path: &str, objects: &str, urls: &BTreeMap<String, String>) -> St
             p = q(path),
             n = q(name),
             u = q(url)
+        ));
+    }
+    // So it's fetched whole, as a clone would, from each remote: a fetch alone would take what's
+    // missing as there.
+    if objects.is_none() && !urls.is_empty() {
+        let fetches: Vec<String> = urls
+            .keys()
+            .map(|n| format!("git -C {} fetch -q --refetch {}", q(path), q(n)))
+            .collect();
+        lines.push(format!(
+            "if [ -n \"$borrowed\" ]; then {}; fi",
+            fetches.join("; ")
         ));
     }
     lines.join("\n")
@@ -206,9 +224,63 @@ mod tests {
             "http://git.bottle.internal/workspace/origin".to_string(),
         )]);
         assert_eq!(
-            repoint("/workspace", "/mnt/objects/workspace", &urls),
+            repoint("/workspace", Some("/mnt/objects/workspace"), &urls),
             "set -e\necho /mnt/objects/workspace > /workspace/.git/objects/info/alternates\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
         );
+        // Fetched, its objects are all its own; a snapshot from when it was mounted has them back.
+        assert!(repoint("/repo-notes", None, &BTreeMap::new()).starts_with(
+            "set -e\nborrowed=; if [ -e /repo-notes/.git/objects/info/alternates ]; then rm"
+        ));
+    }
+
+    /// The repoint of a fetched checkout, run on one whose snapshot was taken mounted.
+    #[test]
+    fn a_checkout_that_was_mounted_gets_back_what_it_borrowed() {
+        let tmp = crate::tempdir::Dir::new();
+        let (host, notes) = (tmp.path().join("host"), tmp.path().join("notes"));
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "a")
+                .env("GIT_AUTHOR_EMAIL", "a@x")
+                .env("GIT_COMMITTER_NAME", "a")
+                .env("GIT_COMMITTER_EMAIL", "a@x")
+                .output()
+                .unwrap();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).to_string(),
+            )
+        };
+        crate::tempdir::repo(&host);
+        std::fs::create_dir(&notes).unwrap();
+        assert!(git(&notes, &["init", "-q", "-b", "main"]).0);
+        let alternates = notes.join(".git/objects/info/alternates");
+        std::fs::write(
+            &alternates,
+            host.join(".git/objects").to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        let url = format!("file://{}", host.display());
+        assert!(git(&notes, &["fetch", "-q", &url, "main"]).0);
+        assert!(git(&notes, &["update-ref", "refs/heads/main", "FETCH_HEAD"]).0);
+        assert!(git(&notes, &["commit", "-q", "--allow-empty", "-m", "a note"]).0);
+        // The snapshot's alternates name the old bottle's mount, which the new one hasn't.
+        std::fs::write(&alternates, "/mnt/objects/notes\n").unwrap();
+        assert!(!git(&notes, &["log", "-q"]).0);
+        let urls = BTreeMap::from([("host".to_string(), url)]);
+        let script = repoint(&notes.to_string_lossy(), None, &urls);
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "{script}");
+        assert!(!alternates.exists());
+        assert!(git(&notes, &["fsck", "--connectivity-only"]).0);
+        assert_eq!(git(&notes, &["log", "--format=%s"]).1.lines().count(), 2);
     }
 
     #[test]

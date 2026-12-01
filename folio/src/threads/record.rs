@@ -174,9 +174,11 @@ pub(super) fn save(
 
 /// What a thread's snapshot is, in its slot: each mount's archive, Claude's, and the work found
 /// in it as it was paused.
-pub(super) const SNAPSHOT: [&str; 4] = [
+pub(super) const SNAPSHOT: [&str; 6] = [
     snapshots::WORKSPACE_ARCHIVE,
     snapshots::NOTES_ARCHIVE,
+    snapshots::REPO_NOTES_ARCHIVE,
+    snapshots::GLOBAL_NOTES_ARCHIVE,
     snapshots::CLAUDE_ARCHIVE,
     snapshots::WORK,
 ];

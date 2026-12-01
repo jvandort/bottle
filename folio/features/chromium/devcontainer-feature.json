@@ -18,7 +18,7 @@
   },
   "customizations": {
     "bottle": {
-      "context": "Playwright ${playwright} for Python is installed, with its headless Chromium, in the image: `p.chromium.launch()`. There's nothing for `playwright install` to do; anything more it fetches (headed Chromium, other browsers) takes minutes and is lost at a pause."
+      "context": "Playwright ${playwright} for Python is installed, with its headless Chromium, in the image, so `p.chromium.launch()` works as is. There's nothing for `playwright install` to do. Anything more it fetches, such as headed Chromium or other browsers, takes minutes and is lost at a pause."
     }
   }
 }

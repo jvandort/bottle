@@ -35,6 +35,10 @@ install -m 0755 bottle-event /usr/local/bin/bottle-event
 # sandbox), no confirmation before bypass mode, Opus 5.5 at medium effort, a
 # theme, no spinner tips, and the renderer.
 #
+# autoMemoryDirectory keeps Claude's auto memory in the thread's notes, which
+# every bottle folio makes has at /notes: committed and pushed with them, and
+# read in Obsidian, where under ~/.claude it was neither.
+#
 # attribution is empty for commits and pull requests, so Claude adds no
 # Co-Authored-By trailer or "Generated with" line. What a bottle commits is
 # reviewed and adopted by whoever integrates it, and the history is theirs.
@@ -60,7 +64,8 @@ cat > "$home/.claude/settings.json" <<JSON
   "theme": "$THEME",
   "tui": "$TUI",
   "spinnerTipsEnabled": false,
-  "attribution": { "commit": "", "pr": "" }
+  "attribution": { "commit": "", "pr": "" },
+  "autoMemoryDirectory": "/notes/memory"
 }
 JSON
 
@@ -101,4 +106,13 @@ JSON
 # Claude's user instructions are bottle's context for the agent, which bottle
 # writes to ~/BOTTLE.md when it creates the bottle.
 ln -sfn "$home/BOTTLE.md" "$home/.claude/CLAUDE.md"
-chown -h "$_REMOTE_USER:$_REMOTE_USER" "$home/.claude/settings.json" "$home/.claude.json" "$home/.claude/CLAUDE.md"
+
+# Claude's rules are the rules/ of the notes a thread shares (folio's
+# notes.rs): the repo's and the global. A rule loads with every session, or,
+# with paths:, when a file it names is read. A bottle without them (the
+# broker's) has links to nothing, which Claude passes over.
+install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude/rules"
+ln -sfn /repo-notes/rules "$home/.claude/rules/repo"
+ln -sfn /global-notes/rules "$home/.claude/rules/global"
+chown -h "$_REMOTE_USER:$_REMOTE_USER" "$home/.claude/settings.json" "$home/.claude.json" "$home/.claude/CLAUDE.md" \
+  "$home/.claude/rules/repo" "$home/.claude/rules/global"

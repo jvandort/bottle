@@ -4,8 +4,10 @@
 //! was made with (its arguments, environment, mounts, labels and network policy), its state, and a
 //! directory of its own beside the state file, which stands in for its disk: what runs in it runs
 //! here, in that directory, with its home there ($HOME, and /home/genie), its repos there
-//! (/workspace and /notes), and each mount's target its source here. Its repos' remotes at
-//! git.bottle.internal are empty repos of its own: it has no network.
+//! (/workspace, /notes and the shared notes), and each mount's target its source here. Its repos'
+//! remotes at git.bottle.internal are empty repos of its own: it has no network. But a repo whose
+//! objects aren't mounted, but fetched, has its branches as folio serve would serve them: its
+//! remotes fetching heads are the repo itself, as the bottle's record in $FOLIO_HOME says.
 //!
 //! An exec is recorded, with what it was given on stdin, and answered as a machine that meets the
 //! bottle contract would: the checks pass (or name what $FAKE_CLI_MISSING says is missing), the
@@ -23,6 +25,7 @@
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
 //! 3.
 
+use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -36,7 +39,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 /// Where a thread's machine has its repos, and its user's home.
-const GUEST_REPOS: [&str; 2] = ["/workspace", "/notes"];
+const GUEST_REPOS: [&str; 4] = ["/workspace", "/notes", "/repo-notes", "/global-notes"];
 const GUEST_HOME: &str = "/home/genie";
 /// Where a bottle's repos' objects are mounted: /mnt/objects/PATH for the repo at PATH.
 const OBJECTS: &str = "/mnt/objects";
@@ -433,6 +436,7 @@ fn create(name: &str, rest: &[String]) -> ExitCode {
 /// How paths in a machine are this machine's: each mount's target its source, its repos and home
 /// its directory's, its remotes at git.bottle.internal empty repos of its own.
 struct Paths {
+    name: String,
     here: PathBuf,
     /// Longest first: a path in a mount is that mount's, not one it's in.
     mounts: Vec<(String, String)>,
@@ -468,7 +472,11 @@ impl Paths {
         }
         mounts.push((GUEST_HOME.into(), here.join("home").display().to_string()));
         mounts.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
-        Paths { here, mounts }
+        Paths {
+            name: name.into(),
+            here,
+            mounts,
+        }
     }
 
     /// `arg`, its paths in the machine made this machine's: each at the start of a word, or after
@@ -507,8 +515,12 @@ impl Paths {
         out
     }
 
-    /// A remote at git.bottle.internal: an empty repo of the machine's own.
+    /// A remote at git.bottle.internal: an empty repo of the machine's own, or a fetched repo's own
+    /// branches.
     fn remote(&self, path: &str) -> String {
+        if let Some(repo) = self.fetched(path) {
+            return repo;
+        }
         let repo = self.here.join("remotes").join(format!("{path}.git"));
         if !repo.exists() {
             let _ = Command::new("git")
@@ -519,6 +531,34 @@ impl Paths {
                 .status();
         }
         repo.display().to_string()
+    }
+
+    /// The repo a remote at git.bottle.internal (`<path, less the />/<remote>`) fetches the heads
+    /// of, if it's a mount of the machine's bottle whose objects are fetched, not mounted.
+    fn fetched(&self, path: &str) -> Option<String> {
+        let (at, remote) = path.rsplit_once('/')?;
+        let home = PathBuf::from(env::var_os("FOLIO_HOME")?);
+        let record = fs::read_dir(&home)
+            .ok()?
+            .flatten()
+            .flat_map(|repo| fs::read_dir(repo.path()).into_iter().flatten().flatten())
+            .map(|thread| {
+                thread
+                    .path()
+                    .join("bottles")
+                    .join(format!("{}.json", self.name))
+            })
+            .find(|p| p.exists())?;
+        let record: Value = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+        let mount = record["mounts"]
+            .as_array()?
+            .iter()
+            .find(|m| m["at"] == at && m.get("objects").is_none_or(Value::is_null))?;
+        let fetches_heads = mount["remotes"]
+            .as_array()?
+            .iter()
+            .any(|r| r["name"] == remote && r["fetch"] == "heads");
+        fetches_heads.then(|| mount["repo"].as_str().map(String::from))?
     }
 
     /// A path here, as the machine has it.

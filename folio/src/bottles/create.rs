@@ -46,15 +46,22 @@ pub struct MountRequest {
     pub checkout: Option<String>,
     /// Remote specs.
     pub remotes: Vec<String>,
+    /// Its objects fetched over its remotes, rather than mounted: for a small repo, so it costs
+    /// the machine no device (a VM has few on x86_64; see bottle-cli's boot).
+    pub fetched: bool,
+    /// The remote whose branch of the same name the checked-out branch tracks, so `git pull` and
+    /// `git push` know where; None: it tracks nothing.
+    pub tracks: Option<String>,
 }
 
 /// Create a bottle from a spec: its features and memory, from the thread's (threads.rs).
 ///
 /// `name` is the bottle's identity (its thread's): a taken name is refused rather than numbered.
-/// Each mount is a repo whose objects are mounted and whose remotes are served, checked out at its
-/// path (a thread's /workspace and /notes; the broker's /notes alone). Nothing is registered in a
-/// repo: the thread reads what it pushes from its lane. Its machine is on `runner`. With `sidecar`,
-/// it may ssh to that bottle, as `sidecar`. Its record is kept in `owner`, its thread's directory.
+/// Each mount is a repo whose objects are mounted (or fetched) and whose remotes are served,
+/// checked out at its path (a thread's /workspace and /notes, and the notes it shares; the broker's
+/// /notes alone). Nothing is registered in a repo: the thread reads what it pushes from its lane.
+/// Its machine is on `runner`. With `sidecar`, it may ssh to that bottle, as `sidecar`. Its record
+/// is kept in `owner`, its thread's directory.
 pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     let Order {
         owner,
@@ -168,6 +175,8 @@ pub(super) fn plan_mounts(requests: &[MountRequest]) -> Result<Vec<(Mount, Repo)
             start.branch,
             start.commit,
             served,
+            request.fetched,
+            request.tracks.clone(),
         );
         planned.push((mount, repo));
     }
@@ -293,7 +302,9 @@ pub(super) fn run_machine(
     // decided as they open, by the policy its machine is made with.
     let mut mounts = Vec::new();
     for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
-        mounts.push(runner.mount(repo, &mount.objects)?);
+        if let Some(objects) = &mount.objects {
+            mounts.push(runner.mount(repo, objects)?);
+        }
     }
     runner.create(
         Create {
@@ -373,12 +384,23 @@ pub(super) fn let_in(known: &Known, bottle: &Bottle, grant: &SshGrant) -> Result
     Ok(())
 }
 
-/// Check out each mount's branch or commit at its path, borrowing its mounted objects, with its
-/// remotes; then write the context.
+/// The config that has the branch at `path` track its namesake on `remote`, if it has a branch
+/// and is asked to; the remote's branch needn't be there yet.
+pub fn tracks(path: &str, branch: Option<&str>, remote: Option<&str>) -> Option<String> {
+    let (branch, remote) = (branch?, remote?);
+    let (p, b) = (q(path), q(branch));
+    Some(format!(
+        "git -C {p} config branch.{b}.remote {r} && git -C {p} config branch.{b}.merge refs/heads/{b}",
+        r = q(remote)
+    ))
+}
+
+/// Check out each mount's branch or commit at its path, borrowing its mounted objects (or fetching
+/// them), with its remotes; then write the context.
 ///
 /// Each path is made for genie (as root: it may be anywhere), and marked a safe directory for git,
-/// whoever ends up owning it. No branch tracks anything: which remote a branch pulls from is its
-/// creator's to decide.
+/// whoever ends up owning it. Its branch tracks what its creator asked for (`tracks`), else
+/// nothing.
 pub(super) fn init_mounts(bottle: &Bottle) -> Result<(), String> {
     let paths: Vec<String> = bottle.mounts.iter().map(|m| q(&m.path)).collect();
     let paths = paths.join(" ");
@@ -406,12 +428,18 @@ pub(super) fn init_mounts(bottle: &Bottle) -> Result<(), String> {
                 format!("update-ref --no-deref HEAD {commit}")
             }
         };
-        script.push(format!(
-            "echo {} > {path}/.git/objects/info/alternates",
-            q(&mount.objects)
-        ));
-        script.push(format!("git -C {path} {point_head}"));
-        script.push(format!("git -C {path} reset -q --hard"));
+        let checkout = [
+            format!("git -C {path} {point_head}"),
+            format!("git -C {path} reset -q --hard"),
+        ];
+        // Borrowing its objects, it's checked out at once; fetching them, once they're here.
+        if let Some(objects) = &mount.objects {
+            script.push(format!(
+                "echo {} > {path}/.git/objects/info/alternates",
+                q(objects)
+            ));
+            script.extend(checkout.clone());
+        }
         let names: Vec<&str> = mount.remotes.iter().map(|r| r.name.as_str()).collect();
         for name in &names {
             script.push(format!(
@@ -429,6 +457,16 @@ pub(super) fn init_mounts(bottle: &Bottle) -> Result<(), String> {
                 "git -C {path} fetch -q --multiple {}",
                 names.join(" ")
             ));
+        }
+        if mount.objects.is_none() {
+            script.extend(checkout);
+        }
+        if let Some(tracking) = tracks(
+            &mount.path,
+            mount.branch.as_deref(),
+            mount.tracks.as_deref(),
+        ) {
+            script.push(tracking);
         }
     }
     script.push(format!(

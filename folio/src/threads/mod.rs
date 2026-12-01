@@ -59,13 +59,18 @@ pub const SHELL: &str = "shell";
 /// bottle may have no terminfo for, and which a session outlives.
 const TERM: &str = "xterm-256color";
 
-/// The paths of the thread's bottle's mounts: its repo's checkout, and its notes; the broker, its
-/// notes.
+/// The paths of the thread's bottle's mounts: its repo's checkout, its notes, and the notes it
+/// shares; the broker, its notes.
 fn mounts(thread: &Thread) -> Vec<&'static str> {
     if thread.broker {
         vec![notes::MOUNT]
     } else {
-        vec![WORKSPACE, notes::MOUNT]
+        vec![
+            WORKSPACE,
+            notes::MOUNT,
+            notes::REPO_MOUNT,
+            notes::GLOBAL_MOUNT,
+        ]
     }
 }
 
@@ -86,6 +91,6 @@ mod tests {
     #[test]
     fn a_session_runs_as_shpool_takes_it() {
         assert_eq!(session_command(SHELL), "sh -c 'exec bash -l'");
-        assert!(session_command(CLAUDE).starts_with("sh -c 'set --; if ls"));
+        assert!(session_command(CLAUDE).starts_with("sh -c 'for notes in"));
     }
 }

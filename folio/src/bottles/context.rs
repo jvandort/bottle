@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::control::{HEADS, Remote, UPSTREAM};
 use crate::{auth, features, specs};
 
-use super::{Bottle, USER};
+use super::{Bottle, Mount, USER};
 
 /// What a bottle's machine is created with: the stand-ins its features asked for, never
 /// credentials; its permissions, as BOTTLE_PERMISSIONS, so the tools that use them know to offer
@@ -42,56 +42,21 @@ pub(super) fn machine_env(
 /// this says what's there.
 pub fn context(bottle: &Bottle) -> Result<String, String> {
     let mut lines = vec![format!(
-        "# Bottle\n\nYou're `{USER}`, running in bottle `{}`: a sandboxed Linux VM with passwordless sudo.\n",
+        "# Bottle\n\nYou are `{USER}`, running in bottle `{}`, a sandboxed Linux VM with passwordless sudo.\n",
         bottle.name
     )];
-    for mount in &bottle.mounts {
-        let at = match &mount.branch {
-            Some(branch) => format!("on the `{branch}` branch"),
-            None => "at a detached commit".into(),
-        };
-        let name = Path::new(&mount.repo)
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        lines.push(format!(
-            "- `{}` is a checkout of `{name}`, {at}.",
-            mount.path
-        ));
-        if mount.remotes.is_empty() {
-            lines.push("  It has no remotes.".into());
-        } else {
-            lines.push("  Its remotes are served by the host:".into());
-            lines.extend(
-                mount
-                    .remotes
-                    .iter()
-                    .map(|r| format!("  - `{}`: {}", r.name, describe_remote(r))),
-            );
-        }
-    }
-    if bottle.mounts.is_empty() {
-        lines.push("- This bottle has no repo.".into());
-    }
+    lines.extend(repos(&bottle.mounts));
+    let mut more = Vec::new();
     for grant in &bottle.ssh {
-        lines.push(format!(
-            "- `ssh {}` reaches bottle `{}`, as `{USER}`: a shell, a command, scp, git over ssh.",
+        more.push(format!(
+            "- `ssh {}` reaches bottle `{}` as `{USER}`, for a shell, a command, scp, or git over ssh.",
             grant.name, grant.bottle
         ));
     }
-    lines.push(
-        "- The network works as usual, DNS included. Every connection is decided by\n  the host: private \
-         addresses are blocked, and a refused one is reset. Your repos' remotes are at \
-         `git.bottle.internal`."
-            .into(),
-    );
     let resolved = features::resolve(&bottle.features)?;
-    if resolved.iter().any(|f| !f.credentials.is_empty()) {
-        lines.push(
-            "- A credential the host attaches goes only where its feature allows: a request it refuses\n  \
-             comes back 403, saying why. That's policy, not a fault: if you need it, tell the user."
-                .into(),
-        );
+    if !more.is_empty() {
+        lines.push(String::new());
+        lines.extend(more);
     }
     // What the spec permits it beyond every bottle, by specs::PERMISSIONS' own word on each.
     let permissions = bottle.permissions();
@@ -124,16 +89,66 @@ pub fn context(bottle: &Bottle) -> Result<String, String> {
     })
 }
 
+/// The bottle's repos, each a line, then their remotes, each said once, with the repos that have it
+/// unless all do: a bottle's repos are mostly served alike, and an agent told the same thing per
+/// repo reads it once per repo.
+fn repos(mounts: &[Mount]) -> Vec<String> {
+    if mounts.is_empty() {
+        return vec!["This bottle has no repo.".into()];
+    }
+    let mut lines = vec!["You have these repos checked out:".to_string()];
+    for mount in mounts {
+        let at = match &mount.branch {
+            Some(branch) => format!("on the `{branch}` branch"),
+            None => "at a detached commit".into(),
+        };
+        let name = Path::new(&mount.repo)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        lines.push(format!("  - `{}` is `{name}`, {at}.", mount.path));
+    }
+    // Each remote by its name and what it is, in the order first met, with the repos that have it.
+    let mut remotes: Vec<(String, String, Vec<&str>)> = Vec::new();
+    for mount in mounts {
+        for remote in &mount.remotes {
+            let said = describe_remote(remote);
+            match remotes
+                .iter_mut()
+                .find(|(name, what, _)| *name == remote.name && *what == said)
+            {
+                Some((_, _, paths)) => paths.push(&mount.path),
+                None => remotes.push((remote.name.clone(), said, vec![&mount.path])),
+            }
+        }
+    }
+    if remotes.is_empty() {
+        lines.push("They have no remotes.".into());
+        return lines;
+    }
+    lines.push("Their remotes are served by the host:".into());
+    for (name, what, paths) in remotes {
+        let which = if paths.len() == mounts.len() {
+            String::new()
+        } else {
+            let paths: Vec<String> = paths.iter().map(|p| format!("`{p}`")).collect();
+            format!(" ({})", paths.join(", "))
+        };
+        lines.push(format!("  - `{name}`{which} {what}"));
+    }
+    lines
+}
+
 pub(super) fn describe_remote(remote: &Remote) -> String {
     let what = if remote.fetch == UPSTREAM {
-        "the repo's upstream, up to date whenever you fetch."
+        "is the repo's upstream, up to date whenever you fetch."
     } else if remote.fetch == HEADS {
-        "the user's own branches, as they stand in their repo."
+        "has the user's own branches, as they stand in their repo."
     } else {
-        "refs the host keeps for this bottle."
+        "has persistent branches for this bottle."
     };
     match &remote.push {
-        None => format!("{what} Read-only."),
+        None => format!("{what} It's read-only."),
         // Fetching reads other refs than pushing writes (a two-lane exchange, say), so say so, or
         // an agent fetching to check its push finds nothing and pushes again.
         Some(push) => {
@@ -143,7 +158,8 @@ pub(super) fn describe_remote(remote: &Remote) -> String {
                 " Fetching it doesn't show your own pushes."
             };
             format!(
-                "{what} You can push to it: pushes can't rewrite or delete what's already there.{echo}"
+                "{what} Creating and fast-forwarding branches are permitted. Pushes that rewrite \
+                 history or delete branches are forbidden.{echo}"
             )
         }
     }

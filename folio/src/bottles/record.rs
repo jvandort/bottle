@@ -82,8 +82,8 @@ pub(super) fn remotes_to<S: serde::Serializer>(
     records.serialize(s)
 }
 
-/// A repo in the bottle: its objects mounted read-only, checked out at `path` borrowing them, and
-/// served the remotes it was given.
+/// A repo in the bottle: its objects mounted read-only, checked out at `path` borrowing them (or
+/// fetched, without a mount), and served the remotes it was given.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mount {
     /// Where it's checked out, absolute.
@@ -95,8 +95,13 @@ pub struct Mount {
     pub commit: String,
     #[serde(deserialize_with = "remotes_from", serialize_with = "remotes_to")]
     pub remotes: Vec<Remote>,
-    /// Where its objects are mounted in the bottle: under OBJECTS_ROOT, at its path.
-    pub objects: String,
+    /// Where its objects are mounted in the bottle: under OBJECTS_ROOT, at its path. None: they're
+    /// fetched over its remotes instead, and it costs the machine no mount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objects: Option<String>,
+    /// The remote whose namesake of its branch its branch tracks; None: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracks: Option<String>,
     /// Where its remotes are under git.bottle.internal: its path, less the /.
     pub at: String,
 }
@@ -108,6 +113,8 @@ impl Mount {
         branch: Option<String>,
         commit: String,
         remotes: Vec<Remote>,
+        fetched: bool,
+        tracks: Option<String>,
     ) -> Mount {
         Mount {
             path: path.into(),
@@ -115,7 +122,8 @@ impl Mount {
             branch,
             commit,
             remotes,
-            objects: format!("{OBJECTS_ROOT}{path}"),
+            objects: (!fetched).then(|| format!("{OBJECTS_ROOT}{path}")),
+            tracks,
             at: path.trim_start_matches('/').into(),
         }
     }

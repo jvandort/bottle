@@ -97,10 +97,10 @@ fn its_context_is_the_brokers() {
     let context = record["context"].as_str().unwrap();
     for told in [
         "You are the broker",
-        "git push agent main",
+        "`git push` (it tracks `agent/main`)",
         "**`For you.md`**, at the root, is the user's",
         "**Your most important job is the user's priorities.**",
-        "this overrides any default of committing",
+        "This overrides any default of committing",
         "## Snapshots and pauses",
     ] {
         assert!(context.contains(told), "{told}");
@@ -256,6 +256,25 @@ fn notes_open_a_vault_obsidian_knows_by_its_id() {
 }
 
 #[test]
+fn adding_a_vault_drops_those_folio_added_that_are_gone() {
+    let mut f = Folio::new();
+    let gone = f.home.join("project-0123/old-thread/notes");
+    let elsewhere = f.tmp.join("not-folios");
+    let vaults = json!({"vaults": {
+        "1111111111111111": {"path": gone, "ts": 1},
+        // Not folio's to tidy, there or not.
+        "2222222222222222": {"path": elsewhere, "ts": 1},
+    }});
+    let (_, config) = obsidian(&mut f, Some(&vaults.to_string()), false);
+    f.ok(&["broker", "notes"]);
+    let vaults = read_json(&config).unwrap()["vaults"].clone();
+    let vaults = vaults.as_object().unwrap();
+    assert!(!vaults.contains_key("1111111111111111"), "{vaults:?}");
+    assert!(vaults.contains_key("2222222222222222"), "{vaults:?}");
+    assert_eq!(vaults.len(), 2, "{vaults:?}");
+}
+
+#[test]
 fn notes_add_a_vault_obsidian_doesnt_know_and_open_it() {
     for vaults in [
         None,
@@ -304,30 +323,7 @@ fn notes_add_a_vault_obsidian_doesnt_know_and_open_it() {
 }
 
 #[test]
-fn a_running_obsidian_isnt_quit_without_asking() {
-    let mut f = Folio::new();
-    let (log, config) = obsidian(
-        &mut f,
-        Some(&json!({"vaults": {}, "theme": "x"}).to_string()),
-        true,
-    );
-    // No terminal to ask on.
-    let out = f.ok(&["broker", "notes"]);
-    assert!(out.contains("has to restart"), "{out}");
-    assert_eq!(
-        read_json(&config).unwrap(),
-        json!({"vaults": {}, "theme": "x"})
-    );
-    assert!(
-        !fs::read_to_string(&log)
-            .unwrap_or_default()
-            .contains("osascript")
-    );
-    assert!(opened(&log).is_empty());
-}
-
-#[test]
-fn a_running_obsidian_is_quit_first_when_the_user_says_so() {
+fn a_running_obsidian_is_quit_first_unasked() {
     let mut f = Folio::new();
     // Makes the vault.
     f.ok(&["broker", "notes"]);
@@ -336,11 +332,8 @@ fn a_running_obsidian_is_quit_first_when_the_user_says_so() {
         Some(&json!({"vaults": {}, "theme": "x"}).to_string()),
         true,
     );
-    let (code, said) = f.on_terminal(
-        &["broker", "notes"],
-        &[(b"Quit and reopen it? [y/N] ", b"y\r")],
-    );
-    assert_eq!(code, 0, "{said}");
+    // Without a terminal, so nothing could be asked.
+    let said = f.ok(&["broker", "notes"]);
     let commands: Vec<String> = fs::read_to_string(&log)
         .unwrap()
         .lines()

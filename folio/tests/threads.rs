@@ -79,10 +79,10 @@ fn new_makes_the_bottle_and_lane_and_runs_nothing_in_it() {
         "genie/fix-it-1",
         "git fetch bottle/fix-it && git switch genie/<feature>-N",
         "`git push -u agent <branch>`",
-        "**Fetch `user`** when you get a prompt",
-        "this thread's first is\n`genie/fix-it-1`",
+        "**Fetch `user`** before you start new changes or push existing ones",
+        "This thread's first is\n`genie/fix-it-1`",
         "**Push as you go**, without being asked",
-        "`folio cp fix-it:<path> .`",
+        "`folio cp fix-it:<path> <destination>`",
     ] {
         assert!(context.contains(told), "{told} in {context}");
     }
@@ -400,12 +400,8 @@ fn yes_deletes_the_bottle_lane_remote_and_record() {
     assert_eq!(f.cli()["machines"], json!({}));
     assert_eq!(git_in(&f.repo, &["for-each-ref", "refs/namespaces"]), "");
     assert_eq!(git_in(&f.repo, &["remote"]), "");
-    // The record and snapshot are gone; the notes stay, for a thread of the same name.
-    let left: Vec<String> = fs::read_dir(f.thread_dir("fix-it"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(left, ["notes"]);
+    // The record and snapshot are gone, and the notes, with nothing in them, with them.
+    assert!(!f.thread_dir("fix-it").exists());
 }
 
 #[test]
@@ -680,10 +676,11 @@ fn a_threads_context_says_what_a_pause_keeps() {
     let context = record["context"].as_str().unwrap();
     for told in [
         "## Snapshots and pauses",
-        "folio snapshots this thread: `/workspace`, `/notes`",
-        "an event from the `snapshot`",
+        "folio snapshots this thread's checkouts (`/workspace`, `/notes`, `/repo-notes`, `/global-notes`)",
+        "an event from the\n`snapshot` address",
+        "## Shared notes",
         "## Your notes",
-        "git -C /notes push agent main",
+        "Their `main` tracks `agent/main`. Commit to `main`",
         "could resume this thread from them alone",
     ] {
         assert!(context.contains(told), "{told}");

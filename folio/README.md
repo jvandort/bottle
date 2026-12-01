@@ -67,11 +67,32 @@ in a new bottle. Either way only running processes are lost.
 
 Every thread has notes of its own: a repo its agent keeps at `/notes` in its
 bottle, for what the work teaches it -- reproducers, research, tools it built,
-leads it can't follow yet. The agent commits to `main` and pushes as it goes,
-and your copy, `~/.folio/<repo key>/<thread>/notes`, follows it (its `main`
+leads it can't follow yet -- and Claude's auto memory, at `memory/`. The agent
+commits to `main` and pushes as it goes, and your copy, `~/.folio/<repo key>/<thread>/notes`, follows it (its `main`
 tracks the agent's), so `folio notes THREAD` opens them in Obsidian, current.
 They're the thread's for good: a rename takes them along, a delete leaves
-them, and a new thread of the same name finds them.
+them (unless there's nothing in them), and a new thread of the same name finds
+them.
+
+Every thread also shares two stores of notes, for what every agent should know
+beyond its own thread: the repo's, at `/repo-notes`, for agents working in it
+(how to build and test it, its gotchas), kept in
+`~/.folio/<repo key>/repo-notes`; and the global, at `/global-notes`, for
+agents in any repo (how you work: your preferences, voice and style), kept in
+`~/.folio/global-notes`. Every agent reads them, so you approve what goes in.
+A bottle checks out your `main`, and proposes on `genie/<feature>-N` branches in
+a lane of its own, which you review as you would its code: each thread's lane
+is a remote of the store, `bottle/<thread>` in the repo's and
+`bottle/<repo key>/<thread>` in the global, and `curate review` and `curate
+integrate` work as in your repo. Nothing a thread proposes reaches another
+until you merge it.
+
+In each, `rules/` is what Claude is given without asking: a rule loads with
+every session, or, with `paths:` frontmatter, when the agent reads a file it
+names (`paths: ["**/*.groovy"]`). The rest is read when wanted. So a change
+under `rules/` changes every agent's context: review it as such. Lines both
+sides added to `rules/index.md` merge with both kept. A rename moves a
+thread's lanes in them, and a delete leaves them.
 
 ## Pausing
 
@@ -290,7 +311,7 @@ folio broker notes      # its notes, in Obsidian
 ```
 
 `folio broker notes` adds the vault to Obsidian's list of vaults the first time
-(asking to restart Obsidian if it's running, since Obsidian only reads the list
+(restarting Obsidian if it's running, since Obsidian only reads the list
 when it starts), and opens it. Obsidian has no documented way to add a vault,
 so this is the undocumented one: its `obsidian.json`.
 
@@ -526,7 +547,8 @@ never gives a thread's bottle permissions.
 Each of its repos is checked out at a path of its own, any absolute path
 (folio's: the thread's repo at `/workspace`, its notes at `/notes`). Its objects are mounted read-only, so nothing is
 cloned and the bottle can't change the repo except by pushing to a remote
-it's served. The first is its machine's workdir, where `bottle shell` and
+it's served; a small repo's, such as folio's notes, are fetched instead, since
+each mount is one of the few devices a VM can have on x86_64. The first is its machine's workdir, where `bottle shell` and
 `bottle exec` start, and where an SSH login goes. What's checked out there is
 a branch (the repo's, else origin's) or a commit, by default the origin
 remote's default branch, or, if there's no origin, whatever the repo has

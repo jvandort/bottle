@@ -135,11 +135,18 @@ pub fn forget(repo: &Path, thread: &str) -> Result<(), String> {
 }
 
 /// Move the lane: both namespaces' refs to the new thread's, and the remote to `bottle/<new>`.
+pub fn rename(repo: &Path, old: &str, new: &str) -> Result<(), String> {
+    rename_lane(repo, (old, &remote_name(old)), (new, &remote_name(new)))
+}
+
+/// Move a lane, its namespaces named by `<prefix>-out` and `<prefix>-in`, and its remote, each
+/// (prefix, remote) old to new.
 ///
 /// One update-ref transaction moves every lane ref, so a failure moves none. `git remote rename`
 /// takes the remote's fetched branches along, and the upstream of every branch of yours that tracked
 /// one; registering again then points its uploadpack and receivepack at the new namespaces.
-pub fn rename(repo: &Path, old: &str, new: &str) -> Result<(), String> {
+pub fn rename_lane(repo: &Path, old: (&str, &str), new: (&str, &str)) -> Result<(), String> {
+    let ((old, old_remote), (new, new_remote)) = (old, new);
     let mut moves = String::new();
     for direction in [OUT, IN] {
         let old_prefix = format!("refs/namespaces/{}/", namespace(old, direction));
@@ -157,19 +164,12 @@ pub fn rename(repo: &Path, old: &str, new: &str) -> Result<(), String> {
         )?;
     }
     if succeeds(
-        &[
-            "config",
-            "--get",
-            &format!("remote.{}.url", remote_name(old)),
-        ],
+        &["config", "--get", &format!("remote.{old_remote}.url")],
         Some(repo),
     ) {
-        git(
-            &["remote", "rename", &remote_name(old), &remote_name(new)],
-            Some(repo),
-        )?;
+        git(&["remote", "rename", old_remote, new_remote], Some(repo))?;
     }
-    register(repo, new)
+    register_remote(repo, new_remote, &namespace(new, OUT), &namespace(new, IN))
 }
 
 /// The lane's refs: branch name (or, with `full`, the whole ref) to commit.

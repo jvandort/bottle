@@ -55,7 +55,15 @@ fn a_thread_gets_a_bottle_made_whole() {
         (&json!("/workspace"), &json!("main"), head.as_str())
     );
     let paths: Vec<&Value> = mounts.iter().map(|m| &m["path"]).collect();
-    assert_eq!(paths, [&json!("/workspace"), &json!("/notes")]);
+    assert_eq!(
+        paths,
+        [
+            &json!("/workspace"),
+            &json!("/notes"),
+            &json!("/repo-notes"),
+            &json!("/global-notes")
+        ]
+    );
     assert_eq!(f.machine("t")["state"], "running");
     // Started, to answer it.
     assert!(f.ok(&["serve", "stop"]).contains("Stopped folio serve"));
@@ -170,6 +178,82 @@ fn its_workspace_borrows_the_repos_objects_and_serves_its_lane() {
             .as_str()
             .unwrap()
             .contains("192.0.2.1 git.bottle.internal")
+    );
+}
+
+#[test]
+fn the_notes_are_fetched_not_mounted() {
+    let f = Folio::new();
+    f.ok(&["new", "t"]);
+    let targets: Vec<String> = strs(&f.machine("t")["mounts"])
+        .iter()
+        .map(|m| {
+            m.trim_end_matches(":ro")
+                .rsplit(':')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(targets, ["/mnt/objects/workspace"]);
+    let text = workspace_script(&f, "t")["argv"][2]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for store in ["/notes", "/repo-notes", "/global-notes"] {
+        assert!(!text.contains(&format!("/mnt/objects{store}")), "{text}");
+        // Checked out once its objects are fetched.
+        let fetch = text.find(&format!("git -C {store} fetch -q")).unwrap();
+        let reset = text
+            .find(&format!("git -C {store} reset -q --hard"))
+            .unwrap();
+        assert!(fetch < reset, "{text}");
+    }
+    // And it's there, its history and all.
+    assert!(
+        !f.ok(&[
+            "exec",
+            "t",
+            "--",
+            "git",
+            "-C",
+            "/repo-notes",
+            "log",
+            "--oneline"
+        ])
+        .is_empty()
+    );
+    // Its main tracks where it's pushed (/notes: the agent's lane) or what the user approved
+    // (theirs: host), whether or not that's there yet; /workspace's tracks nothing.
+    let upstream = |path: &str| {
+        let config = |key: &str| {
+            f.folio(&["exec", "t", "--", "git", "-C", path, "config", key])
+                .stdout
+                .trim()
+                .to_string()
+        };
+        (config("branch.main.remote"), config("branch.main.merge"))
+    };
+    let tracks = |remote: &str| (remote.to_string(), "refs/heads/main".to_string());
+    assert_eq!(upstream("/notes"), tracks("agent"));
+    assert_eq!(upstream("/repo-notes"), tracks("host"));
+    assert_eq!(upstream("/global-notes"), tracks("host"));
+    assert_eq!(upstream("/workspace"), (String::new(), String::new()));
+    // And with the user's main there, git says so: host/main is fetched.
+    assert_eq!(
+        f.ok(&[
+            "exec",
+            "t",
+            "--",
+            "git",
+            "-C",
+            "/repo-notes",
+            "rev-parse",
+            "--symbolic-full-name",
+            "main@{upstream}"
+        ])
+        .trim(),
+        "refs/remotes/host/main"
     );
 }
 
@@ -800,18 +884,34 @@ impl Workspace {
         let repos = [
             ("/workspace", f.repo.clone()),
             ("/notes", f.thread_dir("t").join("notes")),
+            ("/repo-notes", f.home.join(f.key()).join("repo-notes")),
+            ("/global-notes", f.home.join("global-notes")),
         ];
         // Each mount where it's a path here, not where it's in a remote's URL
         // (git.bottle.internal/workspace/...).
         let mut objects = Vec::new();
         for (i, mount) in record["mounts"].as_array().unwrap().iter().enumerate() {
+            // One whose objects are fetched has none here to borrow.
+            let Some(mounted) = mount["objects"].as_str() else {
+                continue;
+            };
             let path = mount["path"].as_str().unwrap();
             let repo = &repos.iter().find(|(p, _)| *p == path).unwrap().1;
             let placeholder = format!("\u{1}{i}\u{1}");
-            script = script.replace(mount["objects"].as_str().unwrap(), &placeholder);
+            script = script.replace(mounted, &placeholder);
             objects.push((placeholder, repo.join(".git/objects").display().to_string()));
         }
-        for (path, here) in [("/workspace", &workspace), ("/notes", &notes)] {
+        // The shared notes' paths before /notes, whose path is in neither.
+        let (repo_notes, global_notes) = (
+            f.tmp.join("repo-notes-there"),
+            f.tmp.join("global-notes-there"),
+        );
+        for (path, here) in [
+            ("/workspace", &workspace),
+            ("/repo-notes", &repo_notes),
+            ("/global-notes", &global_notes),
+            ("/notes", &notes),
+        ] {
             script = script
                 .replace(&format!("internal{path}/"), "\0")
                 .replace(path, &here.display().to_string())
@@ -910,7 +1010,7 @@ fn its_workspace_script_writes_what_the_agent_is_told() {
     let told = fs::read_to_string(w.genie.join("BOTTLE.md")).unwrap();
     assert!(
         told.contains(&format!(
-            "You're `genie`, running in bottle `{}`",
+            "You are `genie`, running in bottle `{}`",
             w.f.bottle("t")
         )),
         "{told}"
@@ -989,11 +1089,11 @@ fn a_thread_from_a_commit_is_checked_out_detached() {
         script.contains(&format!("update-ref --no-deref HEAD {head}")),
         "{script}"
     );
-    // Tracking is its creator's to set.
-    assert!(!script.contains("branch.main.remote"));
+    // Tracking is its creator's to set, and a thread's /workspace tracks nothing.
+    assert!(!script.contains("git -C /workspace config branch."));
     let told = told(&f, "t");
     assert!(
-        told.contains("checkout of `project`, at a detached commit."),
+        told.contains("- `/workspace` is `project`, at a detached commit."),
         "{told}"
     );
 }
@@ -1005,11 +1105,11 @@ fn a_threads_context_says_where_it_is_and_never_a_commit() {
     let head = git_in(&f.repo, &["rev-parse", "HEAD"]);
     let context = told(&f, "t");
     assert!(
-        context.contains("- `/workspace` is a checkout of `project`, on the `main` branch."),
+        context.contains("  - `/workspace` is `project`, on the `main` branch."),
         "{context}"
     );
     assert!(
-        context.contains("- `/notes` is a checkout of `notes`"),
+        context.contains("  - `/notes` is `notes`, on the `main` branch."),
         "{context}"
     );
     // No commits: it never goes stale.

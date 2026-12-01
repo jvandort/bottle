@@ -10,14 +10,15 @@
 //! - **Obsidian's list of vaults**, obsidian.json, gets an entry for it: `{"vaults": {ID: {"path":
 //!   ..., "ts": ...}}}`, an ID of 16 hex characters and the time in milliseconds, as Obsidian writes
 //!   them. Obsidian reads the list when it starts, and may write it over while it runs, so a running
-//!   Obsidian is quit first (asking, on a terminal) and opened again on the vault.
+//!   Obsidian is quit first, unasked, and opened again on the vault. Vaults in folio's home whose
+//!   folder is gone are dropped from the list then.
 //!
 //! A vault Obsidian knows is opened by its ID (`obsidian://open?vault=`; `path=` is for a file
 //! inside a vault, and its root isn't one). If obsidian.json isn't the shape described, nothing is
 //! written, and Obsidian's vault manager is opened instead, with the path on the clipboard for "Open
 //! folder as vault".
 
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -113,12 +114,23 @@ fn quit() -> bool {
 }
 
 /// Add the vault at `path` to obsidian.json, keeping everything else in it; its new ID.
+///
+/// Vaults folio added that are gone since (notes deleted, or moved by a rename) are dropped from
+/// the list while it's written anyway: those in folio's home whose folder isn't there. Any other
+/// vault is left alone, there or not.
 fn register(path: &Path) -> Result<String, String> {
     let config_path = config();
     let mut config: Value = match std::fs::read_to_string(&config_path) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string())?,
         Err(_) => json!({"vaults": {}}),
     };
+    let home = resolve(&crate::home());
+    if let Some(vaults) = config["vaults"].as_object_mut() {
+        vaults.retain(|_, vault| {
+            let at = Path::new(vault["path"].as_str().unwrap_or_default());
+            !at.starts_with(&home) || at.exists()
+        });
+    }
     let mut bytes = [0u8; 8];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
@@ -142,14 +154,6 @@ fn register(path: &Path) -> Result<String, String> {
     Ok(id)
 }
 
-fn confirm(question: &str) -> bool {
-    if !std::io::stdin().is_terminal() {
-        return false;
-    }
-    crate::prompt::input(&format!("{question} [y/N] "))
-        .is_some_and(|answer| matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
-}
-
 /// `s`, percent-encoded for a URL's query: all but letters, digits and _.-~/.
 fn url_quote(s: &str) -> String {
     s.bytes()
@@ -168,16 +172,10 @@ pub fn open_vault(path: &Path) -> Result<String, String> {
     std::fs::create_dir_all(path.join(".obsidian")).map_err(|e| e.to_string())?;
     let mut known = vault_id(path);
     if known.is_none() && vaults().is_some() {
-        if running() {
-            if !confirm("Obsidian has to restart to add the notes as a vault. Quit and reopen it?")
-            {
-                return Ok("Obsidian is running, and has to restart to add the notes as a vault: quit it, and run \
-                           the command again."
-                    .into());
-            }
-            if !quit() {
-                return Ok("Obsidian didn't quit; quit it, and run the command again.".into());
-            }
+        // Obsidian only reads its vaults when it starts, so it's quit first, unasked: reopening
+        // it is always fine.
+        if running() && !quit() {
+            return Ok("Obsidian didn't quit; quit it, and run the command again.".into());
         }
         known = Some(register(path)?);
     }

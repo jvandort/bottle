@@ -23,6 +23,8 @@ pub(super) fn archive_of(path: &str) -> Option<&'static str> {
     match path {
         WORKSPACE => Some(snapshots::WORKSPACE_ARCHIVE),
         notes::MOUNT => Some(snapshots::NOTES_ARCHIVE),
+        notes::REPO_MOUNT => Some(snapshots::REPO_NOTES_ARCHIVE),
+        notes::GLOBAL_MOUNT => Some(snapshots::GLOBAL_NOTES_ARCHIVE),
         _ => None,
     }
 }
@@ -116,6 +118,8 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
         let mut archived: Vec<(&str, Content)> = vec![
             (snapshots::WORKSPACE_ARCHIVE, Content::Leave),
             (snapshots::NOTES_ARCHIVE, Content::Leave),
+            (snapshots::REPO_NOTES_ARCHIVE, Content::Leave),
+            (snapshots::GLOBAL_NOTES_ARCHIVE, Content::Leave),
         ];
         for path in bottle_mounts(engine, thread)? {
             let Some(name) = archive_of(&path) else {
@@ -322,7 +326,15 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
                 .iter()
                 .map(|r| (r.name.clone(), mount.url(&r.name)))
                 .collect();
-            let script = snapshots::repoint(&mount.path, &mount.objects, &urls);
+            let mut script = snapshots::repoint(&mount.path, mount.objects.as_deref(), &urls);
+            // What it tracks, which a snapshot from before it did lacks.
+            if let Some(tracking) = crate::bottles::tracks(
+                &mount.path,
+                mount.branch.as_deref(),
+                mount.tracks.as_deref(),
+            ) {
+                script = format!("{script}\n{tracking}");
+            }
             engine.run(&thread.bottle, &sh(script), None, true)?;
             // Then what the archive left to the index, from those objects.
             engine.run(
