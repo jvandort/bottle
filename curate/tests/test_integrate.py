@@ -472,3 +472,52 @@ class DeletingUpstream(Copied):
         out = self.integrate("--into", "main", "--adopt", "genie")
         self.assertIn("Kept genie/feature-2 on up: it refused the delete. The integrate stands.", out)
         self.assertEqual(self.repo.curate("list").stdout.strip(), "no reviews")
+
+
+class TwoRemotesOneName(CurateTestCase):
+    """Two remotes' `genie/x`, two threads' notes: a's read here as genie/x,
+    b's then as genie/x@up/b. Each remote says to delete what's integrated."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo.write("a.txt", "a\n")
+        self.base = self.repo.commit_all("base")
+        self.repo.git("branch", "main")
+        self.remotes = {}
+        for name in ("a", "b"):
+            path = self.repo.path.parent / f"{name}.git"
+            subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True)
+            self.repo.git("remote", "add", f"up/{name}", str(path))
+            self.repo.git("config", f"remote.up/{name}.curateDelete", "true")
+            self.repo.git("switch", "-q", "-c", f"{name}-work", self.base)
+            self.repo.write(f"{name}.txt", f"{name}'s\n")
+            self.repo.git("add", f"{name}.txt")
+            self.repo.git("commit", "-q", "-m", f"{name}'s note", env=GENIE)
+            self.repo.git("push", "-q", f"up/{name}", f"{name}-work:genie/x")
+            self.remotes[name] = path
+        self.repo.git("switch", "-q", "main")
+        for name in ("a", "b"):
+            self.repo.git("branch", "-q", "-D", f"{name}-work")
+        self.repo.git("fetch", "-q", "--all")
+
+    def branches_on(self, name: str) -> str:
+        return subprocess.run(["git", "-C", str(self.remotes[name]), "branch",
+                               "--format=%(refname:short)"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_each_is_integrated_and_deleted_from_its_own_remote(self) -> None:
+        """Both under review at once, which is when the names collide."""
+        for name, local in (("a", "genie/x"), ("b", "genie/x@up/b")):
+            result = self.repo.curate("review", f"up/{name}/genie/x", "--from", self.base)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.repo.status_fields()["working"], f"refs/heads/{local}")
+        for name, local in (("b", "genie/x@up/b"), ("a", "genie/x")):
+            result = self.repo.curate("review", local)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.repo.git("add", "-A")
+            result = self.repo.curate("integrate", "--into", "main", "--no-adopt", "genie",
+                                      "--replay")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"Deleted genie/x from up/{name}.", result.stdout)
+            self.assertEqual(self.branches_on(name), "")
+        self.assertEqual(self.repo.read("a.txt") + self.repo.read("b.txt"), "a's\nb's\n")

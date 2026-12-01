@@ -72,28 +72,61 @@ def branches(*prefixes: str, skip: set[str]) -> list[Row]:
     return rows
 
 
+def upstreams() -> dict[str, str]:
+    """Each local branch's upstream, as a full ref ("" for none): one git for
+    every branch, as a listing of hundreds wants."""
+    out = run(["for-each-ref", "--format=%(refname)%1f%(upstream)", "refs/heads/"]).stdout
+    return dict(line.split("\x1f") for line in out.splitlines())
+
+
+def same_branch(local: str, ref: str, upstream: str) -> bool:
+    """Whether `local`, whose upstream is `upstream`, is the branch `ref` is,
+    a remote branch of the same name: it tracks it, or, tracking no remote's,
+    one has the other's commits. A local branch tracking another remote's
+    branch of that name is another branch, whose name `ref` only shares."""
+    if upstream.startswith("refs/remotes/"):
+        return upstream == ref
+    return git_ok("merge-base", "--is-ancestor", local, ref) or \
+        git_ok("merge-base", "--is-ancestor", ref, local)
+
+
 def to_review(repo: Repo) -> list[Row]:
     """Every branch there is to review, newest first, as rows to choose from.
 
     Local and remote together, because which one has the work is exactly what
     you do not want to have to know. A remote branch you already have locally
     is the local one, so it is listed once; the clean lines are not work to
-    review, and are not listed at all.
+    review, and are not listed at all. A remote branch whose name a local
+    branch has, but is another branch -- each of two remotes' `genie/notes-1`
+    -- is listed, with the name it's read as here (`local_for`): hidden, it
+    would be work there is no way to see.
     """
     skip = repo.clean_lines()
     rows = branches("refs/heads/", "refs/remotes/", skip=skip)
     known = remotes()
+    tracked = upstreams()
     local = {branch_name(r.value) for r in rows
              if r.value and r.value.startswith("refs/heads/")}
     # A clean line pushed somewhere is still a clean line.
-    taken = local | {branch_name(c, known) for c in skip}
+    clean = {branch_name(c, known) for c in skip}
     reviewed = {s.working for s in repo.sessions()}
     head = repo.head
     kept = []
     for row in rows:
         assert row.value is not None
         if row.value.startswith("refs/remotes/"):
-            if branch_name(row.value, known) in taken:
+            name = branch_name(row.value, known)
+            if name in clean:
+                continue
+            if name in local:
+                mine = f"refs/heads/{name}"
+                if same_branch(mine, row.value, tracked.get(mine, "")):
+                    continue
+                aside = f"refs/heads/{name}@{remote_in(row.value, known)}"
+                if tracked.get(aside) == row.value:
+                    continue
+                row.tag = f"as {short(aside)}"
+                kept.append(row)
                 continue
         if row.value == head:
             row.tag = "current"
@@ -113,9 +146,19 @@ def local_for(ref: str, objects: Objects, again: str | None = None) -> tuple[str
     if ref.startswith("refs/heads/"):
         return ref, ref
     known = remotes()
-    if not any(ref.startswith(f"refs/remotes/{r}/") for r in known):
+    remote = remote_in(ref, known)
+    if remote is None:
         raise Refused(f"{ref} is not on any remote")
     local = f"refs/heads/{branch_name(ref, known)}"
+    tracked = upstreams()
+    if elsewhere(local, ref, tracked):
+        # Another remote's branch of that name has it here, so this one is read
+        # as its name with `@<remote>` after it: the name left as it is, so
+        # nothing about how branches are named need be assumed.
+        local = f"{local}@{remote}"
+        if elsewhere(local, ref, tracked):
+            raise Refused(f"{named(local)} here is {named(tracked[local])}, not {named(ref)}. "
+                          f"Rename it, then read {named(ref)} again.")
     mine = objects.rev(local)
     if mine is None or git_ok("merge-base", "--is-ancestor", local, ref):
         return local, ref                         # created, or fast-forwarded
@@ -124,6 +167,19 @@ def local_for(ref: str, objects: Objects, again: str | None = None) -> tuple[str
     then = f", then `{again} {short(local)}`" if again else ""
     raise Refused(f"{named(local)} and {named(ref)} have diverged. "
                   f"Sort that out first{then}.")
+
+
+def remote_in(ref: str, known: list[str]) -> str | None:
+    """The remote a remote branch is on: the longest name that fits."""
+    rest = ref[len("refs/remotes/"):]
+    return next((r for r in known if rest.startswith(f"{r}/")), None)
+
+
+def elsewhere(local: str, ref: str, tracked: dict[str, str]) -> bool:
+    """Whether the local branch `local` is there, tracking another remote
+    branch than `ref`."""
+    upstream = tracked.get(local, "")
+    return upstream.startswith("refs/remotes/") and upstream != ref
 
 
 def git_ok(*args: str) -> bool:

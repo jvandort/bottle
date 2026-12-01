@@ -110,6 +110,23 @@ class Choosing(CurateTestCase):
         self.assertEqual(self.repo.git("rev-parse", "--symbolic-full-name", "feature@{upstream}"),
                          "refs/remotes/up/x/feature")
 
+    def test_another_branch_of_a_name_taken_here_is_listed_as_its_name_here(self) -> None:
+        """Two remotes' `genie/x`, one a branch here: the other's is still work
+        to see, so it's listed, with the name it would be read as. The one here
+        is its own remote's, listed once."""
+        for remote in ("up/a", "up/b"):
+            self.repo.git("remote", "add", remote, "unused")
+        mine = self.repo.git("commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "a's")
+        theirs = self.repo.git("commit-tree", f"{self.base}^{{tree}}", "-p", self.base, "-m", "b's")
+        self.repo.git("update-ref", "refs/remotes/up/a/genie/x", mine)
+        self.repo.git("update-ref", "refs/remotes/up/b/genie/x", theirs)
+        self.repo.git("branch", "-q", "--no-track", "genie/x", mine)
+        self.repo.git("config", "branch.genie/x.remote", "up/a")
+        self.repo.git("config", "branch.genie/x.merge", "refs/heads/genie/x")
+        out = self.on_a_terminal(["start"], ["q"])
+        self.assertRegex(out, r"up/b/genie/x +as genie/x@up/b")
+        self.assertNotIn("up/a/genie/x", out)
+
     def test_listing_asks_for_the_remotes_once_not_once_a_branch(self) -> None:
         """1,600 remote branches once cost 1,600 `git remote`s: half a minute
         before the list appeared."""

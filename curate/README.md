@@ -41,8 +41,9 @@ curate read           # now you are reading
 
 Which branch is a list of every branch, local and fetched, newest first, with
 the one you are on as the default. One that only exists on a remote becomes a
-local branch tracking it; one that already has a review is switched back to
-rather than started again. Give `start` any argument and it asks nothing about
+local branch tracking it -- named `<name>@<remote>` if a branch here already
+has its name, tracking another remote's, as two agents' `genie/notes-1` would;
+one that already has a review is switched back to rather than started again. Give `start` any argument and it asks nothing about
 the branch: the one you are on is the working line.
 
 In any of curate's lists, `/` searches, as in vim: the list narrows to the

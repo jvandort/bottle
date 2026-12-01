@@ -124,6 +124,42 @@ class ReviewAnother(CurateTestCase):
         self.assertEqual(("read", "refs/heads/genie/x"), self.where())
         self.assertEqual("bottle/t", self.repo.git("config", "branch.genie/x.remote"))
 
+    def two_remotes_with_genie_x(self) -> None:
+        """`genie/x` on each of two remotes, two threads' branches of one name,
+        and the first already a branch here, tracking its remote's."""
+        for remote in ("bottle/a", "bottle/b"):
+            self.repo.git("remote", "add", remote, "unused")
+        self.repo.git("update-ref", "refs/remotes/bottle/a/genie/x", self.other_tip)
+        self.review("genie/x", "--from", self.base)
+
+    def test_another_remotes_branch_of_a_name_taken_here_is_read_with_its_remote(self) -> None:
+        self.two_remotes_with_genie_x()
+        theirs = self.repo.git("commit-tree", f"{self.base}^{{tree}}", "-p", self.base,
+                               "-m", "b's work")
+        self.repo.git("update-ref", "refs/remotes/bottle/b/genie/x", theirs)
+        self.review("bottle/b/genie/x", "--from", self.base)
+        self.assertEqual(("read", "refs/heads/genie/x@bottle/b"), self.where())
+        # Its own remote's, so integrating it deletes that branch, not a's.
+        self.assertEqual("bottle/b", self.repo.git("config", "branch.genie/x@bottle/b.remote"))
+        self.assertEqual("refs/heads/genie/x",
+                         self.repo.git("config", "branch.genie/x@bottle/b.merge"))
+        # The first is as it was.
+        self.assertEqual("bottle/a", self.repo.git("config", "branch.genie/x.remote"))
+        self.assertEqual(self.other_tip, self.repo.git("rev-parse", "genie/x"))
+
+    def test_even_one_it_could_fast_forward_to(self) -> None:
+        """b's built on a's: moving genie/x there would leave it tracking a,
+        and integrating it would delete a's branch, not b's."""
+        self.two_remotes_with_genie_x()
+        theirs = self.repo.git("commit-tree", f"{self.other_tip}^{{tree}}", "-p", self.other_tip,
+                               "-m", "b's work on a's")
+        self.repo.git("update-ref", "refs/remotes/bottle/b/genie/x", theirs)
+        self.repo.curate("write")
+        self.repo.git("switch", "-q", "wip")
+        self.review("bottle/b/genie/x", "--from", self.base)
+        self.assertEqual(self.other_tip, self.repo.git("rev-parse", "genie/x"))
+        self.assertEqual(theirs, self.repo.git("rev-parse", "genie/x@bottle/b"))
+
     def test_a_clean_line_is_not_a_branch_to_review(self) -> None:
         self.assertIn("is a clean line", self.refused("curate/wip"))
 
