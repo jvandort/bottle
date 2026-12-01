@@ -1,7 +1,9 @@
 //! A bottle's agent at work: when it last said so, as an event of its own (Claude Code's hooks run
 //! `bottle-event activity` on every prompt, tool use and stop, which POSTs to folio serve's
-//! `http://bottle.internal/activity`). The events aren't read for what they say, which the agent
-//! could make anything: any is the agent at work, and a while without one is the agent at rest.
+//! `http://bottle.internal/activity`; and its channel, `bottle-event serve`, does too each minute
+//! the user has typed into Claude's terminal, a prompt that can take longer to write than IDLE).
+//! The events aren't read for what they say, which the agent could make anything: any is the agent
+//! at work, and a while without one is the agent at rest.
 //!
 //! The last one is a file's time, `activity/<bottle>` in folio's home: folio serve's to write, anyone's
 //! to read, kept across folio serve's restarts. A bottle's name is its thread's, so a thread made,

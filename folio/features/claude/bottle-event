@@ -5,6 +5,9 @@
 #   bottle-event serve                                the channel: Claude Code runs this as an MCP server
 #   bottle-event activity                             says the agent is at work: Claude Code's hooks run this
 #
+# serve also says the agent is at work while the user types into Claude's
+# terminal (typing), which no hook sees until they send it.
+#
 # serve also gives the agent a tool, send, for a message to another bottle,
 # which arrives there as an event from this one: to answer an event, the agent
 # sends to its from, an address bottled issued for answering it. The message
@@ -121,8 +124,8 @@ watch() {
 serve() {
   mkdir -p "$spool/sending" "$spool/sent"
   fifo="$spool/.watch.$$"
-  inotifier= watcher=
-  trap 'rm -f "$fifo"; kill $inotifier $watcher 2>/dev/null || :' EXIT
+  inotifier= watcher= typist=
+  trap 'rm -f "$fifo"; kill $inotifier $watcher $typist 2>/dev/null || :' EXIT
   trap 'exit 143' HUP INT TERM
   while IFS= read -r line; do
     case "$(printf '%s' "$line" | jq -r '.method // ""')" in
@@ -138,6 +141,7 @@ serve() {
           mkfifo "$fifo"
           inotifywait -m -e moved_to --format %f "$spool" >"$fifo" 2>&1 & inotifier=$!
           watch <"$fifo" & watcher=$!
+          typing & typist=$!
         fi ;;
       tools/list)
         emit "$(printf '%s' "$line" | jq -c --argjson tools "$tools" '{jsonrpc: "2.0", id, result: {tools: $tools}}')" ;;
@@ -196,6 +200,31 @@ send() {
 activity() {
   cat >/dev/null
   curl -s -o /dev/null --max-time 2 -X POST "${BOTTLE_ACTIVITY_URL:-http://bottle.internal/activity}" || :
+}
+
+# The user typing a prompt is at work too, for as long as it takes, though no
+# hook runs till it's sent. The kernel stamps a terminal's access time when
+# what's typed is read from it (to within 8 s: `w`'s idle is the same stamp),
+# and Claude's output leaves it be. So: Claude's terminal, the stdin of the
+# nearest of serve's ancestors that has one (Claude Code, which runs serve),
+# looked at every minute, and an activity event whenever its stamp has moved.
+# folio serve takes 15 minutes without one for the agent at rest.
+typing() {
+  tty= pid=$PPID
+  while [ -z "$tty" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    case "$(readlink "/proc/$pid/fd/0" 2>/dev/null)" in
+      /dev/pts/* | /dev/tty*) tty="$(readlink "/proc/$pid/fd/0")" ;;
+      *) pid="$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null)" || return 0 ;;
+    esac
+  done
+  [ -n "$tty" ] || return 0
+  last="$(stat -c %X "$tty")" || return 0
+  while sleep "${BOTTLE_TYPING_SECONDS:-60}"; do
+    stamp="$(stat -c %X "$tty")" || return 0
+    [ "$stamp" = "$last" ] && continue
+    last="$stamp"
+    activity </dev/null
+  done
 }
 
 usage() {
