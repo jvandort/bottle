@@ -159,6 +159,66 @@ fn delete_drops_notes_with_nothing_in_them() {
     assert!(notes(&f, "fix-it").join("Draft.md").exists());
 }
 
+/// fix-it deleted, having written its notes.
+fn left_behind() -> Folio {
+    let f = started();
+    f.commit(&notes(&f, "fix-it"), "what I learnt");
+    f.ok(&["delete", "fix-it", "--yes"]);
+    f
+}
+
+#[test]
+fn folio_notes_lists_what_deleted_threads_left_apart() {
+    let f = left_behind();
+    f.ok(&["new", "other"]);
+    let out = f.ok(&[]);
+    // Below the threads there are.
+    let left = format!(
+        "  other: {}\nLeft by deleted threads:\n  project  fix-it  ",
+        notes(&f, "other").display()
+    );
+    assert!(out.contains(&left), "{out}");
+    assert!(
+        out.contains(&format!(
+            ", last written just now: {}\n",
+            notes(&f, "fix-it").display()
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("  fix-it: "), "{out}");
+}
+
+#[test]
+fn d_and_the_name_typed_deletes_them() {
+    let f = left_behind();
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Left by deleted threads", b"GD"),
+            (b"Type fix-it to delete them: ", b"fix-it\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!f.thread_dir("fix-it").exists());
+    assert!(!f.ok(&[]).contains("Left by deleted threads"));
+}
+
+#[test]
+fn d_and_another_name_keeps_them() {
+    let f = left_behind();
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Left by deleted threads", b"GD"),
+            (b"Type fix-it to delete them: ", b"fix\r"),
+            (b"Kept", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(notes(&f, "fix-it").join(".git").exists());
+}
+
 #[test]
 fn a_rename_takes_them_along() {
     let f = started();
@@ -452,4 +512,353 @@ fn no_thread_is_called_repo_notes() {
         "{}",
         out.stderr
     );
+}
+
+/// A commit by the agent adding `file`, off the store's main, pushed to the lane `namespace` as
+/// `branch`: a proposal.
+fn proposes_file(store: &Path, namespace: &str, branch: &str, file: &str) -> String {
+    let index = store.join(".git/proposal-index");
+    let with_index = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(store)
+            .args(args)
+            .env("GIT_INDEX_FILE", &index)
+            .env("GIT_AUTHOR_NAME", "genie")
+            .env("GIT_AUTHOR_EMAIL", "genie@bottle.host")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    fs::write(
+        store.join(".git/proposal"),
+        format!("{file}, as the agent has it\n"),
+    )
+    .unwrap();
+    let blob = with_index(&["hash-object", "-w", ".git/proposal"]);
+    with_index(&["read-tree", "main"]);
+    with_index(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("100644,{blob},{file}"),
+    ]);
+    let tree = with_index(&["write-tree"]);
+    let commit = with_index(&[
+        "commit-tree",
+        &tree,
+        "-p",
+        "main",
+        "-m",
+        &format!("add {file}"),
+    ]);
+    git_in(
+        store,
+        &[
+            "update-ref",
+            &format!("refs/namespaces/{namespace}/refs/heads/{branch}"),
+            &commit,
+        ],
+    );
+    commit
+}
+
+/// fix-it proposing Build.md to the repo's notes, with curate to review it.
+fn proposing() -> Folio {
+    let mut f = started();
+    proposes_file(&repo_notes(&f), "fix-it-out", "genie/notes-1", "Build.md");
+    f.set(
+        "FOLIO_CURATE",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
+    );
+    f.set("GIT_PAGER", "cat");
+    f
+}
+
+#[test]
+fn folio_notes_in_a_repo_lists_its_view() {
+    let f = proposing();
+    let out = f.ok(&[]);
+    assert_eq!(
+        out,
+        format!(
+            "  global notes\nShared notes:\n  shared notes: {}\n  \
+             project  fix-it  genie/notes-1  1 file\nThreads:\n  fix-it: {}\n",
+            repo_notes(&f).display(),
+            notes(&f, "fix-it").display()
+        )
+    );
+}
+
+#[test]
+fn folio_notes_elsewhere_lists_the_global_view_each_repo_marked() {
+    let f = proposing();
+    proposes_file(
+        &global_notes(&f),
+        &format!("{}-fix-it-out", f.key()),
+        "genie/notes-2",
+        "Voice.md",
+    );
+    let out = f.ok_in(&f.tmp, &[]);
+    assert_eq!(
+        out,
+        format!(
+            "Global notes:\n  global notes: {}\n  global  project/fix-it  genie/notes-2  1 file\n\
+             Repos:\n  project  1 proposal to review\n",
+            global_notes(&f).display()
+        )
+    );
+    // In the repo, its view says what waits in the global notes, and the global marks it.
+    assert!(
+        f.ok(&[])
+            .starts_with("  global notes  1 proposal to review\n")
+    );
+}
+
+/// fix-it's NOTES in `folio list`.
+fn listed_notes(f: &Folio) -> String {
+    let out = f.ok(&["list"]);
+    let at = out
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .position(|c| c == "NOTES")
+        .unwrap();
+    let row = out.lines().find(|l| l.starts_with("fix-it ")).unwrap();
+    // ACTIVE is two words, "just now".
+    row.split_whitespace().nth(at + 1).unwrap().to_string()
+}
+
+#[test]
+fn folio_list_counts_what_a_thread_proposes_to_both_stores_and_marks_rules() {
+    let f = proposing();
+    assert_eq!(listed_notes(&f), "1");
+    let global = format!("{}-fix-it-out", f.key());
+    proposes_file(
+        &global_notes(&f),
+        &global,
+        "genie/notes-2",
+        "rules/style.md",
+    );
+    assert_eq!(listed_notes(&f), "2*");
+    // Another repo's thread of the same name proposes nothing of fix-it's.
+    proposes_file(
+        &global_notes(&f),
+        "other-1234-fix-it-out",
+        "genie/notes-1",
+        "Else.md",
+    );
+    git_in(
+        &global_notes(&f),
+        &["remote", "add", "bottle/other-1234/fix-it", "/nowhere"],
+    );
+    git_in(
+        &global_notes(&f),
+        &[
+            "config",
+            "remote.bottle/other-1234/fix-it.uploadpack",
+            "git --namespace=other-1234-fix-it-out upload-pack",
+        ],
+    );
+    assert_eq!(listed_notes(&f), "2*");
+    // What main has already waits for nothing.
+    let store = repo_notes(&f);
+    let lane = "refs/namespaces/fix-it-out/refs/heads/genie/notes-1";
+    git_in(&store, &["update-ref", "refs/heads/main", lane]);
+    git_in(&store, &["reset", "-q", "--hard"]);
+    assert_eq!(listed_notes(&f), "1*");
+}
+
+#[test]
+fn its_diff_then_yes_accepts_it_as_the_agents_and_takes_it_from_the_lane() {
+    let f = proposing();
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Shared notes", b"jd"),
+            (
+                b"Accept genie/notes-1 from fix-it into project's notes?",
+                b"y\r",
+            ),
+            // One word: what ratatui draws, it draws without the blanks between.
+            (b"Accepted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    // The diff was shown first, as git shows it, in color.
+    assert!(out.contains("Build.md, as the agent has it"), "{out}");
+    let store = repo_notes(&f);
+    assert_eq!(
+        git_in(&store, &["log", "-1", "--format=%an %s", "main"]),
+        "genie add Build.md"
+    );
+    assert_eq!(
+        git_in(&store, &["for-each-ref", "refs/namespaces/fix-it-out/"]),
+        ""
+    );
+    assert!(f.ok(&[]).contains("No outstanding reviews."));
+}
+
+#[test]
+fn its_diff_then_no_leaves_it() {
+    let f = proposing();
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Shared notes", b"jd"),
+            (b"Accept genie/notes-1", b"n\r"),
+            (b"Left", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(f.ok(&[]).contains("genie/notes-1"));
+}
+
+#[test]
+fn minus_goes_up_to_the_global_view_which_marks_the_repo_youre_in() {
+    let f = proposing();
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Notes \xc2\xb7 project", b"-"),
+            (b"[current directory], 1 proposal to review", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
+    let mut f = started();
+    f.set("SHELL", "/bin/sh");
+    fs::remove_dir_all(repo_notes(&f)).unwrap();
+    // The global view still has the repo, and its view the shared notes.
+    assert!(f.ok_in(&f.tmp, &[]).contains("Repos:\n  project\n"));
+    assert!(
+        f.ok(&[])
+            .contains(&format!("  shared notes: {}\n", repo_notes(&f).display()))
+    );
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"shared notes", b"!"),
+            (b"to go back to the menu", b"git log --format=%s; exit\r"),
+            (b"Back", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("The repo's notes"), "{out}");
+}
+
+#[test]
+fn a_threads_view_has_its_branches_by_feature() {
+    let f = started();
+    for branch in [
+        "genie/fix-it-2",
+        "genie/fix-it-10",
+        "genie/quoting-1",
+        "scratchpad",
+    ] {
+        git_in(
+            &f.repo,
+            &[
+                "update-ref",
+                &format!("refs/namespaces/fix-it-out/refs/heads/{branch}"),
+                "HEAD",
+            ],
+        );
+    }
+    // The thread is the last row: Enter goes into it.
+    let (code, out) = f.on_terminal(&[], &[(b"Threads", b"G\r"), (b"No feature", b"q")]);
+    assert_eq!(code, 0, "{out}");
+    for told in [
+        "genie/fix-it-2",
+        "genie/fix-it-10",
+        "genie/quoting-1",
+        "scratchpad",
+    ] {
+        assert!(out.contains(told), "{told} in {out}");
+    }
+    // Each feature's newest first, by its number: 10 before 2.
+    assert!(out.find("genie/fix-it-10").unwrap() < out.find("genie/fix-it-2").unwrap());
+}
+
+#[test]
+fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
+    let f = started();
+    // Running: the thread is the last row.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Threads", b"GR"),
+            (b"Rename fix-it to", b"fixed\r"),
+            (b"Press Enter", b"\r"),
+            (b"pause it first", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    f.ok(&["pause", "fix-it"]);
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Threads", b"GR"),
+            (b"Rename fix-it to", b"fixed\r"),
+            (b"Renamed", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(f.ok(&["list"]).contains("fixed"));
+}
+
+#[test]
+fn bang_gives_a_shell_in_the_notes_and_back_to_the_menu() {
+    let mut f = started();
+    f.set("SHELL", "/bin/sh");
+    // Nothing to review: the first row is the repo's shared notes.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"shared notes", b"!"),
+            (b"to go back to the menu", b"pwd; exit\r"),
+            (b"Back", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&repo_notes(&f).display().to_string()), "{out}");
+}
+
+#[test]
+fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
+    let mut f = proposing();
+    f.set("SHELL", "/bin/sh");
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Shared notes", b"jc"),
+            (b"to go back to the menu", b"pwd; exit\r"),
+            (b"Back", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let store = repo_notes(&f);
+    // The shell was in the store, the review begun there and left to carry on.
+    assert!(out.contains(&store.display().to_string()), "{out}");
+    assert_eq!(
+        git_in(&store, &["symbolic-ref", "--short", "HEAD"]),
+        "curate/genie/notes-1"
+    );
+    // Another is accepted meanwhile, the review under way paused, not ended.
+    proposes_file(&store, "fix-it-out", "genie/notes-2", "Test.md");
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Shared notes", b"jjd"),
+            (b"Accept genie/notes-2", b"y\r"),
+            (b"Accepted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(git_in(&store, &["show", "main:Test.md"]).contains("Test.md"));
 }

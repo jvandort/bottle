@@ -4,7 +4,7 @@ use admin::{auth_list, auth_remove, auth_set, repo_list, runner_command, serve_s
 use commands::command;
 use configure::{configure, sidecar_configure, sidecar_remove, sidecar_shell};
 use thread_commands::{
-    attach, broker_command, cp, delete, exec, list, new, notes_command, pause, rename,
+    attach, broker_command, cp, delete, exec, list, menu, new, notes_command, pause, rename,
 };
 
 use std::process::ExitCode;
@@ -20,6 +20,8 @@ mod commands;
 mod configure;
 pub(crate) mod output;
 mod thread_commands;
+
+pub(crate) use thread_commands::thread_table;
 
 const PICK: &str = "choose one from a list";
 const DISK_HELP: &str = "the disk it writes to, in G, e.g. 50G (default: 20G)";
@@ -47,10 +49,12 @@ pub fn main(args: Vec<String>) -> ExitCode {
         eprintln!("folio: error: {e}");
         return ExitCode::from(crate::FAILED);
     }
-    let (name, sub) = matches.subcommand().unwrap();
+    // No command is the menu.
+    let (name, sub) = matches.subcommand().unwrap_or(("", &matches));
     // What this command learns of bottles, kept while it runs.
     let engine = &Engine::default();
     let outcome = match name {
+        "" => menu(engine),
         "new" => new(engine, sub),
         "claude" => attach(engine, sub, threads::CLAUDE, "claude"),
         "shell" => attach(engine, sub, threads::SHELL, "shell"),

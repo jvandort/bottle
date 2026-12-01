@@ -355,14 +355,14 @@ fn list() {
     assert_eq!(
         lines[0],
         [
-            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "FEATURES"
+            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "NOTES", "FEATURES"
         ]
     );
     // Its branches aren't listed: a thread can have a great many.
     assert_eq!(
         lines[1],
         [
-            "fix-it", "running", "local", "-", "-", "just", "now", "tools"
+            "fix-it", "running", "local", "-", "-", "just", "now", "-", "tools"
         ]
     );
     assert_eq!(f.ok(&["ls"]), out);

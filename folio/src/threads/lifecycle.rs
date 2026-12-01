@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::advice::{advice, durable, sidecar as sidecar_advice};
@@ -14,7 +15,7 @@ use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
 use super::{
-    Settings, Thread, WORKSPACE, directory, is_name, mounts, notes_dir, runner_of, save,
+    Settings, Thread, WORKSPACE, directory, exists, is_name, mounts, notes_dir, runner_of, save,
     sidecar_base,
 };
 
@@ -370,8 +371,8 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 }
 
 /// Delete the thread: its bottle, its lane and remote, and its record and snapshot. Not its notes,
-/// unless there's nothing in them: they stay where they are, and a new thread of the same name finds
-/// them.
+/// unless there's nothing in them: they stay where they are, for `folio notes` to show among what
+/// deleted threads left, and a new thread of the same name finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     if !matches!(
         state_of(engine, repo, thread)?,
@@ -409,6 +410,39 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: deleted", thread.name);
+    Ok(())
+}
+
+/// The notes deleted threads left in `repo`, by name: a thread's directory with notes and no
+/// thread.
+pub fn left_notes(repo: &Repo) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = fs::read_dir(repo.directory())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = notes_dir(repo, &name);
+            (is_name(&name) && path.join(".git").exists() && !exists(repo, &name))
+                .then_some((name, path))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Delete the notes deleted thread `name` left in `repo`, and its directory with them. Refused if
+/// there's a thread of the name again: they're its.
+pub fn delete_left_notes(repo: &Repo, name: &str) -> Result<(), String> {
+    if exists(repo, name) {
+        return Err(format!("{name} is a thread again, and its notes are its"));
+    }
+    let notes = notes_dir(repo, name);
+    fs::remove_dir_all(&notes).map_err(|e| format!("{}: {e}", notes.display()))?;
+    let dir = directory(repo, name);
+    // Gone with them, unless something else is there.
+    let _ = fs::remove_dir(&dir);
+    crate::log::log!("threads", "{name}: its notes deleted");
     Ok(())
 }
 

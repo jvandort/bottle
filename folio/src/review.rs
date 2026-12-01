@@ -1,0 +1,496 @@
+//! Reviewing what threads propose to the notes they share (notes.rs): what's waiting, in which
+//! store, and accepting it.
+//!
+//! A proposal is a branch in a thread's lane of a store -- `refs/namespaces/<ns>/refs/heads/<b>`,
+//! read straight from the store, as no fetch is needed to see it -- with something your main
+//! doesn't have. Content, not commits: a lane's branch whose changes are all on main already (a
+//! thread's main, the same as yours) waits for nothing.
+//!
+//! The review itself is curate's (curate/), run as a program: `curate review`, then staging, then
+//! `curate integrate`, which deletes the branch from the lane (lanes.rs). Accepting a proposal
+//! you've read is those three, the staging being everything: its diff was the review. Its commits
+//! stay the agent's (`--no-adopt`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::git::git;
+use crate::repos::{self, Repo};
+use crate::{lanes, notes};
+
+/// Whose commits a proposal's are: every bottle's agent.
+const AGENT: &str = "genie";
+
+/// A store of shared notes, as the menu shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Store {
+    /// Short, for a proposal's row: `global`, or the repo's name.
+    pub label: String,
+    /// For opening it: `global notes`, `bottle's notes`.
+    pub title: String,
+    pub path: PathBuf,
+}
+
+/// A repo's store of the notes its threads share.
+pub fn repo_store(repo: &Repo) -> Store {
+    Store {
+        label: repo.name.clone(),
+        title: format!("{}'s notes", repo.name),
+        path: repo.directory().join(notes::REPO_STORE),
+    }
+}
+
+/// The store of the notes every repo's threads share.
+pub fn global_store() -> Store {
+    Store {
+        label: "global".into(),
+        title: "global notes".into(),
+        path: notes::global_path(),
+    }
+}
+
+impl Store {
+    /// Whether it's been made: a thread of its repo's (or any, for the global) has started.
+    pub fn exists(&self) -> bool {
+        self.path.join(".git").exists()
+    }
+
+    /// What's waiting in it; nothing if it hasn't been made.
+    pub fn waiting(&self) -> Result<Vec<Proposal>, String> {
+        if self.exists() {
+            pending(self)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// A branch a thread proposes, and what it changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    pub store: Store,
+    /// Your remote for the thread's lane: `bottle/<thread>`, `bottle/<repo key>/<thread>`.
+    pub remote: String,
+    /// Who: the thread, and in the global store its repo, as `<repo>/<thread>`.
+    pub thread: String,
+    pub branch: String,
+    /// Where it is in the store, unfetched.
+    pub lane_ref: String,
+    /// The files it changes.
+    pub files: Vec<String>,
+}
+
+impl Proposal {
+    /// Whether it changes what agents are given without asking (notes.rs): rules/.
+    pub fn rules(&self) -> bool {
+        self.files.iter().any(|f| f.starts_with("rules/"))
+    }
+}
+
+/// What's waiting in `store`, by thread then branch.
+pub fn pending(store: &Store) -> Result<Vec<Proposal>, String> {
+    pending_from(store, |_| true)
+}
+
+/// What `repo`'s threads have waiting in the stores they share, by thread: how many proposals, and
+/// whether any of them changes rules/. Only their lanes are read: the global store has every repo's.
+pub fn waiting(repo: &Repo) -> Result<HashMap<String, (usize, bool)>, String> {
+    let global = format!("{}/", lanes::remote_name(&repo.key()));
+    let stores = [
+        (
+            repo.directory().join(notes::REPO_STORE),
+            lanes::remote_name(""),
+        ),
+        (notes::global_path(), global),
+    ];
+    let mut waiting = HashMap::new();
+    for (path, lane) in stores {
+        if !path.join(".git").exists() {
+            continue;
+        }
+        let store = Store {
+            label: String::new(),
+            title: String::new(),
+            path,
+        };
+        let only = |remote: &str| {
+            remote
+                .strip_prefix(&lane)
+                .is_some_and(|thread| !thread.contains('/'))
+        };
+        for p in pending_from(&store, only)? {
+            let entry = waiting
+                .entry(p.remote[lane.len()..].to_string())
+                .or_insert((0, false));
+            entry.0 += 1;
+            entry.1 |= p.rules();
+        }
+    }
+    Ok(waiting)
+}
+
+/// What's waiting in `store` in the lanes of the remotes `only` keeps.
+fn pending_from(store: &Store, only: impl Fn(&str) -> bool) -> Result<Vec<Proposal>, String> {
+    let path = &store.path;
+    // Each lane remote's namespace, from how it reads it (lanes.rs).
+    let config = git(
+        &["config", "--get-regexp", r"^remote\..*\.uploadpack$"],
+        Some(path),
+    )
+    .unwrap_or_default();
+    let mut lanes = Vec::new();
+    for line in config.lines() {
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        let remote = &key["remote.".len()..key.len() - ".uploadpack".len()];
+        if !only(remote) {
+            continue;
+        }
+        if let Some(ns) = value
+            .strip_prefix("git --namespace=")
+            .and_then(|rest| rest.strip_suffix(" upload-pack"))
+        {
+            lanes.push((ns.to_string(), remote.to_string()));
+        }
+    }
+    let mut found = Vec::new();
+    for (ns, remote) in lanes {
+        let prefix = format!("refs/namespaces/{ns}/refs/heads/");
+        let refs = git(
+            &["for-each-ref", "--format=%(refname)", &prefix],
+            Some(path),
+        )?;
+        for lane_ref in refs.lines() {
+            let files = git(
+                &["diff", "--name-only", &format!("main...{lane_ref}")],
+                Some(path),
+            )?;
+            if files.is_empty() {
+                continue;
+            }
+            found.push(Proposal {
+                store: store.clone(),
+                thread: thread_of(&remote),
+                remote: remote.clone(),
+                branch: lane_ref[prefix.len()..].to_string(),
+                lane_ref: lane_ref.to_string(),
+                files: files.lines().map(String::from).collect(),
+            });
+        }
+    }
+    found.sort_by(|a, b| (&a.thread, &a.branch).cmp(&(&b.thread, &b.branch)));
+    Ok(found)
+}
+
+/// Who a lane remote is: `bottle/fix-it` is fix-it; `bottle/<repo key>/fix-it`, the global store's,
+/// is `<repo>/fix-it`, by the repo's name where folio knows it.
+fn thread_of(remote: &str) -> String {
+    let rest = remote.strip_prefix("bottle/").unwrap_or(remote);
+    match rest.split_once('/') {
+        Some((key, thread)) => {
+            let repo = repos::known()
+                .into_iter()
+                .find(|r| r.key() == key)
+                .map_or(key.to_string(), |r| r.name);
+            format!("{repo}/{thread}")
+        }
+        None => rest.to_string(),
+    }
+}
+
+/// The program that reviews: curate, from PATH, or FOLIO_CURATE.
+fn curate() -> String {
+    std::env::var("FOLIO_CURATE").unwrap_or_else(|_| "curate".into())
+}
+
+/// Runs `program` in `dir`, on this terminal; Err says what failed.
+fn run(dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound && program == curate() {
+                "curate isn't on your PATH: it's bin/curate in bottle's repo".to_string()
+            } else {
+                format!("{program}: {e}")
+            }
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("`{program} {}` failed", args.join(" ")))
+    }
+}
+
+/// Show the proposal's changes, as git shows a diff: paged, in color, with your diff settings.
+pub fn diff(p: &Proposal) -> Result<(), String> {
+    run(
+        &p.store.path,
+        "git",
+        &["diff", &format!("main...{}", p.lane_ref)],
+    )
+}
+
+/// The proposal fetched, and where it left main: the remote branch curate reviews, and its base.
+fn fetched(p: &Proposal) -> Result<(String, String), String> {
+    let path = &p.store.path;
+    git(&["fetch", "-q", &p.remote], Some(path))?;
+    let tracking = format!("{}/{}", p.remote, p.branch);
+    let base = git(&["merge-base", "main", &tracking], Some(path))?;
+    Ok((tracking, base))
+}
+
+/// Start curate's review of the proposal, from where it left main, for you to carry on with.
+pub fn begin_review(p: &Proposal) -> Result<(), String> {
+    let (tracking, base) = fetched(p)?;
+    run(
+        &p.store.path,
+        &curate(),
+        &["review", &tracking, "--from", &base],
+    )
+}
+
+/// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the
+/// agent's, and curate deletes the branch from the lane. Replayed onto main if main has moved on
+/// since it left.
+pub fn accept(p: &Proposal) -> Result<String, String> {
+    let path = &p.store.path;
+    let (tracking, base) = fetched(p)?;
+    run(path, &curate(), &["review", &tracking, "--from", &base])?;
+    git(&["add", "-A"], Some(path))?;
+    let mut args = vec!["integrate", "--into", "main", "--no-adopt", AGENT];
+    if git(&["rev-parse", "main"], Some(path))? != base {
+        args.push("--replay");
+    }
+    run(path, &curate(), &args).map_err(|e| {
+        format!(
+            "{e}: the review is still open in {}, to finish with curate",
+            path.display()
+        )
+    })?;
+    Ok(format!(
+        "Accepted {} from {} into {}",
+        p.branch, p.thread, p.store.title
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(feature = "integration")]
+    use crate::tempdir::{self, git as g};
+
+    fn proposal(files: &[&str]) -> Proposal {
+        Proposal {
+            store: Store {
+                label: "global".into(),
+                title: "global notes".into(),
+                path: "/n".into(),
+            },
+            remote: "bottle/t".into(),
+            thread: "t".into(),
+            branch: "genie/notes-1".into(),
+            lane_ref: "refs/namespaces/t-out/refs/heads/genie/notes-1".into(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_proposal_to_rules_is_one_to_what_agents_are_given() {
+        assert!(proposal(&["Groovy.md", "rules/index.md"]).rules());
+        assert!(!proposal(&["Groovy.md", "notes/rules.md"]).rules());
+    }
+
+    /// A store with a thread's lane, as notes.rs makes them, and what the thread pushed into it.
+    #[cfg(feature = "integration")]
+    struct Lane {
+        _env: tempdir::Isolated,
+        _tmp: tempdir::Dir,
+        store: Store,
+    }
+
+    #[cfg(feature = "integration")]
+    impl Lane {
+        fn new() -> Lane {
+            let env = tempdir::isolated();
+            tempdir::set(&env, "FOLIO_CLI", tempdir::folio().to_str().unwrap());
+            tempdir::set(
+                &env,
+                "FOLIO_CURATE",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
+            );
+            let tmp = tempdir::Dir::new();
+            let path = tmp.path().join("global-notes");
+            tempdir::repo(&path);
+            crate::lanes::register_remote(&path, "bottle/t", "t-out", "t-in").unwrap();
+            Lane {
+                _env: env,
+                _tmp: tmp,
+                store: Store {
+                    label: "global".into(),
+                    title: "global notes".into(),
+                    path,
+                },
+            }
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let mut all = vec!["-C", self.store.path.to_str().unwrap()];
+            all.extend(args);
+            g(&all)
+        }
+
+        /// A commit by the agent off `parent`, adding `file`, pushed to the lane as `branch`.
+        fn proposes(&self, parent: &str, file: &str, branch: &str) -> String {
+            self.writes(parent, file, &format!("{file}\n"), branch)
+        }
+
+        /// A commit by the agent off `parent`, `file` as `content`, pushed to the lane as `branch`.
+        fn writes(&self, parent: &str, file: &str, content: &str, branch: &str) -> String {
+            let path = self.store.path.to_str().unwrap();
+            let index = self.store.path.join(".git/proposal-index");
+            let with_index = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .args(["-C", path])
+                    .args(args)
+                    .env("GIT_INDEX_FILE", &index)
+                    .env("GIT_AUTHOR_NAME", AGENT)
+                    .env("GIT_AUTHOR_EMAIL", "genie@bottle.host")
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{args:?}");
+                String::from_utf8(out.stdout).unwrap().trim().to_string()
+            };
+            std::fs::write(self.store.path.join(".git/proposal"), content).unwrap();
+            let blob = with_index(&["hash-object", "-w", ".git/proposal"]);
+            with_index(&["read-tree", parent]);
+            with_index(&[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},{file}"),
+            ]);
+            let tree = with_index(&["write-tree"]);
+            let commit = with_index(&[
+                "commit-tree",
+                &tree,
+                "-p",
+                parent,
+                "-m",
+                &format!("add {file}"),
+            ]);
+            self.git(&[
+                "update-ref",
+                &format!("refs/namespaces/t-out/refs/heads/{branch}"),
+                &commit,
+            ]);
+            commit
+        }
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn what_waits_is_what_main_hasnt_got() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        lane.proposes(&main, "rules/index.md", "genie/notes-1");
+        // The thread's own main, no different from yours: nothing to review.
+        lane.git(&["update-ref", "refs/namespaces/t-out/refs/heads/main", &main]);
+        let found = pending(&lane.store).unwrap();
+        assert_eq!(found.len(), 1);
+        let p = &found[0];
+        assert_eq!(
+            (p.remote.as_str(), p.thread.as_str(), p.branch.as_str()),
+            ("bottle/t", "t", "genie/notes-1")
+        );
+        assert_eq!(p.files, ["rules/index.md"]);
+        assert!(p.rules());
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn accepting_one_puts_it_on_main_as_the_agents_and_takes_it_from_the_lane() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        lane.proposes(&main, "Voice.md", "genie/notes-2");
+        let found = pending(&lane.store).unwrap();
+        for p in &found {
+            // The second has main moved on since it left it: replayed.
+            assert!(accept(p).unwrap().starts_with("Accepted genie/notes-"));
+        }
+        assert_eq!(
+            lane.git(&["log", "-2", "--format=%an %s", "main"]),
+            "genie add Voice.md\ngenie add Groovy.md"
+        );
+        assert!(pending(&lane.store).unwrap().is_empty());
+        assert_eq!(lane.git(&["for-each-ref", "refs/namespaces/t-out/"]), "");
+        assert_eq!(lane.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn two_that_each_add_a_line_to_the_index_both_go_in() {
+        // As notes.rs makes a store: an index's lines are merged by union.
+        let lane = Lane::new();
+        std::fs::write(
+            lane.store.path.join(".gitattributes"),
+            "rules/index.md merge=union\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(lane.store.path.join("rules")).unwrap();
+        std::fs::write(
+            lane.store.path.join("rules/index.md"),
+            "- Voice.md: how to write\n",
+        )
+        .unwrap();
+        lane.git(&["add", "-A"]);
+        lane.git(&["commit", "-q", "-m", "the index"]);
+        let main = lane.git(&["rev-parse", "main"]);
+        let index = |line: &str| format!("- Voice.md: how to write\n{line}\n");
+        lane.writes(
+            &main,
+            "rules/index.md",
+            &index("- Groovy.md: in groovy"),
+            "genie/notes-1",
+        );
+        lane.writes(
+            &main,
+            "rules/index.md",
+            &index("- Build.md: to build"),
+            "genie/notes-2",
+        );
+        for p in pending(&lane.store).unwrap() {
+            accept(&p).unwrap();
+        }
+        let merged = std::fs::read_to_string(lane.store.path.join("rules/index.md")).unwrap();
+        assert!(
+            merged.contains("Groovy.md") && merged.contains("Build.md"),
+            "{merged}"
+        );
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn a_review_under_way_is_paused_not_lost() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        lane.proposes(&main, "Voice.md", "genie/notes-2");
+        let found = pending(&lane.store).unwrap();
+        begin_review(&found[0]).unwrap();
+        accept(&found[1]).unwrap();
+        assert!(lane.git(&["show", "main:Voice.md"]).contains("Voice.md"));
+        // The first is still there to go back to.
+        let listed = Command::new(curate())
+            .arg("list")
+            .current_dir(&lane.store.path)
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        assert!(listed.contains("genie/notes-1"), "{listed}");
+    }
+}

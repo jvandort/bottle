@@ -137,7 +137,13 @@ pub(super) fn command() -> Command {
     let [exec, cp] = exec_and_cp(false);
     Command::new("folio")
         .about("Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.")
-        .subcommand_required(true)
+        .long_about(
+            "Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.\n\nWith no \
+             command, a menu of your repos and their threads: what threads propose to the notes they share, \
+             waiting for your review, the notes themselves, each thread's branches, and the notes deleted \
+             threads left. In a repo it starts in that repo's view, elsewhere in the global one. Without a \
+             terminal, the view it would start in, listed.",
+        )
         .subcommand(
             Command::new("new")
                 .about("start a thread")

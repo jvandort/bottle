@@ -72,7 +72,8 @@ commits to `main` and pushes as it goes, and your copy, `~/.folio/<repo key>/<th
 tracks the agent's), so `folio notes THREAD` opens them in Obsidian, current.
 They're the thread's for good: a rename takes them along, a delete leaves
 them (unless there's nothing in them), and a new thread of the same name finds
-them.
+them. `folio` alone lists what deleted threads left, in every repo, to read
+and then delete.
 
 Every thread also shares two stores of notes, for what every agent should know
 beyond its own thread: the repo's, at `/repo-notes`, for agents working in it
@@ -93,6 +94,40 @@ names (`paths: ["**/*.groovy"]`). The rest is read when wanted. So a change
 under `rules/` changes every agent's context: review it as such. Lines both
 sides added to `rules/index.md` merge with both kept. A rename moves a
 thread's lanes in them, and a delete leaves them.
+
+`folio`, with no command, is where you review them, in a menu with three kinds
+of view. In a repo it starts in that repo's view. Its first row is a way up to
+the global view, marked when something waits there. Then come its shared notes
+with what its threads propose to them, marked `rules/` where a proposal changes
+what agents are given, then its threads, then the notes its deleted threads
+left. Elsewhere, or after `-`, it shows the global view: the global notes and
+what threads propose to them, then every repo, each marked with what waits in it
+and `[current directory]` for the one you're in. A repo is listed even before
+any thread has made its shared notes, which opening them makes. A thread's view
+has the branches it pushed to its lane, grouped by feature: a branch's name up
+to its last `-`, when what follows is a number. A feature's branches are newest
+first, by that number, and the features are newest first, by their newest
+branch's last commit. Branches that don't end in a number are under "No
+feature". A repo's threads are a table with `folio list`'s columns, most
+recently active first. Enter only moves between views, into a repo or a thread,
+and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
+you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`
+to a section's end and start (as by paragraph), and Ctrl-d, Ctrl-u, Ctrl-f, and
+Ctrl-b by page, and `/` searches, `n` and `N` finding again. The menu's own
+keys are ones vim has no use for in a list, or netrw's, vim's file browser.
+
+On a proposal, `d` shows its diff, then asks whether to accept it. Yes is
+curate's review of it, all of it approved, integrated into `main` as the
+agent's commits, and deleted from the thread's lane. `c` begins its review in
+curate instead and gives you a shell in the store, to carry it on with your own
+tools. A review you left unfinished is paused, not lost. It needs `curate` on
+your PATH (`bin/curate` here). On any notes, a thread's included, `x` opens them
+in Obsidian, as netrw opens a file with the system's app, and `!` gives you a
+shell there (`exit` or Ctrl-D is back to the menu). `R` renames a thread, as
+`folio rename` does, so a paused one only. On what a deleted thread left, `D`
+deletes it, once you've typed its thread's name. Without a terminal, `folio` lists the view it would start in.
+`folio list`'s NOTES says how many proposals each thread has waiting, `*` if one
+changes `rules/`.
 
 ## Pausing
 
@@ -643,9 +678,10 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `folio exec [-t] THREAD [--] COMMAND...` | Run one command in a thread's bottle, wherever it runs, and exit with its status |
 | `folio cp SRC DST` | Copy into or out of a thread's bottle, wherever it runs: `THREAD:PATH`, or a path here |
 | `folio pause [THREAD] [--force]` | Ask its agent to get ready, snapshot the thread, and delete its bottle (--force: without asking) |
+| `folio` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `folio notes [THREAD]` | Open a thread's notes in Obsidian |
 | `folio rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
-| `folio list` (`ls`, `status`) | The repo's threads, most recently active first, where each runs, its sidecar's state, and its snapshot's size and age |
+| `folio list` (`ls`, `status`) | The repo's threads, most recently active first, where each runs, its sidecar's state, its snapshot's size and age, and its proposals to the shared notes |
 | `folio delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
 | `folio configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner]` | The repo's spec and runner, or a thread's: features, memory and disk, and where it runs; shown without options |
 | `folio sidecar configure` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar (see Sidecars): `shell`, `exec` and `cp` as for its bottle |

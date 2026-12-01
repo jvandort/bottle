@@ -9,7 +9,7 @@ use crate::bottles::State;
 use crate::engine::Engine;
 use crate::repos::Repo;
 use crate::threads::{self, Settings, Thread};
-use crate::{broker, notes, obsidian, picker, prompt};
+use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos, review};
 
 use super::output::{ago, human_size, table};
 use super::{Outcome, arg, args, current, flag};
@@ -328,6 +328,22 @@ pub(super) fn open_notes(path: &Path) -> Outcome {
     Ok(0)
 }
 
+/// `folio` alone: the menu (notes_menu.rs), in the repo's view in a repo, else the global.
+/// Without a terminal, that view listed.
+pub(super) fn menu(engine: &Engine) -> Outcome {
+    let repo = repos::current(None).ok();
+    if interactive() {
+        notes_menu::run(engine, repo.as_ref())?;
+    } else {
+        let view = notes_menu::View::starting(repo.as_ref());
+        print!(
+            "{}",
+            notes_menu::listing(&notes_menu::items(engine, &view, repo.as_ref())?)
+        );
+    }
+    Ok(0)
+}
+
 pub(super) fn notes_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let repo = current()?;
     let name = match arg(matches, "thread") {
@@ -363,13 +379,21 @@ pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
 }
 
 pub(super) fn list(engine: &Engine) -> Outcome {
-    let repo = current()?;
+    table(&thread_table(engine, &current()?)?);
+    Ok(0)
+}
+
+/// `folio list`'s table of `repo`'s threads, most recently active first, its header first: what
+/// the menu shows of them too.
+pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<String>>, String> {
+    let repo = repo.clone();
     let all = threads::all(&repo)?;
     let states = threads::states(engine, &repo, &all)?;
     let all = threads::recent(&repo, all, &states);
+    let waiting = review::waiting(&repo)?;
     let mut rows = vec![
         [
-            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "FEATURES",
+            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "NOTES", "FEATURES",
         ]
         .map(String::from)
         .to_vec(),
@@ -411,6 +435,11 @@ pub(super) fn list(engine: &Engine) -> Outcome {
             sidecar,
             snapshot.unwrap_or_else(|| "-".into()),
             ago(threads::last_active(&repo, thread, row)),
+            // Its proposals to the notes threads share, * if one changes what every agent is given.
+            match waiting.get(&thread.name) {
+                None => "-".into(),
+                Some((n, rules)) => format!("{n}{}", if *rules { "*" } else { "" }),
+            },
             if features.is_empty() {
                 "-".into()
             } else {
@@ -418,8 +447,7 @@ pub(super) fn list(engine: &Engine) -> Outcome {
             },
         ]);
     }
-    table(&rows);
-    Ok(0)
+    Ok(rows)
 }
 
 pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {

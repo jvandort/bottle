@@ -85,6 +85,21 @@ pub fn is_empty(path: &Path) -> bool {
         .is_ok_and(|s| s.is_empty())
 }
 
+/// The shared store at `path`, made if it isn't there yet: a repo's (its first commit "The repo's
+/// notes") or the global ("The global notes"), as a thread's start would make it, but with no lane.
+pub fn ensure_store(path: &Path) -> Result<(), String> {
+    let first = if path == global_path() {
+        "The global notes"
+    } else {
+        "The repo's notes"
+    };
+    init(
+        path,
+        first,
+        &[(".gitignore", GITIGNORE), (".gitattributes", GITATTRIBUTES)],
+    )
+}
+
 /// A notes repo at `path`, made with its first commit, of `files`, if it isn't there.
 fn init(path: &Path, first: &str, files: &[(&str, &str)]) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());

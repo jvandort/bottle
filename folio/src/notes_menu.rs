@@ -1,0 +1,1653 @@
+//! The notes menu: `folio notes` with no thread. It has two views. A repo's, where `folio notes`
+//! starts in a repo, has what its threads propose to its shared notes (review.rs), its shared
+//! notes, its threads' own, and the notes its deleted threads left. The global view, where it
+//! starts elsewhere and `-` goes up to, has the global notes and what threads propose to them, then
+//! every repo, each marked with what waits in it and the one you're in, to go into. A repo's view
+//! shows too when something waits in the global notes.
+//!
+//! Enter only moves between views. A proposal is reviewed one of two ways. Its diff (`d`): git's, paged, then asked
+//! whether to accept it, which is curate's review of it, all of it staged, and integrated. Or
+//! curate (`c`): the review begun, and a shell in the store to carry it on with your own tools,
+//! the menu back when you leave it. Nothing is accepted that wasn't read.
+//!
+//! The notes deleted threads left are listed to read, then delete (`D`), their thread's name typed
+//! first: what's worth keeping of them is copied out by hand. Any notes listed open in Obsidian
+//! (`x`, as netrw opens a file with the system's app), or in a shell there (`!`). `R` renames a
+//! thread, as netrw renames a file. `/` searches, and `n` and `N` find again. Moving is vim's: `j` and `k`, `gg` and `G`, `{` and `}` by
+//! section, as by paragraph, and Ctrl-d, Ctrl-u, Ctrl-f, and Ctrl-b by page.
+//!
+//! What it does with a key, and what it draws, are Menu's, testable without a terminal: drawn to
+//! ratatui's TestBackend there, as to the terminal here.
+
+use std::io::{self, BufRead, Stdout, Write};
+use std::path::{Path, PathBuf};
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::{cursor, execute, terminal};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
+use ratatui::{Frame, Terminal};
+
+use crate::cli::output::ago;
+use crate::engine::Engine;
+use crate::repos::{self, Repo};
+use crate::review::{self, Proposal};
+use crate::{git, obsidian, prompt, threads};
+
+/// A row of the menu.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Heading(String),
+    /// Said, not chosen: "nothing to review".
+    Note(String),
+    Proposal(Proposal),
+    /// Notes a deleted thread left.
+    Left(Left),
+    /// Notes to open in Obsidian.
+    Open {
+        label: String,
+        path: PathBuf,
+    },
+    /// Another view: up a level, a repo's from the global, a thread's from its repo's. `note` says
+    /// what waits there, and whether it's the repo you're in. A thread's has its notes at `path`.
+    Go {
+        view: View,
+        label: String,
+        note: String,
+        path: Option<PathBuf>,
+        /// A thread's, as `folio list` has it.
+        columns: Vec<String>,
+    },
+    /// A table's header: `folio list`'s, over the threads.
+    Columns(Vec<String>),
+    /// A branch of a thread's, in its lane.
+    Branch(Branch),
+}
+
+impl Item {
+    fn choosable(&self) -> bool {
+        matches!(
+            self,
+            Item::Proposal(_)
+                | Item::Left(_)
+                | Item::Open { .. }
+                | Item::Go { .. }
+                | Item::Branch(_)
+        )
+    }
+
+    /// What a search looks in: the row's words.
+    fn text(&self) -> String {
+        match self {
+            Item::Heading(t) | Item::Note(t) => t.clone(),
+            Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
+            Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
+            Item::Open { label, .. } => label.clone(),
+            Item::Go {
+                label,
+                note,
+                columns,
+                ..
+            } => format!("{label} {note} {}", columns.join(" ")),
+            Item::Columns(c) => c.join(" "),
+            Item::Branch(b) => format!("{} {}", b.name, b.subject),
+        }
+    }
+
+    /// The notes it has to open, or a shell in.
+    fn notes(&self) -> Option<&Path> {
+        match self {
+            Item::Proposal(p) => Some(&p.store.path),
+            Item::Left(left) => Some(&left.path),
+            Item::Open { path, .. } => Some(path),
+            Item::Go { path, .. } => path.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// A branch a thread pushed to its lane: its name, and when and what its last commit was.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    pub subject: String,
+    /// In seconds since the epoch.
+    pub when: Option<f64>,
+}
+
+/// What the menu shows: the global notes and every repo, one repo's notes and threads, or one
+/// thread's branches.
+#[derive(Debug, Clone, PartialEq)]
+pub enum View {
+    Global,
+    Repo(Repo),
+    Thread(Repo, String),
+}
+
+impl View {
+    /// Where `folio` starts: in the repo it's run in, else the global view.
+    pub fn starting(current: Option<&Repo>) -> View {
+        current.map_or(View::Global, |repo| View::Repo(repo.clone()))
+    }
+
+    /// The view above it, if there's one.
+    pub fn up(&self) -> Option<View> {
+        match self {
+            View::Global => None,
+            View::Repo(_) => Some(View::Global),
+            View::Thread(repo, _) => Some(View::Repo(repo.clone())),
+        }
+    }
+
+    /// The menu's title.
+    pub fn title(&self) -> String {
+        match self {
+            View::Global => "global".into(),
+            View::Repo(repo) => repo.name.clone(),
+            View::Thread(repo, thread) => format!("{} · {thread}", repo.name),
+        }
+    }
+}
+
+/// The notes a deleted thread left, and enough of what's in them to tell whether to read them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Left {
+    pub repo: Repo,
+    pub thread: String,
+    pub path: PathBuf,
+    /// The files in them, beside git's and Obsidian's.
+    pub files: usize,
+    /// When they were last committed to, in seconds since the epoch.
+    pub written: Option<f64>,
+}
+
+impl Left {
+    fn found(repo: &Repo, thread: String, path: PathBuf) -> Left {
+        let files = git::git(&["ls-files"], Some(&path))
+            .unwrap_or_default()
+            .lines()
+            .filter(|f| !f.starts_with('.'))
+            .count();
+        let written = git::git(&["log", "-1", "--format=%ct", "--all"], Some(&path))
+            .ok()
+            .and_then(|t| t.parse().ok());
+        Left {
+            repo: repo.clone(),
+            thread,
+            path,
+            files,
+            written,
+        }
+    }
+
+    /// What's in them, in a few words.
+    fn summary(&self) -> String {
+        let files = format!(
+            "{} file{}",
+            self.files,
+            if self.files == 1 { "" } else { "s" }
+        );
+        match self.written {
+            Some(when) => format!("{files}, last written {}", ago(when)),
+            None => files,
+        }
+    }
+}
+
+/// What a key asks for, beyond moving.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Nothing,
+    Leave,
+    Diff(Proposal),
+    Review(Proposal),
+    Open(PathBuf),
+    Delete(Left),
+    /// A shell in the notes there.
+    Shell(PathBuf),
+    Go(View),
+    /// A thread renamed, as `folio rename`: the repo, and the thread.
+    Rename(Repo, String),
+}
+
+/// What's in `view`. `current` is the repo `folio` was run in, if any.
+pub fn items(engine: &Engine, view: &View, current: Option<&Repo>) -> Result<Vec<Item>, String> {
+    match view {
+        View::Global => global_items(current),
+        View::Repo(repo) => repo_items(engine, repo),
+        View::Thread(repo, thread) => thread_items(repo, thread),
+    }
+}
+
+/// How many, of what: "1 proposal", "2 proposals".
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A shared store under `heading`: the notes, then what's proposed to them, or that nothing is.
+fn store_items(heading: &str, label: &str, store: &review::Store) -> Result<Vec<Item>, String> {
+    let waiting = store.waiting()?;
+    let mut items = vec![
+        Item::Heading(heading.into()),
+        Item::Open {
+            label: label.into(),
+            path: store.path.clone(),
+        },
+    ];
+    if waiting.is_empty() {
+        items.push(Item::Note("No outstanding reviews.".into()));
+    }
+    items.extend(waiting.into_iter().map(Item::Proposal));
+    Ok(items)
+}
+
+/// The way up from `view`, saying what waits there.
+fn way_up(view: &View, label: String, note: String) -> Item {
+    Item::Go {
+        view: view.up().unwrap(),
+        label,
+        note,
+        path: None,
+        columns: Vec::new(),
+    }
+}
+
+/// The global view: the global notes and what threads propose to them, then every repo to go
+/// into.
+fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
+    let mut items = store_items("Global notes", "global notes", &review::global_store())?;
+    let mut repos: Vec<Repo> = current.into_iter().cloned().collect();
+    repos.extend(repos::known().into_iter().filter(|r| Some(r) != current));
+    let mut rows = Vec::new();
+    for repo in repos {
+        let store = review::repo_store(&repo);
+        let left = threads::left_notes(&repo);
+        let mut note = Vec::new();
+        if Some(&repo) == current {
+            note.push("[current directory]".to_string());
+        }
+        let waiting = store.waiting()?.len();
+        if waiting > 0 {
+            note.push(format!("{} to review", count(waiting, "proposal")));
+        }
+        if !left.is_empty() {
+            note.push(format!("{} left by deleted threads", left.len()));
+        }
+        rows.push(Item::Go {
+            label: repo.name.clone(),
+            view: View::Repo(repo),
+            note: note.join(", "),
+            path: None,
+            columns: Vec::new(),
+        });
+    }
+    if !rows.is_empty() {
+        items.push(Item::Heading("Repos".into()));
+        items.extend(rows);
+    }
+    Ok(items)
+}
+
+/// A repo's view: up to the global, its shared notes and what its threads propose to them, its
+/// threads to go into, and what its deleted threads left.
+fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
+    let view = View::Repo(repo.clone());
+    let waiting = review::global_store().waiting()?.len();
+    let note = if waiting > 0 {
+        format!("{} to review", count(waiting, "proposal"))
+    } else {
+        String::new()
+    };
+    let mut items = vec![way_up(&view, "global notes".into(), note)];
+    // There even before a thread has made it: opening it makes it.
+    items.extend(store_items(
+        "Shared notes",
+        "shared notes",
+        &review::repo_store(repo),
+    )?);
+    // As `folio list` has them: most recently active first.
+    let mut table = crate::cli::thread_table(engine, repo)?.into_iter();
+    let header = table.next().unwrap_or_default();
+    let rows: Vec<Vec<String>> = table.collect();
+    if !rows.is_empty() {
+        items.push(Item::Heading("Threads".into()));
+        items.push(Item::Columns(header));
+        items.extend(rows.into_iter().map(|mut row| {
+            let thread = row.remove(0);
+            Item::Go {
+                view: View::Thread(repo.clone(), thread.clone()),
+                path: Some(threads::notes_dir(repo, &thread)),
+                label: thread,
+                note: String::new(),
+                columns: row,
+            }
+        }));
+    }
+    let left: Vec<Item> = threads::left_notes(repo)
+        .into_iter()
+        .map(|(thread, path)| Item::Left(Left::found(repo, thread, path)))
+        .collect();
+    if !left.is_empty() {
+        items.push(Item::Heading("Left by deleted threads".into()));
+        items.extend(left);
+    }
+    Ok(items)
+}
+
+/// A branch's feature: its name less the last `-N`, if N is a number. None for a branch that
+/// doesn't end in one.
+fn feature(branch: &str) -> Option<&str> {
+    let (feature, n) = branch.rsplit_once('-')?;
+    n.parse::<u64>().ok().map(|_| feature)
+}
+
+/// A thread's view: up to its repo, then the branches it pushed to its lane, by feature, each
+/// feature's in order of N, then those of no feature.
+fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
+    let view = View::Thread(repo.clone(), thread.to_string());
+    let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
+    let pushed = crate::lanes::branches(&repo.path, thread, crate::lanes::OUT, false)?;
+    if pushed.is_empty() {
+        items.push(Item::Note("No branches pushed yet.".into()));
+        return Ok(items);
+    }
+    let mut features: std::collections::BTreeMap<&str, Vec<(u64, &str)>> = Default::default();
+    let mut none = Vec::new();
+    for name in pushed.keys() {
+        match feature(name) {
+            Some(f) => {
+                let n = name[f.len() + 1..].parse().unwrap();
+                features.entry(f).or_default().push((n, name));
+            }
+            None => none.push(name.as_str()),
+        }
+    }
+    let branch = |name: &str| {
+        let commit = &pushed[name];
+        let said = git::git(&["log", "-1", "--format=%ct %s", commit], Some(&repo.path))
+            .unwrap_or_default();
+        let (when, subject) = said.split_once(' ').unwrap_or((&said, ""));
+        Item::Branch(Branch {
+            name: name.to_string(),
+            subject: subject.to_string(),
+            when: when.parse().ok(),
+        })
+    };
+    // Newest first: a feature's branches by their number, and the features by their newest
+    // branch's last commit.
+    let when = |item: &Item| match item {
+        Item::Branch(b) => b.when.unwrap_or_default(),
+        _ => 0.0,
+    };
+    let mut grouped: Vec<(&str, Vec<Item>)> = features
+        .into_iter()
+        .map(|(f, mut names)| {
+            names.sort_by(|a, b| b.cmp(a));
+            (f, names.into_iter().map(|(_, name)| branch(name)).collect())
+        })
+        .collect();
+    let newest = |items: &[Item]| items.iter().map(when).fold(0.0, f64::max);
+    grouped.sort_by(|a, b| newest(&b.1).total_cmp(&newest(&a.1)));
+    for (f, branches) in grouped {
+        items.push(Item::Heading(f.to_string()));
+        items.extend(branches);
+    }
+    if !none.is_empty() {
+        items.push(Item::Heading("No feature".into()));
+        let mut rest: Vec<Item> = none.into_iter().map(branch).collect();
+        rest.sort_by(|a, b| when(b).total_cmp(&when(a)));
+        items.extend(rest);
+    }
+    Ok(items)
+}
+
+/// The menu as plain text, for when there's no terminal to show it on.
+pub fn listing(items: &[Item]) -> String {
+    let mut text = String::new();
+    for item in items {
+        match item {
+            Item::Heading(title) => text += &format!("{title}:\n"),
+            Item::Note(note) => text += &format!("  {note}\n"),
+            Item::Proposal(p) => {
+                text += &format!(
+                    "  {}  {}  {}  {}\n",
+                    p.store.label,
+                    p.thread,
+                    p.branch,
+                    changes(p)
+                )
+            }
+            Item::Left(left) => {
+                text += &format!(
+                    "  {}  {}  {}: {}\n",
+                    left.repo.name,
+                    left.thread,
+                    left.summary(),
+                    left.path.display()
+                )
+            }
+            Item::Open { label, path } => text += &format!("  {label}: {}\n", path.display()),
+            Item::Go {
+                label,
+                path: Some(path),
+                ..
+            } => text += &format!("  {label}: {}\n", path.display()),
+            Item::Go { label, note, .. } if note.is_empty() => text += &format!("  {label}\n"),
+            Item::Go { label, note, .. } => text += &format!("  {label}  {note}\n"),
+            Item::Branch(b) => text += &format!("  {}  {}\n", b.name, b.subject),
+            Item::Columns(_) => {}
+        }
+    }
+    text
+}
+
+/// What a proposal changes, in a few words: how many files, and whether rules/ is among them.
+fn changes(p: &Proposal) -> String {
+    let n = p.files.len();
+    let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
+    if p.rules() {
+        format!("{files}, rules/")
+    } else {
+        files
+    }
+}
+
+pub struct Menu {
+    /// What the title says it shows; nothing for just "Notes".
+    pub title: String,
+    /// The view above this one, which `-` goes to.
+    pub up: Option<View>,
+    items: Vec<Item>,
+    /// A `g` typed, waiting for the second of `gg`.
+    g: bool,
+    /// A search being typed, after `/`.
+    typing: Option<String>,
+    /// The last search, which `n` and `N` look for again.
+    searched: String,
+    /// How many rows the list showed last, for a page's scroll.
+    page: usize,
+    state: ListState,
+    /// What the last action came to.
+    pub status: String,
+}
+
+impl Menu {
+    pub fn new(items: Vec<Item>) -> Menu {
+        let mut menu = Menu {
+            title: String::new(),
+            up: None,
+            items,
+            g: false,
+            typing: None,
+            searched: String::new(),
+            page: 20,
+            state: ListState::default(),
+            status: String::new(),
+        };
+        // The first row that isn't to another view, if there's one: what's here comes first.
+        let first = menu
+            .choosable()
+            .find(|i| !matches!(menu.items[*i], Item::Go { .. }))
+            .or_else(|| menu.choosable().next());
+        menu.state.select(first);
+        menu
+    }
+
+    /// The menu's items afresh, the choice kept where it was, as near as there's one.
+    pub fn reload(&mut self, items: Vec<Item>) {
+        let at = self.state.selected().unwrap_or(0);
+        self.items = items;
+        let choosable: Vec<usize> = self.choosable().collect();
+        let near = choosable
+            .iter()
+            .copied()
+            .find(|i| *i >= at)
+            .or(choosable.last().copied());
+        self.state.select(near);
+    }
+
+    fn choosable(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.items.len()).filter(|i| self.items[*i].choosable())
+    }
+
+    /// The sections' bounds, as vim's paragraphs: headings are the blank lines between them. Each
+    /// section's choosable rows, in order; sections with none left out.
+    fn sections(&self) -> Vec<Vec<usize>> {
+        let mut sections: Vec<Vec<usize>> = vec![Vec::new()];
+        for (i, item) in self.items.iter().enumerate() {
+            if matches!(item, Item::Heading(_)) {
+                sections.push(Vec::new());
+            } else if item.choosable() {
+                sections.last_mut().unwrap().push(i);
+            }
+        }
+        sections.retain(|s| !s.is_empty());
+        sections
+    }
+
+    /// `}`: to the end of this section, or from its end, the next's; `{`, back: to its start, or
+    /// from its start, the previous's. As vim moves by paragraph, staying put at the ends.
+    fn section(&mut self, back: bool) {
+        let Some(at) = self.state.selected() else {
+            return;
+        };
+        let sections = self.sections();
+        let Some(here) = sections.iter().position(|s| s.contains(&at)) else {
+            return;
+        };
+        let to = if back {
+            let start = sections[here][0];
+            if at > start {
+                Some(start)
+            } else {
+                here.checked_sub(1).map(|p| sections[p][0])
+            }
+        } else {
+            let end = *sections[here].last().unwrap();
+            if at < end {
+                Some(end)
+            } else {
+                sections.get(here + 1).map(|n| *n.last().unwrap())
+            }
+        };
+        if let Some(to) = to {
+            self.state.select(Some(to));
+        }
+    }
+
+    /// Move the choice `rows` down (or, `back`, up), to the nearest choosable row there, as vim's
+    /// Ctrl-d and Ctrl-f, Ctrl-u and Ctrl-b.
+    fn scroll(&mut self, rows: usize, back: bool) {
+        let Some(at) = self.state.selected() else {
+            return;
+        };
+        let target = if back {
+            at.saturating_sub(rows)
+        } else {
+            (at + rows).min(self.items.len().saturating_sub(1))
+        };
+        // The farthest row that far or nearer, moving at least one; past a heading, the next.
+        let near = if back {
+            self.choosable()
+                .find(|i| *i >= target && *i < at)
+                .or_else(|| self.choosable().filter(|i| *i < target).last())
+        } else {
+            self.choosable()
+                .filter(|i| *i <= target && *i > at)
+                .last()
+                .or_else(|| self.choosable().find(|i| *i > target))
+        };
+        if let Some(near) = near {
+            self.state.select(Some(near));
+        }
+    }
+
+    /// Choose the next row (or, `back`, the one before) whose text has the last search, around
+    /// the ends as vim's wrapscan; none found, saying so.
+    fn find(&mut self, back: bool) {
+        if self.searched.is_empty() {
+            return;
+        }
+        let at = self.state.selected().unwrap_or(0);
+        let mut rows: Vec<usize> = self.choosable().collect();
+        let split = rows.iter().position(|i| *i > at).unwrap_or(rows.len());
+        rows.rotate_left(split);
+        if back {
+            rows.rotate_right(1);
+            rows.reverse();
+        }
+        match rows
+            .into_iter()
+            .find(|i| self.items[*i].text().contains(&self.searched))
+        {
+            Some(found) => self.state.select(Some(found)),
+            None => self.status = format!("Pattern not found: {}", self.searched),
+        }
+    }
+
+    /// Choose the row that goes to `view`, if there's one: the repo you came up from.
+    pub fn select_way_to(&mut self, view: &View) {
+        if let Some(at) = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Go { view: to, .. } if to == view))
+        {
+            self.state.select(Some(at));
+        }
+    }
+
+    pub fn selected(&self) -> Option<&Item> {
+        self.state.selected().map(|i| &self.items[i])
+    }
+
+    /// Move the choice to the next choosable row after (or, `back`, before) it, staying put at the
+    /// ends.
+    fn step(&mut self, back: bool) {
+        let Some(at) = self.state.selected() else {
+            return;
+        };
+        let next = if back {
+            self.choosable().filter(|i| *i < at).last()
+        } else {
+            self.choosable().find(|i| *i > at)
+        };
+        if let Some(next) = next {
+            self.state.select(Some(next));
+        }
+    }
+
+    pub fn press(&mut self, key: KeyEvent) -> Action {
+        // Vim's keys for moving; the menu's own are ones vim doesn't use in a list like this.
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(typed) = &mut self.typing {
+            match key.code {
+                KeyCode::Enter => {
+                    self.searched = self.typing.take().unwrap();
+                    self.find(false);
+                }
+                KeyCode::Esc => self.typing = None,
+                KeyCode::Char('c') if control => self.typing = None,
+                KeyCode::Backspace => {
+                    if typed.pop().is_none() {
+                        self.typing = None;
+                    }
+                }
+                KeyCode::Char(c) => typed.push(c),
+                _ => {}
+            }
+            return Action::Nothing;
+        }
+        let g = std::mem::take(&mut self.g);
+        match key.code {
+            // Search, as vim's: / then what to find, n and N for the next and the one before.
+            KeyCode::Char('/') => self.typing = Some(String::new()),
+            KeyCode::Char('n') => self.find(false),
+            KeyCode::Char('N') => self.find(true),
+            KeyCode::Char('c') if control => return Action::Leave,
+            KeyCode::Char('d') if control => self.scroll(self.page / 2, false),
+            KeyCode::Char('u') if control => self.scroll(self.page / 2, true),
+            KeyCode::Char('f') if control => self.scroll(self.page, false),
+            KeyCode::Char('b') if control => self.scroll(self.page, true),
+            KeyCode::Char('q') | KeyCode::Esc => return Action::Leave,
+            KeyCode::Char('j') | KeyCode::Down => self.step(false),
+            KeyCode::Char('k') | KeyCode::Up => self.step(true),
+            KeyCode::Char('g') if !g => self.g = true,
+            KeyCode::Char('g') | KeyCode::Home => {
+                let first = self.choosable().next();
+                self.state.select(first);
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                let last = self.choosable().last();
+                self.state.select(last);
+            }
+            KeyCode::Char('}') => self.section(false),
+            KeyCode::Char('{') => self.section(true),
+            // Up a view, as vim-vinegar's - goes up a directory.
+            KeyCode::Char('-') => {
+                return self.up.clone().map_or(Action::Nothing, Action::Go);
+            }
+            KeyCode::Enter | KeyCode::Char('d' | 'c' | 'x' | 'D' | 'R' | '!') => {
+                return match (key.code, self.selected()) {
+                    (KeyCode::Char('d'), Some(Item::Proposal(p))) => Action::Diff(p.clone()),
+                    (KeyCode::Char('c'), Some(Item::Proposal(p))) => Action::Review(p.clone()),
+                    // As netrw: x opens with what the system has for it, D deletes, R renames.
+                    (KeyCode::Char('x'), Some(item)) => item
+                        .notes()
+                        .map_or(Action::Nothing, |path| Action::Open(path.to_path_buf())),
+                    (KeyCode::Char('D'), Some(Item::Left(left))) => Action::Delete(left.clone()),
+                    (
+                        KeyCode::Char('R'),
+                        Some(Item::Go {
+                            view: View::Thread(repo, thread),
+                            ..
+                        }),
+                    ) => Action::Rename(repo.clone(), thread.clone()),
+                    (KeyCode::Char('!'), Some(item)) => item
+                        .notes()
+                        .map_or(Action::Nothing, |path| Action::Shell(path.to_path_buf())),
+                    (KeyCode::Enter, Some(Item::Go { view, .. })) => Action::Go(view.clone()),
+                    _ => Action::Nothing,
+                };
+            }
+            _ => {}
+        }
+        Action::Nothing
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame) {
+        let [list, help, status] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        self.page = (list.height as usize).saturating_sub(2).max(1);
+        // The proposals' columns, each as wide as its widest.
+        let width = |f: fn(&Proposal) -> usize| {
+            self.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Proposal(p) => Some(f(p)),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        let (store_w, thread_w, branch_w) = (
+            width(|p| p.store.label.chars().count()),
+            width(|p| p.thread.chars().count()),
+            width(|p| p.branch.chars().count()),
+        );
+        let left_width = |f: fn(&Left) -> usize| {
+            self.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Left(l) => Some(f(l)),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        // The threads' table, each column as wide as its widest, its header's included.
+        let mut table_w: Vec<usize> = Vec::new();
+        for cells in self.items.iter().filter_map(|i| match i {
+            Item::Columns(header) => Some(header.clone()),
+            Item::Go { label, columns, .. } if !columns.is_empty() => {
+                Some([vec![label.clone()], columns.clone()].concat())
+            }
+            _ => None,
+        }) {
+            for (n, cell) in cells.iter().enumerate() {
+                let w = cell.chars().count();
+                match table_w.get_mut(n) {
+                    Some(width) => *width = (*width).max(w),
+                    None => table_w.push(w),
+                }
+            }
+        }
+        let cells = |cells: &[String]| -> String {
+            cells
+                .iter()
+                .zip(&table_w)
+                .map(|(cell, w)| format!("{cell:w$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end()
+                .to_string()
+        };
+        let pushed_w = self
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Branch(b) => Some(b.name.chars().count()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let (repo_w, left_w) = (
+            left_width(|l| l.repo.name.chars().count()),
+            left_width(|l| l.thread.chars().count()),
+        );
+        let rows: Vec<ListItem> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let line = match item {
+                    Item::Heading(title) => {
+                        // A blank line between sections.
+                        let title = Line::from(title.clone().bold());
+                        return if i == 0 {
+                            ListItem::new(title)
+                        } else {
+                            ListItem::new(vec![Line::default(), title])
+                        };
+                    }
+                    Item::Note(note) => Line::from(note.clone().dim().italic()),
+                    Item::Proposal(p) => {
+                        let mut spans = vec![
+                            Span::from(format!("{:store_w$}  ", p.store.label)).dim(),
+                            Span::from(format!("{:thread_w$}  ", p.thread)).cyan(),
+                            Span::from(format!("{:branch_w$}  ", p.branch)),
+                            Span::from(format!(
+                                "{} file{}",
+                                p.files.len(),
+                                if p.files.len() == 1 { "" } else { "s" }
+                            ))
+                            .dim(),
+                        ];
+                        if p.rules() {
+                            // A change to what every agent is given without asking.
+                            spans.push(Span::from("  rules/").yellow().bold());
+                        }
+                        Line::from(spans)
+                    }
+                    Item::Left(l) => Line::from(vec![
+                        Span::from(format!("{:repo_w$}  ", l.repo.name)).dim(),
+                        Span::from(format!("{:left_w$}  ", l.thread)).cyan(),
+                        Span::from(l.summary()).dim(),
+                    ]),
+                    Item::Open { label, .. } => Line::from(label.clone()),
+                    Item::Columns(header) => Line::from(cells(header)).dim(),
+                    Item::Go { label, columns, .. } if !columns.is_empty() => {
+                        let row = cells(&[vec![label.clone()], columns.clone()].concat());
+                        let (name, rest) = row.split_at(table_w[0].min(row.len()));
+                        Line::from(vec![
+                            Span::from(name.to_string()).bold(),
+                            Span::from(rest.to_string()),
+                        ])
+                    }
+                    Item::Go {
+                        view, label, note, ..
+                    } => {
+                        let mut spans = vec![Span::from(label.clone()).bold()];
+                        if self.up.as_ref() == Some(view) {
+                            spans.insert(0, Span::from("↑ ").dim());
+                        }
+                        if !note.is_empty() {
+                            spans.push(Span::from(format!("  {note}")).yellow());
+                        }
+                        Line::from(spans)
+                    }
+                    Item::Branch(b) => Line::from(vec![
+                        Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
+                        Span::from(b.when.map(ago).unwrap_or_default()).dim(),
+                        Span::from(format!("  {}", b.subject)),
+                    ]),
+                };
+                ListItem::new(line)
+            })
+            .collect();
+        let block = Block::bordered()
+            .title(
+                Line::from(if self.title.is_empty() {
+                    " Notes ".to_string()
+                } else {
+                    format!(" Notes · {} ", self.title)
+                })
+                .bold(),
+            )
+            .border_style(Style::new().dark_gray());
+        let menu = List::new(rows)
+            .block(block)
+            .highlight_symbol("▸ ")
+            .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+        frame.render_stateful_widget(menu, list, &mut self.state);
+        let keys: &[(&str, &str)] = match self.selected() {
+            Some(Item::Proposal(_)) => &[
+                ("d", "diff, then accept"),
+                ("c", "review in curate"),
+                ("x", "open"),
+                ("!", "shell"),
+                ("q", "quit"),
+            ],
+            Some(Item::Left(_)) => &[
+                ("x", "open in Obsidian"),
+                ("!", "shell"),
+                ("D", "delete"),
+                ("q", "quit"),
+            ],
+            Some(Item::Go { view, .. }) if self.up.as_ref() == Some(view) => {
+                &[("enter", "go up"), ("-", "go up"), ("q", "quit")]
+            }
+            Some(Item::Go { path: Some(_), .. }) => &[
+                ("enter", "go into"),
+                ("x", "Obsidian"),
+                ("!", "shell"),
+                ("R", "rename"),
+                ("q", "quit"),
+            ],
+            Some(Item::Go { .. }) => &[("enter", "go into"), ("q", "quit")],
+            Some(Item::Branch(_)) => &[("{ }", "features"), ("-", "go up"), ("q", "quit")],
+            Some(_) => &[("x", "open in Obsidian"), ("!", "shell"), ("q", "quit")],
+            None => &[("q", "quit")],
+        };
+        let mut spans = vec![Span::from(" ")];
+        for (n, (key, what)) in keys.iter().enumerate() {
+            if n > 0 {
+                spans.push(Span::from("  ·  ").dark_gray());
+            }
+            spans.push(Span::from(*key).bold().fg(Color::Cyan));
+            spans.push(Span::from(format!(" {what}")).dim());
+        }
+        let help_line = match &self.typing {
+            Some(typed) => Line::from(format!("/{typed}")),
+            None => Line::from(spans),
+        };
+        frame.render_widget(Paragraph::new(help_line), help);
+        frame.render_widget(
+            Paragraph::new(Line::from(format!(" {}", self.status))),
+            status,
+        );
+    }
+}
+
+type Screen = Terminal<CrosstermBackend<Stdout>>;
+
+/// The menu's screen, cleared: a new Terminal, which draws all of it, as nothing's there. Not
+/// ratatui's clear, which asks the terminal where its cursor is, and waits on one that won't say.
+fn enter() -> io::Result<Screen> {
+    terminal::enable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        terminal::EnterAlternateScreen,
+        terminal::Clear(terminal::ClearType::All),
+        cursor::Hide
+    )?;
+    Terminal::new(CrosstermBackend::new(io::stdout()))
+}
+
+fn leave() {
+    let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
+    let _ = terminal::disable_raw_mode();
+}
+
+/// Run `f` on the terminal as it is outside the menu, then back to the menu.
+fn outside<T>(screen: &mut Screen, f: impl FnOnce() -> T) -> io::Result<T> {
+    leave();
+    let done = f();
+    *screen = enter()?;
+    Ok(done)
+}
+
+/// Asked on the terminal, a line answered: yes or not.
+fn yes(question: &str) -> bool {
+    print!("{question} [y/N] ");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    let _ = io::stdin().lock().read_line(&mut answer);
+    matches!(answer.trim(), "y" | "Y" | "yes")
+}
+
+/// What failed, kept on the terminal until it's read.
+fn shown(e: String) -> String {
+    eprintln!("\nfolio: {e}");
+    print!("Press Enter to go back to the menu. ");
+    let _ = io::stdout().flush();
+    let _ = io::stdin().lock().read_line(&mut String::new());
+    e
+}
+
+fn diff_then_accept(p: &Proposal) -> String {
+    if let Err(e) = review::diff(p) {
+        return shown(e);
+    }
+    let asked = format!(
+        "\nAccept {} from {} into {}?",
+        p.branch, p.thread, p.store.title
+    );
+    if !yes(&asked) {
+        return format!("Left {} from {} as it is", p.branch, p.thread);
+    }
+    review::accept(p).unwrap_or_else(shown)
+}
+
+fn review_in_shell(p: &Proposal) -> String {
+    if let Err(e) = review::begin_review(p) {
+        return shown(e);
+    }
+    println!("\nReviewing {} from {}.", p.branch, p.thread);
+    shell_in(&p.store.path);
+    format!("Back from reviewing {} from {}", p.branch, p.thread)
+}
+
+/// The notes at `path` made, if they're a shared store no thread has made yet. Any other notes
+/// listed are there already.
+fn made(path: &Path) -> Result<(), String> {
+    if path.join(".git").exists() {
+        return Ok(());
+    }
+    crate::notes::ensure_store(path)
+}
+
+/// Rename the thread, to a name typed, as `folio rename` would: a paused one only.
+fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
+    let typed = prompt::input(&format!("\nRename {thread} to (nothing to keep it): "))
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default();
+    if typed.is_empty() || typed == thread {
+        return format!("Kept {thread}'s name");
+    }
+    let renamed =
+        threads::load(repo, thread).and_then(|t| threads::rename(engine, repo, &t, &typed));
+    match renamed {
+        Ok(_) => format!("Renamed {thread} to {typed}"),
+        Err(e) => shown(e),
+    }
+}
+
+/// Your shell in `path`, until you leave it.
+fn shell_in(path: &Path) -> String {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+    println!(
+        "A shell in {}. Leave it (`exit`, or Ctrl-D) to go back to the menu.",
+        path.display()
+    );
+    let _ = std::process::Command::new(shell).current_dir(path).status();
+    format!("Back from {}", path.display())
+}
+
+/// Delete what a deleted thread left, once its name's typed.
+fn delete_left(left: &Left) -> String {
+    println!(
+        "\n{}'s notes, in {}: {}.\n{}\nDeleting them can't be undone.",
+        left.thread,
+        left.repo.name,
+        left.summary(),
+        left.path.display()
+    );
+    let typed = prompt::input(&format!("Type {} to delete them: ", left.thread))
+        .map(|t| t.trim().to_string());
+    if typed.as_deref() != Some(left.thread.as_str()) {
+        return format!("Kept {}'s notes", left.thread);
+    }
+    match threads::delete_left_notes(&left.repo, &left.thread) {
+        Ok(()) => format!("Deleted {}'s notes", left.thread),
+        Err(e) => shown(e),
+    }
+}
+
+fn open(path: &Path) -> String {
+    if obsidian::installed() {
+        obsidian::open_vault(path).unwrap_or_else(|e| e)
+    } else {
+        format!(
+            "{}: open that folder as a vault in Obsidian",
+            path.display()
+        )
+    }
+}
+
+/// Show the menu on this terminal until it's left.
+pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
+    let mut view = View::starting(current);
+    let viewing = |view: &View| -> Result<Menu, String> {
+        let mut menu = Menu::new(items(engine, view, current)?);
+        menu.title = view.title();
+        menu.up = view.up();
+        Ok(menu)
+    };
+    let mut menu = viewing(&view)?;
+    let failed = |e: io::Error| format!("the terminal: {e}");
+    let mut screen = enter().map_err(failed)?;
+    let shown = (|| -> Result<(), String> {
+        loop {
+            screen.draw(|f| menu.draw(f)).map_err(failed)?;
+            let Event::Key(key) = event::read().map_err(failed)? else {
+                continue;
+            };
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            let status = match menu.press(key) {
+                Action::Leave => return Ok(()),
+                Action::Nothing => continue,
+                Action::Diff(p) => outside(&mut screen, || diff_then_accept(&p)).map_err(failed)?,
+                Action::Review(p) => {
+                    outside(&mut screen, || review_in_shell(&p)).map_err(failed)?
+                }
+                // Outside the menu: opening notes Obsidian doesn't know yet asks whether to
+                // restart it, on the terminal.
+                Action::Open(path) => outside(&mut screen, || {
+                    made(&path).map_or_else(|e| e, |()| open(&path))
+                })
+                .map_err(failed)?,
+                Action::Shell(path) => outside(&mut screen, || {
+                    made(&path).map_or_else(|e| e, |()| shell_in(&path))
+                })
+                .map_err(failed)?,
+                Action::Delete(left) => {
+                    outside(&mut screen, || delete_left(&left)).map_err(failed)?
+                }
+                Action::Rename(repo, thread) => {
+                    outside(&mut screen, || rename(engine, &repo, &thread)).map_err(failed)?
+                }
+                Action::Go(to) => {
+                    let from = std::mem::replace(&mut view, to);
+                    menu = viewing(&view)?;
+                    // Up from a repo or a thread, it's the one chosen.
+                    if from.up().as_ref() == Some(&view) {
+                        menu.select_way_to(&from);
+                    }
+                    continue;
+                }
+            };
+            menu.status = status;
+            menu.reload(items(engine, &view, current)?);
+        }
+    })();
+    leave();
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::review::Store;
+    use ratatui::backend::TestBackend;
+
+    fn proposal(store: &str, thread: &str, branch: &str, files: &[&str]) -> Proposal {
+        Proposal {
+            store: Store {
+                label: store.into(),
+                title: format!("{store} notes"),
+                path: format!("/stores/{store}").into(),
+            },
+            remote: format!("bottle/{thread}"),
+            thread: thread.into(),
+            branch: branch.into(),
+            lane_ref: format!("refs/namespaces/{thread}-out/refs/heads/{branch}"),
+            files: files.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+
+    fn open(label: &str) -> Item {
+        Item::Open {
+            label: label.into(),
+            path: format!("/open/{label}").into(),
+        }
+    }
+
+    fn menu() -> Menu {
+        Menu::new(vec![
+            Item::Heading("To review".into()),
+            Item::Proposal(proposal(
+                "global",
+                "bottle/memory",
+                "genie/notes-1",
+                &["rules/index.md", "Voice.md"],
+            )),
+            Item::Proposal(proposal("bottle", "fix-it", "genie/notes-2", &["Build.md"])),
+            Item::Heading("Shared notes".into()),
+            open("bottle"),
+            open("global"),
+        ])
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// The menu as drawn on a terminal `width` by `height`: its rows, as text.
+    fn drawn(menu: &mut Menu, width: u16, height: u16) -> Vec<String> {
+        let mut screen = Terminal::new(TestBackend::new(width, height)).unwrap();
+        screen.draw(|f| menu.draw(f)).unwrap();
+        let buffer = screen.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn it_starts_on_the_first_proposal_and_moves_over_headings() {
+        let mut m = menu();
+        assert!(matches!(m.selected(), Some(Item::Proposal(p)) if p.branch == "genie/notes-1"));
+        for (k, label) in [
+            (KeyCode::Char('j'), "genie/notes-2"),
+            (KeyCode::Down, "bottle"),
+            (KeyCode::Char('j'), "global"),
+            (KeyCode::Char('j'), "global"),
+            (KeyCode::Char('k'), "bottle"),
+            (KeyCode::Up, "genie/notes-2"),
+            (KeyCode::Home, "genie/notes-1"),
+            (KeyCode::Char('k'), "genie/notes-1"),
+            (KeyCode::Char('G'), "global"),
+        ] {
+            assert_eq!(m.press(key(k)), Action::Nothing);
+            let at = match m.selected() {
+                Some(Item::Proposal(p)) => p.branch.clone(),
+                Some(Item::Open { label, .. }) => label.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(at, label);
+        }
+    }
+
+    #[test]
+    fn a_proposal_is_diffed_reviewed_or_opened_and_notes_are_opened() {
+        let mut m = menu();
+        let first = proposal(
+            "global",
+            "bottle/memory",
+            "genie/notes-1",
+            &["rules/index.md", "Voice.md"],
+        );
+        // Enter only moves between views.
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
+        assert_eq!(
+            m.press(key(KeyCode::Char('d'))),
+            Action::Diff(first.clone())
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('c'))),
+            Action::Review(first.clone())
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('x'))),
+            Action::Open("/stores/global".into())
+        );
+        m.press(key(KeyCode::Char('G')));
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
+        assert_eq!(
+            m.press(key(KeyCode::Char('x'))),
+            Action::Open("/open/global".into())
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('!'))),
+            Action::Shell("/open/global".into())
+        );
+        // Notes aren't diffed or reviewed.
+        assert_eq!(m.press(key(KeyCode::Char('d'))), Action::Nothing);
+        assert_eq!(m.press(key(KeyCode::Char('c'))), Action::Nothing);
+    }
+
+    fn left(repo: &str, thread: &str, files: usize) -> Left {
+        Left {
+            repo: Repo::new(repo, format!("/repos/{repo}")),
+            thread: thread.into(),
+            path: format!("/left/{thread}").into(),
+            files,
+            written: None,
+        }
+    }
+
+    #[test]
+    fn what_a_deleted_thread_left_is_opened_or_deleted() {
+        let mut m = Menu::new(vec![
+            Item::Heading("Left by deleted threads".into()),
+            Item::Left(left("project", "old-spike", 14)),
+            Item::Left(left("other", "try", 1)),
+            Item::Heading("Open".into()),
+            open("global"),
+        ]);
+        assert_eq!(
+            m.press(key(KeyCode::Char('x'))),
+            Action::Open("/left/old-spike".into())
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('D'))),
+            Action::Delete(left("project", "old-spike", 14))
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('!'))),
+            Action::Shell("/left/old-spike".into())
+        );
+        // Nothing else is.
+        m.press(key(KeyCode::Char('G')));
+        assert_eq!(m.press(key(KeyCode::Char('D'))), Action::Nothing);
+        m.press(key(KeyCode::Char('g')));
+        m.press(key(KeyCode::Char('g')));
+        let rows = drawn(&mut m, 64, 10);
+        assert_eq!(
+            rows[2],
+            "│▸ project  old-spike  14 files                                │"
+        );
+        assert_eq!(
+            rows[3],
+            "│  other    try        1 file                                  │"
+        );
+        assert_eq!(
+            rows[8],
+            " x open in Obsidian  ·  ! shell  ·  D delete  ·  q quit"
+        );
+    }
+
+    #[test]
+    fn a_repos_view_goes_up_to_the_global_and_the_global_into_a_repo() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let mut m = Menu::new(vec![
+            Item::Go {
+                view: View::Global,
+                label: "global notes".into(),
+                note: "2 proposals to review".into(),
+                path: None,
+                columns: Vec::new(),
+            },
+            Item::Heading("Shared notes".into()),
+            open("shared notes"),
+            Item::Note("No outstanding reviews.".into()),
+        ]);
+        m.title = "bottle".into();
+        m.up = Some(View::Global);
+        // What's here comes first, not the way up.
+        assert!(matches!(m.selected(), Some(Item::Open { .. })));
+        assert_eq!(m.press(key(KeyCode::Char('-'))), Action::Go(View::Global));
+        let rows = drawn(&mut m, 50, 12);
+        assert_eq!(
+            rows[0],
+            "┌ Notes · bottle ────────────────────────────────┐"
+        );
+        assert_eq!(
+            rows[1],
+            "│  ↑ global notes  2 proposals to review         │"
+        );
+        m.press(key(KeyCode::Char('g')));
+        m.press(key(KeyCode::Char('g')));
+        m.press(key(KeyCode::Char('k')));
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Go(View::Global));
+        // The global view has no way up, and goes into a repo.
+        let mut m = Menu::new(vec![
+            open("global notes"),
+            Item::Heading("Repos".into()),
+            Item::Go {
+                view: View::Repo(repo.clone()),
+                label: "bottle".into(),
+                note: "[current directory], 1 proposal to review".into(),
+                path: None,
+                columns: Vec::new(),
+            },
+        ]);
+        assert_eq!(m.press(key(KeyCode::Char('-'))), Action::Nothing);
+        m.press(key(KeyCode::Char('j')));
+        assert_eq!(
+            m.press(key(KeyCode::Enter)),
+            Action::Go(View::Repo(repo.clone()))
+        );
+        // Come up from a repo, and it's the one chosen.
+        m.press(key(KeyCode::Char('g')));
+        m.press(key(KeyCode::Char('g')));
+        m.select_way_to(&View::Repo(repo.clone()));
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Go(View::Repo(repo)));
+    }
+
+    #[test]
+    fn a_branch_s_feature_is_its_name_less_a_last_number() {
+        assert_eq!(feature("genie/memory-3"), Some("genie/memory"));
+        assert_eq!(feature("genie/layers-1-fix"), None);
+        assert_eq!(feature("genie/x-y-12"), Some("genie/x-y"));
+        assert_eq!(feature("main"), None);
+        assert_eq!(feature("genie/x-"), None);
+    }
+
+    #[test]
+    fn a_thread_goes_into_its_view_and_its_notes_open() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let thread = View::Thread(repo.clone(), "memory".into());
+        let mut m = Menu::new(vec![
+            Item::Heading("Threads".into()),
+            Item::Go {
+                view: thread.clone(),
+                label: "memory".into(),
+                note: String::new(),
+                path: Some("/notes/memory".into()),
+                columns: Vec::new(),
+            },
+        ]);
+        m.up = Some(View::Global);
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Go(thread.clone()));
+        assert_eq!(
+            m.press(key(KeyCode::Char('x'))),
+            Action::Open("/notes/memory".into())
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('!'))),
+            Action::Shell("/notes/memory".into())
+        );
+        // In it, up is its repo.
+        let mut m = Menu::new(vec![
+            Item::Go {
+                view: View::Repo(repo.clone()),
+                label: "bottle".into(),
+                note: String::new(),
+                path: None,
+                columns: Vec::new(),
+            },
+            Item::Heading("genie/memory".into()),
+            Item::Branch(Branch {
+                name: "genie/memory-1".into(),
+                subject: "a commit".into(),
+                when: None,
+            }),
+        ]);
+        m.title = thread.title();
+        m.up = thread.up();
+        assert!(matches!(m.selected(), Some(Item::Branch(_))));
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
+        assert_eq!(
+            m.press(key(KeyCode::Char('-'))),
+            Action::Go(View::Repo(repo))
+        );
+        let rows = drawn(&mut m, 50, 10);
+        assert_eq!(
+            rows[0],
+            "┌ Notes · bottle · memory ───────────────────────┐"
+        );
+        assert_eq!(
+            rows[1],
+            "│  ↑ bottle                                      │"
+        );
+        assert_eq!(
+            rows[4],
+            "│▸ genie/memory-1    a commit                    │"
+        );
+    }
+
+    #[test]
+    fn the_threads_are_a_table_with_folio_list_s_columns() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let thread = |name: &str, state: &str, active: &str| Item::Go {
+            view: View::Thread(repo.clone(), name.into()),
+            label: name.into(),
+            note: String::new(),
+            path: Some(format!("/notes/{name}").into()),
+            columns: vec![state.into(), active.into()],
+        };
+        let mut m = Menu::new(vec![
+            Item::Heading("Threads".into()),
+            Item::Columns(vec!["THREAD".into(), "STATE".into(), "ACTIVE".into()]),
+            thread("memory", "running", "just now"),
+            thread("gpu", "paused", "3d ago"),
+        ]);
+        let rows = drawn(&mut m, 40, 8);
+        assert_eq!(rows[2], "│  THREAD  STATE    ACTIVE             │");
+        assert_eq!(rows[3], "│▸ memory  running  just now           │");
+        assert_eq!(rows[4], "│  gpu     paused   3d ago             │");
+    }
+
+    #[test]
+    fn braces_move_between_sections() {
+        let branch = |name: &str| {
+            Item::Branch(Branch {
+                name: name.into(),
+                subject: String::new(),
+                when: None,
+            })
+        };
+        let mut m = Menu::new(vec![
+            Item::Heading("genie/b".into()),
+            branch("genie/b-2"),
+            branch("genie/b-1"),
+            Item::Heading("genie/a".into()),
+            branch("genie/a-1"),
+            Item::Heading("No feature".into()),
+            branch("scratch"),
+        ]);
+        let at = |m: &Menu| match m.selected() {
+            Some(Item::Branch(b)) => b.name.clone(),
+            other => panic!("{other:?}"),
+        };
+        // As vim's paragraphs: } to this section's end, then the next's; { to its start, then the
+        // previous's.
+        for (k, to) in [
+            ('}', "genie/b-1"),
+            ('}', "genie/a-1"),
+            ('}', "scratch"),
+            ('}', "scratch"),
+            ('{', "genie/a-1"),
+            ('{', "genie/b-2"),
+            ('{', "genie/b-2"),
+        ] {
+            m.press(key(KeyCode::Char(k)));
+            assert_eq!(at(&m), to, "after {k}");
+        }
+        m.press(key(KeyCode::Char('j')));
+        m.press(key(KeyCode::Char('{')));
+        assert_eq!(at(&m), "genie/b-2");
+        // G and gg; g alone does nothing.
+        m.press(key(KeyCode::Char('G')));
+        assert_eq!(at(&m), "scratch");
+        m.press(key(KeyCode::Char('g')));
+        assert_eq!(at(&m), "scratch");
+        m.press(key(KeyCode::Char('g')));
+        assert_eq!(at(&m), "genie/b-2");
+        // A page, as the list shows: here, three rows.
+        m.page = 3;
+        let control = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        m.press(control('f'));
+        assert_eq!(at(&m), "genie/a-1");
+        // Half of three is a row: a heading's in the way, so past it.
+        m.press(control('d'));
+        assert_eq!(at(&m), "scratch");
+        m.press(control('b'));
+        assert_eq!(at(&m), "genie/a-1");
+        m.press(control('u'));
+        assert_eq!(at(&m), "genie/b-1");
+    }
+
+    #[test]
+    fn slash_searches_and_n_and_n_find_again_around_the_ends() {
+        let mut m = Menu::new(vec![
+            Item::Heading("Notes".into()),
+            open("shared notes"),
+            open("memory"),
+            open("gpu"),
+            open("memory-old"),
+        ]);
+        let label = |m: &Menu| match m.selected() {
+            Some(Item::Open { label, .. }) => label.clone(),
+            other => panic!("{other:?}"),
+        };
+        for c in "/mem".chars() {
+            m.press(key(KeyCode::Char(c)));
+        }
+        // Typing a search is just that: no key does what it would.
+        assert_eq!(label(&m), "shared notes");
+        m.press(key(KeyCode::Enter));
+        assert_eq!(label(&m), "memory");
+        m.press(key(KeyCode::Char('n')));
+        assert_eq!(label(&m), "memory-old");
+        m.press(key(KeyCode::Char('n')));
+        assert_eq!(label(&m), "memory");
+        m.press(key(KeyCode::Char('N')));
+        assert_eq!(label(&m), "memory-old");
+        // Case counts, as in vim; nothing found is said, and nothing moves.
+        for c in "/MEM".chars() {
+            m.press(key(KeyCode::Char(c)));
+        }
+        m.press(key(KeyCode::Enter));
+        assert_eq!(label(&m), "memory-old");
+        assert_eq!(m.status, "Pattern not found: MEM");
+        // Esc leaves a search untyped.
+        m.press(key(KeyCode::Char('/')));
+        m.press(key(KeyCode::Esc));
+        assert_eq!(m.press(key(KeyCode::Char('q'))), Action::Leave);
+    }
+
+    #[test]
+    fn r_renames_a_thread() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let mut m = Menu::new(vec![
+            Item::Heading("Threads".into()),
+            Item::Go {
+                view: View::Thread(repo.clone(), "memory".into()),
+                label: "memory".into(),
+                note: String::new(),
+                path: Some("/notes/memory".into()),
+                columns: Vec::new(),
+            },
+        ]);
+        assert_eq!(
+            m.press(key(KeyCode::Char('R'))),
+            Action::Rename(repo, "memory".into())
+        );
+    }
+
+    #[test]
+    fn q_esc_or_control_c_leave() {
+        let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        for k in [key(KeyCode::Char('q')), key(KeyCode::Esc), control_c] {
+            assert_eq!(menu().press(k), Action::Leave);
+        }
+    }
+
+    #[test]
+    fn it_draws_proposals_in_columns_marking_a_change_to_rules() {
+        let mut m = menu();
+        m.status = "Accepted genie/notes-0 from t into global notes".into();
+        assert_eq!(
+            drawn(&mut m, 84, 13),
+            [
+                "┌ Notes ───────────────────────────────────────────────────────────────────────────┐",
+                "│  To review                                                                       │",
+                "│▸ global  bottle/memory  genie/notes-1  2 files  rules/                           │",
+                "│  bottle  fix-it         genie/notes-2  1 file                                    │",
+                "│                                                                                  │",
+                "│  Shared notes                                                                    │",
+                "│  bottle                                                                          │",
+                "│  global                                                                          │",
+                "│                                                                                  │",
+                "│                                                                                  │",
+                "└──────────────────────────────────────────────────────────────────────────────────┘",
+                " d diff, then accept  ·  c review in curate  ·  x open  ·  ! shell  ·  q quit",
+                " Accepted genie/notes-0 from t into global notes",
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_to_review_and_nothing_chosen_on_a_note() {
+        let mut m = Menu::new(vec![
+            Item::Heading("To review".into()),
+            Item::Note("No outstanding reviews.".into()),
+            Item::Heading("Shared notes".into()),
+            open("global"),
+        ]);
+        assert!(matches!(m.selected(), Some(Item::Open { .. })));
+        m.press(key(KeyCode::Char('k')));
+        assert!(matches!(m.selected(), Some(Item::Open { .. })));
+        let rows = drawn(&mut m, 50, 9);
+        assert_eq!(
+            rows[2],
+            "│  No outstanding reviews.                       │"
+        );
+        assert_eq!(
+            rows[5],
+            "│▸ global                                        │"
+        );
+        assert_eq!(rows[7], " x open in Obsidian  ·  ! shell  ·  q quit");
+    }
+
+    #[test]
+    fn reloading_keeps_the_choice_near_where_it_was() {
+        let mut m = menu();
+        m.press(key(KeyCode::Char('j')));
+        // The first, accepted, gone: the choice is on what's now there.
+        m.reload(vec![
+            Item::Heading("To review".into()),
+            Item::Proposal(proposal("bottle", "fix-it", "genie/notes-2", &["Build.md"])),
+            Item::Heading("Open".into()),
+            open("global"),
+        ]);
+        assert!(matches!(m.selected(), Some(Item::Open { .. })));
+    }
+
+    #[test]
+    fn without_a_terminal_it_lists() {
+        assert_eq!(
+            listing(&menu().items),
+            "To review:\n  global  bottle/memory  genie/notes-1  2 files, rules/\n  \
+             bottle  fix-it  genie/notes-2  1 file\nShared notes:\n  bottle: /open/bottle\n  \
+             global: /open/global\n"
+        );
+    }
+}
