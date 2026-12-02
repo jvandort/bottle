@@ -6,18 +6,19 @@
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitCode};
+use std::process::Command;
 
+use crate::error::Refused;
 use crate::executable;
 
 const LAUNCHER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/legacy.py");
 
-pub fn run(args: &[OsString]) -> ExitCode {
+/// Become the Python curate, running `args`. It only returns if that couldn't be done.
+pub fn run(args: &[OsString]) -> Refused {
     let error = Command::new("python3")
         .arg(LAUNCHER)
         .args(args)
         .env(executable::VARIABLE, executable::path())
         .exec();
-    eprintln!("curate: couldn't run python3 {LAUNCHER}: {error}");
-    ExitCode::FAILURE
+    Refused(format!("couldn't run python3 {LAUNCHER}: {error}"))
 }

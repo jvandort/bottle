@@ -1,8 +1,10 @@
-//! Reporting on reviews.
+//! Reporting on reviews, and forgetting them.
 
 use crate::carry::names_for;
-use crate::error::Result;
+use crate::error::{Refused, Result};
+use crate::gitcmd::{git, only_on};
 use crate::hooks::{foreign, me};
+use crate::modes::switch_mode;
 use crate::state::{Repo, Session, abbrev, named, short, shown};
 
 /// What's wrong that curate can't put right by itself.
@@ -187,4 +189,99 @@ pub fn list(repo: &Repo, _args: &[String]) -> Result<i32> {
         );
     }
     Ok(0)
+}
+
+pub fn drop(repo: &Repo, args: &[String]) -> Result<i32> {
+    if args.len() > 1 {
+        return Err(Refused("usage: curate drop [<branch>]".into()));
+    }
+    let name = match args.first() {
+        Some(name) => name.clone(),
+        // No name means the review you're standing in: the one HEAD names, since every command
+        // re-anchors on HEAD before it runs.
+        None => match repo.session() {
+            Some(active) => active.working,
+            None => {
+                let head = repo.head();
+                let here = if head.is_empty() {
+                    "HEAD".into()
+                } else {
+                    named(&head)
+                };
+                return Err(Refused(format!(
+                    "{here} is in no review. `curate list` shows them; `curate drop <branch>` forgets one."
+                )));
+            }
+        },
+    };
+    for s in repo.sessions() {
+        if ![
+            short(&s.clean),
+            s.clean.as_str(),
+            short(&s.working),
+            s.working.as_str(),
+        ]
+        .contains(&name.as_str())
+        {
+            continue;
+        }
+        if repo.session().is_some_and(|active| active.slug == s.slug)
+            && repo.mode() == "review"
+            && repo.consistent()
+        {
+            // You can't drop the review you're standing in, since the index being dropped is the
+            // live one. Do it rather than refuse.
+            switch_mode(repo, "write")?;
+            say!(
+                "curate: left read mode; HEAD is {} again.",
+                named(&s.working)
+            );
+        }
+        // The clean branch is curate's to delete unless deleting it loses something: a commit
+        // approved onto it that no other ref has. A copied review starts with commits on it, but
+        // the review it was copied from still has them, so those aren't lost.
+        let tip = repo.objects.rev(&s.clean);
+        let empty = !s.base.is_empty() && tip.as_deref() == Some(s.base.as_str());
+        let lost = match &tip {
+            Some(_) if !empty => only_on(&s.clean, &[&s.reference()])?,
+            _ => Vec::new(),
+        };
+        if lost.is_empty() && tip.is_some() {
+            // First, and allowed to fail. A clean line checked out in another worktree stays, and
+            // so does the review, rather than claiming both.
+            git(["branch", "-D", short(&s.clean)])?;
+        }
+        repo.forget(&s)?;
+        if !lost.is_empty() {
+            let plural = if lost.len() == 1 { "" } else { "s" };
+            say!(
+                "dropped the review of {}. Its clean line, {}, has {} commit{plural} no other branch has, \
+                 so it is left alone -- `git branch -D {}` if you want that work gone too.",
+                named(&s.working),
+                named(&s.clean),
+                lost.len(),
+                short(&s.clean)
+            );
+        } else if tip.is_none() {
+            say!(
+                "dropped the review of {}; its clean line {} was already gone.",
+                named(&s.working),
+                named(&s.clean)
+            );
+        } else {
+            let why = if empty {
+                "nothing had been approved onto it"
+            } else {
+                "every commit on it is on another branch too"
+            };
+            say!(
+                "dropped the review of {}, and deleted its clean line {}: {why}.",
+                named(&s.working),
+                named(&s.clean)
+            );
+            say!("`curate start --from <base>` begins again.");
+        }
+        return Ok(0);
+    }
+    Err(Refused(format!("no review of {name}")))
 }

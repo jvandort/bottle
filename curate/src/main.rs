@@ -23,8 +23,10 @@ mod executable;
 mod gitcmd;
 mod hooks;
 mod legacy;
+mod modes;
 mod state;
 mod timing;
+mod ui;
 
 use std::process::ExitCode;
 
@@ -38,6 +40,9 @@ fn main() -> ExitCode {
             timing::flush(&strings, &code.to_string());
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
-        _ => legacy::run(&args),
+        _ => {
+            eprintln!("curate: {}", legacy::run(&args));
+            ExitCode::FAILURE
+        }
     }
 }

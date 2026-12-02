@@ -1,10 +1,13 @@
 //! What you can type, and what happens when you do.
 
 use crate::commands;
-use crate::error::Result;
+use crate::error::{Refused, Result};
 use crate::hooks;
+use crate::legacy;
+use crate::modes::switch_mode;
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
+use crate::ui::interactive;
 
 pub const HELP: &str = include_str!("help.txt");
 
@@ -12,8 +15,19 @@ pub const HELP: &str = include_str!("help.txt");
 pub fn ported(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
-        None | Some("-h" | "--help" | "help" | "-V" | "--version" | "version" | "status" | "list")
-    )
+        None | Some(
+            "-h" | "--help"
+                | "help"
+                | "-V"
+                | "--version"
+                | "version"
+                | "status"
+                | "list"
+                | "drop"
+                | "write"
+                | "switch"
+        )
+    ) || args == ["read"]
 }
 
 /// Run one command, and say what its exit code is.
@@ -74,8 +88,30 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
         return commands::status(repo, &[]);
     };
     match verb.as_str() {
+        "write" | "read" | "switch" => {
+            if let Some(extra) = rest.first() {
+                return Err(Refused(format!("unexpected argument: {extra}")));
+            }
+            // `curate read` is the mode the code calls "review" (state::shown).
+            let to = match verb.as_str() {
+                "write" => "write",
+                "read" => "review",
+                _ if repo.mode() == "review" => "write",
+                _ => "review",
+            };
+            if repo.session().is_none() && interactive() {
+                // Nothing to switch into, but something to offer: starting one, which is the
+                // Python's still. Nothing has changed yet but what every command does first,
+                // which the Python does again, harmlessly.
+                return Err(legacy::run(
+                    &args.iter().map(Into::into).collect::<Vec<_>>(),
+                ));
+            }
+            switch_mode(repo, to)
+        }
         "status" => commands::status(repo, rest),
         "list" => commands::list(repo, rest),
+        "drop" => commands::drop(repo, rest),
         other => unreachable!("{other} isn't ported, so it goes to the Python"),
     }
 }

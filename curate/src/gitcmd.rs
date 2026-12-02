@@ -238,6 +238,42 @@ pub fn only_on(reference: &str, ignoring: &[&str]) -> Result<Vec<String>> {
     Ok(git(&args)?.split_whitespace().map(String::from).collect())
 }
 
+/// Whether commits should be signed: `commit.gpgSign`, which `git commit` reads and `git
+/// commit-tree` doesn't.
+pub fn signing() -> bool {
+    Git::new(["config", "--type=bool", "--get", "commit.gpgsign"]).out_anyway() == "true"
+}
+
+/// A commit, and nothing else moved.
+///
+/// `sign` is for commits people read, such as a rebuilt clean commit or an adopted one, which are
+/// signed when `commit.gpgSign` says so, as `git commit` would have. Never for curate's own
+/// bookkeeping: the approved set is recorded on every `git add`, and a passphrase prompt there
+/// would be absurd.
+pub fn commit_tree(
+    tree: &str,
+    parents: &[String],
+    message: &str,
+    env: &[(String, String)],
+    sign: bool,
+) -> Result<String> {
+    let mut args = vec!["commit-tree".to_string(), tree.into()];
+    for parent in parents {
+        args.push("-p".into());
+        args.push(parent.clone());
+    }
+    if sign && signing() {
+        args.push("-S".into());
+    }
+    args.push("-m".into());
+    args.push(message.into());
+    let mut git = Git::new(&args);
+    for (key, value) in env {
+        git = git.env(key, value);
+    }
+    git.out()
+}
+
 /// What names resolve to, and what objects hold, from one `git cat-file --batch-command` kept
 /// open.
 ///

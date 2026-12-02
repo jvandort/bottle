@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Refused, Result};
-use crate::gitcmd::{self, Git, Objects};
+use crate::gitcmd::{self, Git, Objects, commit_tree, git};
 use crate::timing::note;
 
 /// The tool's version.
@@ -127,6 +127,47 @@ impl Session {
 
     pub fn fixup_pending(&self) -> bool {
         self.fixup_dir().is_dir()
+    }
+
+    // -- the approved set
+
+    /// Whichever file currently holds the approved set, or None if it's only in the ref. Index
+    /// files are a cache, and the ref is the record.
+    pub fn approved_index(&self, repo: &Repo, mode: &str) -> Option<PathBuf> {
+        if mode == "review" {
+            return Some(repo.gitdir.join("index"));
+        }
+        let parked = self.index("review");
+        parked.exists().then_some(parked)
+    }
+
+    pub fn approved_tree(&self, repo: &Repo, mode: &str) -> Option<String> {
+        if let Some(index) = self.approved_index(repo, mode) {
+            let written = Git::new(["write-tree"]).index(index).run();
+            if written.ok() {
+                return Some(written.trimmed());
+            }
+        }
+        repo.objects
+            .tree(&self.reference())
+            .or_else(|| repo.objects.tree(&self.clean))
+    }
+
+    /// Put the approved set in a ref, so an index file can be lost freely.
+    ///
+    /// Only when it has actually changed. Rewriting it with an identical tree would move a ref
+    /// for no reason, and callers watch for that.
+    pub fn record(&self, repo: &Repo, mode: &str) -> Result<()> {
+        let Some(tree) = self.approved_tree(repo, mode) else {
+            return Ok(());
+        };
+        if repo.objects.tree(&self.reference()).as_ref() == Some(&tree) {
+            return Ok(());
+        }
+        let parents: Vec<String> = repo.objects.rev(&self.clean).into_iter().collect();
+        let commit = commit_tree(&tree, &parents, "approved", &[], false)?;
+        git(["update-ref", &self.reference(), &commit])?;
+        Ok(())
     }
 
     /// Rebuild a lost index file from the ref. Costs one re-stat.
@@ -305,6 +346,18 @@ impl Repo {
         lines
     }
 
+    /// The review is over. Its state and its record of approvals go, and it's no longer the one
+    /// you're in. Its branches are the caller's.
+    pub fn forget(&self, session: &Session) -> Result<()> {
+        let active = self.session();
+        let _ = fs::remove_dir_all(&session.dir);
+        Git::new(["update-ref", "-d", &session.reference()]).run();
+        if active.is_some_and(|active| active.slug == session.slug) {
+            self.leave()?;
+        }
+        Ok(())
+    }
+
     /// No review is the one you're in, and so there's no mode.
     pub fn leave(&self) -> Result<()> {
         write(&self.state.join("version"), &STATE_VERSION.to_string())?;
@@ -340,6 +393,33 @@ impl Repo {
             None => true,
             Some(expected) => self.head() == expected,
         }
+    }
+
+    pub fn require_consistent(&self) -> Result<()> {
+        // Resolved once rather than re-read per line. The session that failed the check has to be
+        // the one named in the message.
+        let Some(session) = self.session() else {
+            return Ok(());
+        };
+        let mode = self.mode();
+        let expected = self
+            .expected_head(Some(&session), &mode)
+            .unwrap_or_default();
+        let head = self.head();
+        if head == expected {
+            return Ok(());
+        }
+        Err(Refused(format!(
+            "{} mode expects HEAD to be {}, but HEAD is {}.\n\
+             Something moved it out from under the review. Nothing has been touched, and your \
+             approvals are safe in {}.\n\
+             To get back:  git switch {} && curate read",
+            shown(&mode),
+            named(&expected),
+            named(&head),
+            session.reference(),
+            short(&session.working)
+        )))
     }
 
     /// Anchor on HEAD, which is the one thing here git keeps honest.
