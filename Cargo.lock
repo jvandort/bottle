@@ -474,6 +474,9 @@ dependencies = [
 [[package]]
 name = "curate"
 version = "0.1.0"
+dependencies = [
+ "time",
+]
 
 [[package]]
 name = "darling"

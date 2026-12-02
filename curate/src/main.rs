@@ -1,14 +1,43 @@
 //! curate: two lines, a working line you write on and a clean line you ship (see README.md).
 //!
-//! The Rust curate, replacing the Python one in curate/curate/ a command at a time. Until a command
-//! is implemented here, the whole command line goes to the Python (legacy.rs).
+//! The Rust curate, replacing the Python one in curate/curate/ a command at a time. A command
+//! not implemented here yet goes to the Python, whole (legacy.rs).
 
+// While the port is under way, some of what's ported is only used by what isn't yet.
+#![allow(dead_code)]
+
+/// A line on stdout. A reader that went away, such as `| head`, isn't curate's failure.
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
+mod carry;
+mod cli;
+mod commands;
+mod error;
 mod executable;
+mod gitcmd;
+mod hooks;
 mod legacy;
+mod state;
+mod timing;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    timing::start();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    legacy::run(&args)
+    let strings: Option<Vec<String>> = args.iter().map(|a| a.to_str().map(String::from)).collect();
+    match strings {
+        Some(strings) if cli::ported(&strings) => {
+            let code = cli::run(&strings);
+            timing::flush(&strings, &code.to_string());
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
+        _ => legacy::run(&args),
+    }
 }

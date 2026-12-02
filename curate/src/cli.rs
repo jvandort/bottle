@@ -1,0 +1,81 @@
+//! What you can type, and what happens when you do.
+
+use crate::commands;
+use crate::error::Result;
+use crate::hooks;
+use crate::state::{Repo, STATE_VERSION, VERSION};
+use crate::timing;
+
+pub const HELP: &str = include_str!("help.txt");
+
+/// Whether this curate runs the command itself, rather than handing it to the Python.
+pub fn ported(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        None | Some("-h" | "--help" | "help" | "-V" | "--version" | "version" | "status" | "list")
+    )
+}
+
+/// Run one command, and say what its exit code is.
+pub fn run(args: &[String]) -> i32 {
+    let verb = args.first().map(String::as_str);
+    if matches!(verb, Some("-h" | "--help" | "help")) {
+        say!("{HELP}");
+        return 0;
+    }
+    if matches!(verb, Some("-V" | "--version" | "version")) {
+        say!("curate {VERSION} (state version {STATE_VERSION})");
+        return 0;
+    }
+    let repo = match Repo::new() {
+        Ok(repo) => repo,
+        Err(_) if args.is_empty() => {
+            // Nothing here to say anything about. Say only that.
+            say!("curate only works inside a git repository. Run it in one.");
+            return 0;
+        }
+        Err(error) => {
+            eprintln!("curate: {error}");
+            return 1;
+        }
+    };
+    timing::log_into(repo.state.clone());
+    match prepare(&repo).and_then(|()| dispatch(&repo, args)) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("curate: {error}");
+            1
+        }
+    }
+}
+
+/// What every command does before its own work.
+fn prepare(repo: &Repo) -> Result<()> {
+    repo.check_state_version()?;
+    // Hooks hold an absolute path to this program, which a rename or a move invalidates.
+    // Rewriting them whenever they're wrong costs a few reads and means a stale one never outlives
+    // the next command.
+    if repo.state.is_dir() {
+        hooks::install(repo, true)?;
+    }
+    // Re-anchor on HEAD, here and only here. Whatever git did since the last command, every
+    // command starts from where HEAD actually is, and from then on says what it changes.
+    repo.recover()
+}
+
+fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
+    let Some((verb, rest)) = args.split_first() else {
+        // Bare `curate` answers "where am I?" if there's an answer, and explains itself if not.
+        if repo.session().is_none() {
+            say!("{HELP}");
+            say!("\nNo review in this repository yet. `curate start --from <base>` begins one.");
+            return Ok(0);
+        }
+        return commands::status(repo, &[]);
+    };
+    match verb.as_str() {
+        "status" => commands::status(repo, rest),
+        "list" => commands::list(repo, rest),
+        other => unreachable!("{other} isn't ported, so it goes to the Python"),
+    }
+}

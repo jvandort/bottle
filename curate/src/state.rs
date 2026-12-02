@@ -1,0 +1,406 @@
+//! What a review is, where it's kept, and the invariant that protects it.
+//!
+//! State that matters goes in a ref. The approved set is `refs/curate/<clean>`, a real commit
+//! with a reflog. The index files under `.git/curate` are a cache, and can be deleted freely.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::error::{Refused, Result};
+use crate::gitcmd::{self, Git, Objects};
+use crate::timing::note;
+
+/// The tool's version.
+pub const VERSION: &str = "0.1";
+
+/// The layout on disk under .git/curate. See the Python's state.py for when to bump it, and what
+/// a curate does with a higher or lower one.
+pub const STATE_VERSION: u32 = 1;
+
+/// A mode as you see it. The one you read in is "review" on disk and in the code, its name until
+/// it became `curate read`, kept so state stays the same for every curate. It's "read" everywhere
+/// it reaches you.
+pub fn shown(mode: &str) -> &str {
+    if mode == "review" { "read" } else { mode }
+}
+
+/// A file's text without the whitespace around it, or "" if it can't be read.
+pub fn read(path: &Path) -> String {
+    fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// A file holding `text` and a newline, with its directory made first.
+pub fn write(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let ended = if text.ends_with('\n') {
+        text.to_string()
+    } else {
+        format!("{text}\n")
+    };
+    fs::write(path, ended)?;
+    Ok(())
+}
+
+/// A branch name as one ref path segment.
+///
+/// refs/curate/agent/foo and refs/curate/agent can't both exist, and both branch names are legal,
+/// so the separator has to go.
+pub fn encode(name: &str) -> String {
+    name.replace('%', "%25").replace('/', "%2F")
+}
+
+pub fn short(reference: &str) -> &str {
+    for prefix in ["refs/heads/", "refs/remotes/"] {
+        if let Some(rest) = reference.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    reference
+}
+
+/// A branch name in running prose, quoted.
+///
+/// Without this, "HEAD is elsewhere" reads as a sentence about vagueness rather than a sentence
+/// about a branch called `elsewhere`.
+pub fn named(reference: &str) -> String {
+    if reference.is_empty() {
+        "a detached HEAD".into()
+    } else {
+        format!("'{}'", short(reference))
+    }
+}
+
+/// The first `n` characters of an oid, or all of it if it's shorter.
+pub fn abbrev(oid: &str, n: usize) -> &str {
+    oid.get(..n).unwrap_or(oid)
+}
+
+/// A (working line, clean line, review index) triple, keyed by clean branch.
+pub struct Session {
+    pub slug: String,
+    pub dir: PathBuf,
+    pub clean: String,
+    pub working: String,
+    pub base: String,
+    /// Which review this is, as opposed to which clean line it has. A review dropped and started
+    /// again on the same branch has the same slug, and isn't the same review. Older reviews have
+    /// no id, and their slug stands in.
+    pub id: String,
+    /// The id of the review this one was copied from, if it was.
+    pub copied_from: String,
+}
+
+impl Session {
+    fn new(repo: &Repo, slug: &str) -> Session {
+        let dir = repo.state.join("sessions").join(slug);
+        let id = read(&dir.join("id"));
+        Session {
+            slug: slug.into(),
+            clean: read(&dir.join("clean")),
+            working: read(&dir.join("working")),
+            base: read(&dir.join("base")),
+            id: if id.is_empty() { slug.into() } else { id },
+            copied_from: read(&dir.join("copied-from")),
+            dir,
+        }
+    }
+
+    pub fn exists(&self) -> bool {
+        self.dir.is_dir()
+    }
+
+    pub fn reference(&self) -> String {
+        format!("refs/curate/{}", self.slug)
+    }
+
+    pub fn index(&self, mode: &str) -> PathBuf {
+        self.dir.join(format!("index.{mode}"))
+    }
+
+    pub fn fixup_dir(&self) -> PathBuf {
+        self.dir.join("fixup")
+    }
+
+    pub fn fixup_pending(&self) -> bool {
+        self.fixup_dir().is_dir()
+    }
+
+    /// Rebuild a lost index file from the ref. Costs one re-stat.
+    pub fn rebuild(&self, repo: &Repo, mode: &str) -> Result<()> {
+        let path = self.index(mode);
+        let source = if mode == "review" && repo.objects.rev(&self.reference()).is_some() {
+            self.reference()
+        } else if mode == "review" {
+            self.clean.clone()
+        } else {
+            self.working.clone()
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        note(&format!("rebuilding {name} from {source}"));
+        let tmp = path.with_extension("rebuilding");
+        repo.index_of(&source, &tmp)?;
+        // Non-zero is normal.
+        Git::new(["update-index", "--refresh", "-q"])
+            .index(&tmp)
+            .run();
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+}
+
+pub struct Repo {
+    pub gitdir: PathBuf,
+    pub state: PathBuf,
+    /// What names resolve to. See gitcmd.
+    pub objects: Objects,
+}
+
+impl Repo {
+    pub fn new() -> Result<Repo> {
+        gitcmd::absolute_git_dir();
+        let found = Git::new(["rev-parse", "--absolute-git-dir"]).run();
+        if !found.ok() {
+            return Err(Refused("not a git repository".into()));
+        }
+        let gitdir = PathBuf::from(found.trimmed());
+        Ok(Repo {
+            state: gitdir.join("curate"),
+            gitdir,
+            objects: Objects::new(),
+        })
+    }
+
+    /// An index file at `path` holding `tree`, with the stat cache filled in wherever it can be.
+    ///
+    /// `read-tree` alone leaves every entry without stat data, so whatever reads the working tree
+    /// next hashes every file in it, which takes seconds in a big repository. Starting from a
+    /// copy of the live index and reading with -m keeps the stat data of every entry whose content
+    /// `tree` agrees with, so only the files that differ are read.
+    pub fn index_of(&self, tree: &str, path: &Path) -> Result<()> {
+        let _ = fs::remove_file(path);
+        // No live index means no cache to keep.
+        let _ = fs::copy(self.gitdir.join("index"), path);
+        // -i, since this builds an index file and touches no files, so git mustn't check the
+        // working tree either. Without it, every entry `tree` replaces has to match its file. In
+        // read mode, where the live index is the clean line and the files the working line's,
+        // anything unread fails that, and the whole cache went with it.
+        let merged = Git::new(["read-tree", "-m", "-i", tree]).index(path).run();
+        if !merged.ok() {
+            // An unmerged live index can't be read over. Lose the cache, then, and say so.
+            let stderr = merged.stderr.trim();
+            let said = if stderr.is_empty() {
+                "(nothing on stderr)"
+            } else {
+                stderr
+            };
+            note(&format!(
+                "read-tree -m -i {tree} over a copy of the live index failed, exit {}: {said}; \
+                 read without it, so the stat cache is lost",
+                merged.code
+            ));
+            let _ = fs::remove_file(path);
+            Git::new(["read-tree", tree]).index(path).out()?;
+        }
+        Ok(())
+    }
+
+    /// Refuse a newer layout, migrate an older one. See STATE_VERSION.
+    pub fn check_state_version(&self) -> Result<()> {
+        if !self.state.is_dir() {
+            return Ok(());
+        }
+        let found = read(&self.state.join("version"));
+        let number = (!found.is_empty() && found.chars().all(|c| c.is_ascii_digit()))
+            .then(|| found.parse::<u64>().ok())
+            .flatten();
+        let Some(number) = number else {
+            // Every curate that writes state stamps it, from the moment the directory is
+            // created. Anything else is malformed, not old.
+            let saw = if found.is_empty() {
+                "is missing".to_string()
+            } else {
+                format!("reads {}", python_repr(&found))
+            };
+            return Err(Refused(format!(
+                "this repository's curate state is malformed: .git/curate/version {saw}.\n\
+                 Nothing under .git/curate is durable -- your approvals are in refs/curate/*, and \
+                 both lines are branches -- so removing that directory starts the review again and \
+                 loses only the caches."
+            )));
+        };
+        if number > u64::from(STATE_VERSION) {
+            return Err(Refused(format!(
+                "this repository's curate state is version {found}, and this curate (v{VERSION}) \
+                 understands {STATE_VERSION}.\nUpgrade curate, or `curate drop <branch>` to start over."
+            )));
+        }
+        if number < u64::from(STATE_VERSION) {
+            self.migrate(number)?;
+        }
+        Ok(())
+    }
+
+    /// Bring an older layout forward by throwing the caches away.
+    fn migrate(&self, found: u64) -> Result<()> {
+        for session in self.sessions() {
+            for mode in ["write", "review"] {
+                let _ = fs::remove_file(session.index(mode));
+            }
+        }
+        write(&self.state.join("version"), &STATE_VERSION.to_string())?;
+        eprintln!(
+            "curate: state upgraded from version {found} to {STATE_VERSION}; the index caches will rebuild."
+        );
+        Ok(())
+    }
+
+    // -- global state
+
+    pub fn mode(&self) -> String {
+        let mode = read(&self.state.join("mode"));
+        if mode.is_empty() { "none".into() } else { mode }
+    }
+
+    pub fn head(&self) -> String {
+        let found = Git::new(["symbolic-ref", "-q", "HEAD"]).run();
+        if found.ok() {
+            found.trimmed()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn session(&self) -> Option<Session> {
+        let slug = read(&self.state.join("active"));
+        if slug.is_empty() {
+            return None;
+        }
+        let session = Session::new(self, &slug);
+        session.exists().then_some(session)
+    }
+
+    pub fn sessions(&self) -> Vec<Session> {
+        let Ok(entries) = fs::read_dir(self.state.join("sessions")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names.iter().map(|name| Session::new(self, name)).collect()
+    }
+
+    /// Every review's clean line: the branches only curate writes to. What a review records,
+    /// never what a branch happens to be called.
+    pub fn clean_lines(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self.sessions().into_iter().map(|s| s.clean).collect();
+        lines.sort();
+        lines.dedup();
+        lines
+    }
+
+    /// No review is the one you're in, and so there's no mode.
+    pub fn leave(&self) -> Result<()> {
+        write(&self.state.join("version"), &STATE_VERSION.to_string())?;
+        write(&self.state.join("mode"), "none")?;
+        write(&self.state.join("active"), "")
+    }
+
+    /// Three writes, deliberately not made atomic. See the Python's state.py for why.
+    pub fn set_state(&self, mode: &str, session: &Session) -> Result<()> {
+        write(&self.state.join("version"), &STATE_VERSION.to_string())?;
+        write(&self.state.join("mode"), mode)?;
+        write(&self.state.join("active"), &session.slug)
+    }
+
+    // -- the invariant
+
+    pub fn expected_head(&self, session: Option<&Session>, mode: &str) -> Option<String> {
+        let session = session?;
+        Some(if mode == "review" {
+            session.clean.clone()
+        } else {
+            session.working.clone()
+        })
+    }
+
+    /// HEAD is the branch the recorded mode says it should be.
+    ///
+    /// The one check that converts silent loss of the approved set into an error. It costs one
+    /// symbolic-ref.
+    pub fn consistent(&self) -> bool {
+        let session = self.session();
+        match self.expected_head(session.as_ref(), &self.mode()) {
+            None => true,
+            Some(expected) => self.head() == expected,
+        }
+    }
+
+    /// Anchor on HEAD, which is the one thing here git keeps honest.
+    ///
+    /// Whichever review HEAD names is the review, and which of its two branches it names is the
+    /// mode. That covers both being moved out from under a review and coming back to one
+    /// afterwards, so a branch is never a place curate refuses to work.
+    ///
+    /// The checkout itself is survivable, but renaming an index file blindly afterwards isn't. So
+    /// this throws away whatever index file HEAD's own mode makes stale.
+    pub fn recover(&self) -> Result<()> {
+        let active = self.session();
+        let mode = self.mode();
+        let expected = self.expected_head(active.as_ref(), &mode);
+        if active.is_some()
+            && expected
+                .as_ref()
+                .is_none_or(|expected| self.head() == *expected)
+        {
+            return Ok(());
+        }
+        let head = self.head();
+        for session in self.sessions() {
+            let mode = if head == session.clean {
+                "review"
+            } else if head == session.working {
+                "write"
+            } else {
+                continue;
+            };
+            let other = if mode == "write" { "review" } else { "write" };
+            // The live index belongs to HEAD's branch now. The parked file for that same mode is a
+            // leftover from before the yank.
+            let _ = fs::remove_file(session.index(mode));
+            if !session.index(other).exists() {
+                session.rebuild(self, other)?;
+            }
+            // Silently, whatever was active before. HEAD arriving on a review's branch is how you
+            // get back to one, and git switch is how you move between them.
+            return self.set_state(mode, &session);
+        }
+        if let Some(active) = active {
+            // HEAD names no review at all. In write mode that's an ordinary branch switch, and
+            // the approved set stayed parked in index.review and in the ref. In read mode, git
+            // has already rewritten the live index for HEAD's branch, but what it held is in the
+            // ref, so park a copy of that. Either way, stand down.
+            if mode == "review" {
+                let _ = fs::remove_file(active.index("review"));
+                active.rebuild(self, "review")?;
+            }
+            self.leave()?;
+        }
+        Ok(())
+    }
+}
+
+/// A string as Python's repr shows it, for messages the Python curate wrote that way.
+fn python_repr(text: &str) -> String {
+    if text.contains('\'') && !text.contains('"') {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
