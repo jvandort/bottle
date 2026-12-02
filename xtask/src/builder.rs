@@ -2,8 +2,9 @@
 //!
 //! First this Mac's own distribution (target/dist), whose bottle-cli then builds the builder, an
 //! image of Debian with what `cargo xtask dist` takes on Linux to build for both of Linux's
-//! targets (the `cc` and `rust` features, as a bottle's are installed, and the C toolchains: the
-//! VM's own, and a cross one for the other architecture), and runs it as a machine, this repo
+//! targets (the `cc` and `rust` features, as a bottle's are installed, and what this repo's own
+//! feature, .folio/feature, says its build needs: the C toolchains, the VM's own and a cross one for
+//! the other architecture, and Rust's musl targets), and runs it as a machine, this repo
 //! read-only at /src. There one `cargo xtask dist --target TRIPLE...` builds the distributions
 //! asked for, by one cargo, and each comes out as a tar, over exec, into its directory here.
 //!
@@ -41,8 +42,6 @@ const CARGO: &str = "/var/cache/bottle-cargo";
 /// The builder's memory, by default: rustc's, building libkrun, for both targets at once (killed
 /// with 2048 MiB, from nothing; 3072 builds).
 const MEM_MIB: &str = "4096";
-/// Linux's targets, all built in the builder.
-const ARCHES: [&str; 2] = ["aarch64", "x86_64"];
 
 /// Linux's distributions, each target's into its directory, built in the builder, as `profile`
 /// has them. The builder's run by this Mac's dev distribution, whichever: it's quick to build.
@@ -183,10 +182,14 @@ fn take_out(exec: &dyn Fn(&[&str]) -> Command, there: &Path, out: &Path) -> Resu
 }
 
 /// The builder's recipe, on Debian's stage `debian`, for building for both of Linux's targets
-/// (ARCHES): the `cc` and `rust` features as bottle installs features, their packages (and the rest
-/// of what `cargo xtask dist` takes on Linux) in one apt step, then their install scripts (each's
-/// directory mounted, read-only, where it runs). Labelled with a hash of all of that, so other
-/// scripts make another stage.
+/// (the repo's feature's rust targets): the `cc` and `rust` features as bottle installs features, their packages and the repo's
+/// own feature's (what a bottle made for this repo builds Linux's distributions with) in one apt
+/// step, then cc's and rust's install scripts (each's directory mounted, read-only, where it runs),
+/// rust's with the targets the repo's feature asks it for. Labelled with a hash of all of that, so
+/// other scripts make another stage.
+///
+/// The repo's feature is read from the working tree, as the build is: a bottle reads it from the
+/// commit it starts at instead (folio/src/features/repo.rs).
 fn recipe(debian: &str) -> Result<Recipe> {
     // folio's features, borrowed: the same cc and rust a bottle gets.
     let features = root().join("folio/features");
@@ -198,11 +201,11 @@ fn recipe(debian: &str) -> Result<Recipe> {
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .into();
-    let musl: Vec<String> = ARCHES
-        .iter()
-        .map(|arch| format!("{arch}-unknown-linux-musl"))
-        .collect();
-    let musl = musl.join(",");
+    let repo = read_json(&root().join(".folio/feature/devcontainer-feature.json"))?;
+    let musl = repo["dependsOn"]["rust"]["targets"]
+        .as_str()
+        .ok_or(".folio/feature: dependsOn names no rust targets for the builder to build")?
+        .to_string();
     let rust: BTreeMap<String, String> = [
         ("TOOLCHAIN", "stable"),
         ("COMPONENTS", ""),
@@ -214,21 +217,14 @@ fn recipe(debian: &str) -> Result<Recipe> {
     // toolchain, first and in one step, as bottle installs features'.
     let mut packages = vec![];
     for feature in ["cc", "rust"] {
-        let path = features.join(feature).join("devcontainer-feature.json");
-        let spec: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-        let declared = &spec["customizations"]["bottle"]["apt"]["packages"];
-        packages.extend(
-            declared
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p.as_str())
-                .map(String::from),
-        );
+        let spec = read_json(&features.join(feature).join("devcontainer-feature.json"))?;
+        packages.extend(strings(
+            &spec["customizations"]["bottle"]["apt"]["packages"],
+        ));
     }
-    let toolchain = toolchain(&packages);
+    let apt = &repo["customizations"]["bottle"]["apt"];
+    packages.extend(strings(&apt["packages"]));
+    let toolchain = toolchain(&strings(&apt["architectures"]), &packages);
     let mut inputs = Sha256::new();
     inputs.update(&toolchain);
     inputs.update(&musl);
@@ -271,40 +267,31 @@ fn recipe(debian: &str) -> Result<Recipe> {
     })
 }
 
-/// The shell that installs `features`' packages and what else `cargo xtask dist` takes on Linux,
-/// building for each of ARCHES in a VM of this Mac's architecture: for another, Debian's cross gcc
-/// and that architecture's musl and kernel headers.
-fn toolchain(features: &[String]) -> String {
-    let mut packages: Vec<String> = features.to_vec();
-    packages.extend(
-        [
-            "make",
-            "curl",
-            "ca-certificates",
-            "xz-utils",
-            "libarchive-tools",
-            "linux-libc-dev",
-            "musl-tools",
-        ]
-        .map(String::from),
-    );
-    let mut architectures = String::new();
-    for arch in ARCHES.iter().filter(|arch| **arch != env::consts::ARCH) {
-        let debian = match *arch {
-            "x86_64" => "amd64",
-            _ => "arm64",
-        };
-        architectures += &format!("dpkg --add-architecture {debian}\n");
-        packages.extend([
-            format!("gcc-{}-linux-gnu", arch.replace('_', "-")),
-            format!("musl-dev:{debian}"),
-            format!("linux-libc-dev-{debian}-cross"),
-        ]);
-    }
+/// The shell that adds `architectures` and installs `packages`, as bottle's apt step does.
+fn toolchain(architectures: &[String], packages: &[String]) -> String {
+    let architectures: String = architectures
+        .iter()
+        .map(|a| format!("dpkg --add-architecture {a}\n"))
+        .collect();
     format!(
         "set -e\n{architectures}apt-get update\napt-get install -y --no-install-recommends {}\nrm -rf /var/lib/apt/lists/*\n",
         packages.join(" ")
     )
+}
+
+fn read_json(path: &Path) -> Result<serde_json::Value> {
+    serde_json::from_slice(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A JSON list's strings, or none.
+fn strings(list: &serde_json::Value) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+        .map(String::from)
+        .collect()
 }
 
 /// A stage's name, from its disk's path.
@@ -362,6 +349,13 @@ mod tests {
             );
         }
         assert_eq!(script.matches("apt-get update").count(), 1);
+        // The repo's own feature's architectures, before apt reads its lists.
+        let at = |said: &str| {
+            script
+                .find(said)
+                .unwrap_or_else(|| panic!("{said} in {script}"))
+        };
+        assert!(at("dpkg --add-architecture amd64") < at("apt-get update"));
         // The other architecture's cross toolchain.
         let other = match env::consts::ARCH {
             "x86_64" => "musl-dev:arm64",
