@@ -3,41 +3,29 @@
 ## Running the tests
 
 ```sh
-python3 -m unittest discover -s tests -t . -v            # all of them
-python3 -m unittest tests.test_git_assumptions -v        # the git ones alone
-python3 -m unittest tests.test_fixup -v                  # one file's worth
-python3 -m tests.parallel                                # all of them, one process a core
-python3 -m tests.parallel -j 4 tests.test_fixup          # some of them, on four
+cargo test -p curate                          # all of them
+cargo test -p curate --test git_assumptions   # the git ones alone
+cargo test -p curate --test fixup             # one file's worth
+cargo test -p curate --bin curate             # the unit tests alone
 ```
 
-`tests.parallel` is several times faster, because a test spends nearly all its
-time waiting on the git and curate processes it starts. It is safe because each
-test touches only the throwaway repository it makes; keep it that way. A test
-that wants a shared file, a class- or module-level fixture, or a change to its
-own process's environment would break the parallel runner.
+They run in parallel, as cargo's tests do. That's safe because each test touches only the
+throwaway repository it makes, so keep it that way. A test that wants a shared file, or a
+change to its own process's environment or signals, would break that.
 
-That runs the `curate` sitting beside the tests. 
+They run the curate cargo built for them, never one on PATH. A test that silently exercises
+whatever curate you happen to have installed proves nothing about the one you're changing.
 
-To test a copy somewhere else, run:
+Tests that run curate as a person would are integration tests, one file per area in `tests/`,
+sharing `tests/harness`: the throwaway-repository `Repo`, `Case`, which is a repository ready
+to review, and running things with a timeout. Tests that need curate's internals, such as the
+picker's keys or `Refs`, are unit tests beside the code. Prefer an integration test where the
+behavior shows from outside, since it tests what people see and survives a change in how it's
+done.
 
-```sh
-CURATE_BIN=/path/to/curate python3 -m unittest discover -s tests -t .
-```
-
-A relative path is resolved against your current directory before the tool is
-run, because it runs with `cwd` set to a throwaway repository and would
-otherwise be looked for in there. If no tool is found
-at all, the tests that drive it skip and only `GitAssumptions` runs -- see its
-docstring for why those exist.
-
-One file per area, sharing `tests/support.py`: the throwaway-repository harness,
-`CurateTestCase`, and how the tool under test is found.
-
-The pty tests need a terminal, because what they test is gated on `isatty`
-(and on a `TERM` curses can drive: anywhere else, curate takes flags instead
-of asking).
-They fork one, kill the child in a `finally`, and cap at twenty seconds, so a
-hang fails rather than wedging the suite.
+The terminal tests need one, because what they test is gated on `isatty`. They open a pty, run
+curate on it, kill it when they're done, and cap at twenty seconds, so a hang fails rather than
+wedging the suite.
 
 ## Conventions
 
@@ -49,10 +37,10 @@ depends on what happens to be in the working tree.
 for a whole file, a crafted blob for one hunk. If the tool ever needs its own
 approve command, the model has gone wrong.
 
-**File content is bytes, all the way through.** `git()` strips its output,
+**File content is bytes, all the way through.** `git()` trims its output,
 which is right for an oid and wrong for a file: it silently reindents the first
-line and eats trailing blank lines. Use `gitcmd.blob` for content, and
-`Repo.git_raw` in the tests. A conflict resolution goes straight onto the clean
+line and eats trailing blank lines. Use `Objects::contents` for content, and
+`Repo::git_raw` in the tests. A conflict resolution goes straight onto the clean
 line, so a strip there is a commit that does not say what you resolved.
 
 **A test that resolves a conflict configures a merge tool** (`use_merge_tool`)
@@ -78,19 +66,7 @@ The shim sets `CURATE_EXECUTABLE` to itself, which is the path the hooks name,
 so a hook runs a fresh build too. A distribution's binary leaves it unset, and
 names itself.
 
-One module per seam, with the names the Python's had, so the two read side by
-side while the tests move over.
-
-The Python package in `curate/curate/` is the curate this replaced. It stays
-until the tests are migrated, because some of them import it rather than run
-the tool. It's still typed:
-
-```sh
-python3 -m mypy --strict .        # from this directory: package and tests
-```
-
-`tests/test_types.py` runs that with the suite, and skips it, saying so, when
-mypy isn't installed.
+One module per seam, listed with what each is for in `src/main.rs`.
 
 Do not use a git binding (git2, gix). The whole design rests on precise
 control of index files, `GIT_INDEX_FILE` and `merge-tree` semantics; a binding

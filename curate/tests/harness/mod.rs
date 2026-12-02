@@ -1,7 +1,7 @@
 //! What curate's tests share: a throwaway repository, and curate run in it as a person runs it.
 //!
-//! A port of the Python suite's `support.py`, kept close to it for now so the two can be read
-//! side by side. The terminal helpers are folio's (folio/tests/harness/mod.rs).
+//! Ported from the Python curate's tests/support.py, and kept close to it. The terminal helpers
+//! are folio's (folio/tests/harness/mod.rs).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

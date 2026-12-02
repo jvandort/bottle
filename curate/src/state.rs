@@ -13,8 +13,24 @@ use crate::timing::note;
 /// The tool's version.
 pub const VERSION: &str = "0.1";
 
-/// The layout on disk under .git/curate. See the Python's state.py for when to bump it, and what
-/// a curate does with a higher or lower one.
+/// The layout on disk under .git/curate.
+///
+/// Bump it when a curate that predates your change would misread what it finds, such as a file
+/// renamed or moved, a format altered, or a meaning changed. Don't bump it for something purely
+/// additive that an older curate ignores harmlessly. A bump costs every user of an older curate
+/// an error, so spend it on real breakage.
+///
+/// What happens then is handled in `check_state_version` and nowhere else, because that's the
+/// only place the number is read:
+///
+/// - A higher number than this curate knows is refused. Half-understanding state a newer curate
+///   wrote is how approvals get lost.
+/// - A lower number is migrated, by deleting the index files and letting them rebuild from the
+///   ref. They're a cache, so that's a complete migration for any change confined to them.
+///
+/// If you ever change something the caches don't cover, such as the session layout or the shape
+/// of a paused fixup, deleting them is no longer enough. The bump has to arrive with code in the
+/// migration that understands the older shape.
 pub const STATE_VERSION: u32 = 1;
 
 /// Clean lines live in their own namespace.
@@ -368,7 +384,18 @@ impl Repo {
         write(&self.state.join("active"), "")
     }
 
-    /// Three writes, deliberately not made atomic. See the Python's state.py for why.
+    /// Three writes, deliberately not made atomic.
+    ///
+    /// A crash between them leaves a mode and an active session that disagree with each other.
+    /// Nothing believes them. Every command compares the recorded mode against HEAD before
+    /// touching anything, fails that comparison, and re-anchors on HEAD, which is the one thing
+    /// here that git keeps honest. The `torn_write` tests in tests/guardrails.rs drive both halves.
+    ///
+    /// Considered and declined: one file written through a temporary and renamed. It would
+    /// prevent nothing observable, because the check that makes a torn write survivable has to
+    /// exist anyway, since git moves HEAD out from under a review and no amount of atomicity here
+    /// changes that. Worth revisiting the moment anything goes under .git/curate that can't be
+    /// re-derived from HEAD or rebuilt from a ref. Until then there's nothing for it to protect.
     pub fn set_state(&self, mode: &str, session: &Session) -> Result<()> {
         write(&self.state.join("version"), &STATE_VERSION.to_string())?;
         write(&self.state.join("mode"), mode)?;

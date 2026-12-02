@@ -29,9 +29,6 @@
 //! The one place that could have gone circular is a mode switch wanting to offer `start` when
 //! there is no review. cli checks for one before it switches, and decides what to do about
 //! there being none.
-//!
-//! It replaces the Python curate in curate/curate/, which stays only until its tests are
-//! migrated, since a few of them import it.
 
 /// A line on stdout. A reader that went away, such as `| head`, isn't curate's failure.
 #[macro_export]
@@ -83,8 +80,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    //! This file's doc comment is the only place the seams are written down. Ported from the
-    //! Python's ModuleList, which checked curate/__init__.py's.
+    //! This file's doc comment is the only place the seams are written down.
 
     use std::collections::BTreeSet;
 

@@ -1,7 +1,6 @@
 __pycache__/
 .DS_Store
 .idea/
-.mypy_cache/
 /target/
 /xtask/target/
 # libkrun as bottle-cli links it, made by `cargo xtask libkrun`.

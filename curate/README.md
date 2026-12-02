@@ -19,7 +19,7 @@ in the working line.
 ## Install
 
 Rust and git 2.38+ (for `merge-tree --write-tree`). It shells out to git for
-everything. Its tests need Python 3.11+, until they move to Rust.
+everything.
 
 `bin/curate` beside this directory is the command. It's a shim that builds
 curate from this checkout when its sources have changed, then runs it. Put that
