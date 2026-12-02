@@ -10,3 +10,6 @@ libc.workspace = true
 signal-hook.workspace = true
 crossterm = { version = "=0.29.0", default-features = false, features = ["events"] }
 time = { workspace = true, features = ["local-offset"] }
+
+[dev-dependencies]
+rustix.workspace = true
