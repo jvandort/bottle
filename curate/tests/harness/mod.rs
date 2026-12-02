@@ -331,6 +331,18 @@ impl Repo {
             .join(path)
     }
 
+    /// A remote `name` at `url`, configured as `git remote add` configures one. Newer gits'
+    /// `remote add` refuses a name inside another remote's (`up/x` beside `up`), which a repo can
+    /// still have, and curate has to tell apart.
+    pub fn add_remote(&self, name: &str, url: &str) {
+        self.git(&["config", &format!("remote.{name}.url"), url]);
+        self.git(&[
+            "config",
+            &format!("remote.{name}.fetch"),
+            &format!("+refs/heads/*:refs/remotes/{name}/*"),
+        ]);
+    }
+
     /// Signing that works without a key, for curate to be asked to do. The stand-in for gpg
     /// goes beside the repository.
     pub fn fake_gpg(&self) {
@@ -580,7 +592,10 @@ impl Drop for Case {
 /// A new terminal `rows` by `cols`, its master side and its slave side.
 pub fn terminal(rows: u16, cols: u16) -> (OwnedFd, OwnedFd) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    // Close-on-exec, so another test's child, started meanwhile on another thread, doesn't hold
+    // it open. Set apart, since only Linux's openpt takes it as a flag.
+    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).unwrap();
     grantpt(&master).unwrap();
     unlockpt(&master).unwrap();
     let name = ptsname(&master, Vec::new()).unwrap();

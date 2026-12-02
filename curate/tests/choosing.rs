@@ -156,8 +156,7 @@ mod choosing {
         let nested = t.repo.path.parent().unwrap().join("x.git");
         t.repo
             .git(&["init", "-q", "--bare", nested.to_str().unwrap()]);
-        t.repo
-            .git(&["remote", "add", "up/x", nested.to_str().unwrap()]);
+        t.repo.add_remote("up/x", nested.to_str().unwrap());
         newer_branch(&t, &base, "feature", "theirs");
         t.repo.git(&["push", "-q", "up/x", "feature"]);
         t.repo.git(&["branch", "-D", "feature"]);
@@ -177,7 +176,7 @@ mod choosing {
     fn another_branch_of_a_name_taken_here_is_listed_as_its_name_here() {
         let (t, base) = set_up();
         for remote in ["up/a", "up/b"] {
-            t.repo.git(&["remote", "add", remote, "unused"]);
+            t.repo.add_remote(remote, "unused");
         }
         let tree = format!("{base}^{{tree}}");
         let mine = t

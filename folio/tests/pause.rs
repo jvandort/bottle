@@ -577,8 +577,13 @@ fn ctrl_c_while_waiting_leaves_it_running() {
 /// A thread whose folio serve takes an agent quiet for 2s as at rest, its agent answering events
 /// as `answers` says (the stand-in's $FAKE_CLI_EVENT).
 fn idling(answers: &str) -> Folio {
+    idling_for(answers, 2)
+}
+
+/// idling, an agent quiet for `seconds` taken as at rest.
+fn idling_for(answers: &str, seconds: u64) -> Folio {
     let mut f = Folio::new();
-    f.set("FOLIO_IDLE_SECONDS", "2");
+    f.set("FOLIO_IDLE_SECONDS", seconds.to_string());
     f.set("FAKE_CLI_EVENT", answers);
     f.ok(&["new", "fix-it"]);
     f
@@ -691,11 +696,14 @@ fn a_pause_doesnt_ask_an_agent_quiet_since_its_last_snapshot() {
 
 #[test]
 fn a_pause_asks_one_at_work_since_or_still_at_it() {
-    let f = idling("snapshot");
+    // An IDLE longer than a pause takes to ask, so folio serve's own asking of an agent at rest
+    // never comes first. With 2s, folio serve asked first on a Mac where this ran slowly, twice
+    // running, though not here with each git made 40 ms slower: why it was slow there is unknown.
+    let f = idling_for("snapshot", 6);
     at_work(&f);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
     // At work after the IDLE that follows it.
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(7));
     at_work(&f);
     f.ok(&["pause", "fix-it"]);
     assert_eq!(events(&f).len(), 2);

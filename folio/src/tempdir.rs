@@ -101,10 +101,18 @@ pub fn standin() -> PathBuf {
     given("XTASK_FOLIO_STANDIN")
 }
 
-/// git `args`, which must succeed; its stdout, trimmed.
+/// git `args`, which must succeed; its stdout, trimmed. Never with the config of whoever runs
+/// the tests, even in a test that isn't isolated: theirs could sign a commit, and ask their SSH
+/// agent or gpg to.
 pub fn git(args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .output()
         .unwrap();
     assert!(

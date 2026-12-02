@@ -236,6 +236,8 @@ mod tests {
     /// The repoint of a fetched checkout, run on one whose snapshot was taken mounted.
     #[test]
     fn a_checkout_that_was_mounted_gets_back_what_it_borrowed() {
+        // Its commits, without the config of whoever runs it, which could sign them.
+        let _env = crate::tempdir::isolated();
         let tmp = crate::tempdir::Dir::new();
         let (host, notes) = (tmp.path().join("host"), tmp.path().join("notes"));
         let git = |dir: &Path, args: &[&str]| {
