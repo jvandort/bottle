@@ -228,3 +228,48 @@ pub fn pick_base(
     );
     Ok(base)
 }
+
+#[cfg(test)]
+mod tests {
+    //! Ctrl-C held off while refs move one at a time. Ported from the Python's
+    //! test_uninterrupted.
+
+    use super::uninterrupted;
+    use std::sync::Mutex;
+
+    /// A signal's disposition is the whole process's, so these take turns. Otherwise one could
+    /// put SIGINT back to its default just as the other sent it, and end the test run.
+    static SIGINT: Mutex<()> = Mutex::new(());
+
+    /// What SIGINT does now: SIG_DFL, SIG_IGN, or a handler.
+    fn disposition() -> libc::sighandler_t {
+        // SAFETY: sigaction with no new action only reads the current one into `old`.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old), 0);
+            old.sa_sigaction
+        }
+    }
+
+    #[test]
+    fn ctrl_c_inside_is_ignored() {
+        let _turn = SIGINT.lock().unwrap();
+        // SAFETY: raise only sends a signal, which is ignored here.
+        uninterrupted(|| unsafe { libc::raise(libc::SIGINT) });
+        // Reaching here is the test. An unignored SIGINT would have ended the test run.
+    }
+
+    /// The Python also sent SIGINT afterwards and expected KeyboardInterrupt. Here the default
+    /// would end the test run, so it checks the disposition went back instead.
+    #[test]
+    fn and_afterwards_it_stops_things_again() {
+        let _turn = SIGINT.lock().unwrap();
+        let before = disposition();
+        uninterrupted(|| {
+            uninterrupted(|| {});
+            assert_eq!(disposition(), libc::SIG_IGN);
+        });
+        assert_eq!(disposition(), before);
+        assert_ne!(before, libc::SIG_IGN);
+    }
+}

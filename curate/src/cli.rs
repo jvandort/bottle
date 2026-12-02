@@ -12,6 +12,28 @@ use crate::{base, commands, fixup, gitverb, integrate, review, transfer};
 
 pub const HELP: &str = include_str!("help.txt");
 
+/// Every verb you can type. dispatch refuses anything else, so a verb has to be here, and so in
+/// HELP (see the tests), before it can be typed.
+const VERBS: &[&str] = &[
+    "start",
+    "read",
+    "review",
+    "write",
+    "git",
+    "switch",
+    "status",
+    "fixup",
+    "resolve",
+    "transfer",
+    "update-base",
+    "integrate",
+    "list",
+    "drop",
+];
+
+/// Verbs for git to call, not you, and so not in HELP. There's one, `hook`.
+const INTERNAL: &[&str] = &["hook"];
+
 /// Run one command, and say what its exit code is.
 pub fn run(args: &[String]) -> i32 {
     let verb = args.first().map(String::as_str);
@@ -38,7 +60,7 @@ pub fn run(args: &[String]) -> i32 {
     timing::log_into(repo.state.clone());
     // Hooks run on every `git add`, and have one job each. They stay quiet rather than print, and
     // don't re-anchor.
-    if verb == Some("hook") {
+    if verb.is_some_and(|verb| INTERNAL.contains(&verb)) {
         return match hooks::hook(&repo, &args[1..]) {
             Ok(code) => code,
             Err(error) => {
@@ -80,6 +102,9 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
         }
         return commands::status(repo, &[]);
     };
+    if !VERBS.contains(&verb.as_str()) {
+        return Err(no_such_command(verb));
+    }
     match verb.as_str() {
         "write" | "read" | "switch" => {
             if let Some(extra) = rest.first()
@@ -130,8 +155,52 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
         "fixup" => fixup::fixup(repo, rest),
         "resolve" => fixup::resolve(repo, rest),
         "integrate" => integrate::integrate(repo, rest),
-        other => Err(Refused(format!(
-            "no such command: {other}. `curate --help` lists them."
-        ))),
+        other => Err(no_such_command(other)),
+    }
+}
+
+fn no_such_command(verb: &str) -> Refused {
+    Refused(format!(
+        "no such command: {verb}. `curate --help` lists them."
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    //! That `curate --help` and the verbs dispatch takes still agree.
+
+    use super::{HELP, INTERNAL, VERBS};
+
+    /// The verbs HELP lists, as `  curate VERB` at the start of a line.
+    fn listed() -> Vec<&'static str> {
+        HELP.lines()
+            .filter_map(|line| line.strip_prefix("  curate "))
+            .filter_map(|rest| rest.split_whitespace().next())
+            .collect()
+    }
+
+    #[test]
+    fn every_verb_you_can_type_is_documented() {
+        let listed = listed();
+        for verb in VERBS {
+            assert!(listed.contains(verb), "{verb} isn't in HELP");
+        }
+    }
+
+    #[test]
+    fn and_nothing_is_documented_that_does_not_exist() {
+        let extra: Vec<_> = listed()
+            .into_iter()
+            .filter(|verb| !VERBS.contains(verb))
+            .collect();
+        assert!(extra.is_empty(), "{extra:?}");
+    }
+
+    /// `hook` is git's to call, not yours.
+    #[test]
+    fn internal_verbs_are_not_advertised() {
+        for verb in INTERNAL {
+            assert!(!HELP.contains(&format!("curate {verb}")), "{verb}");
+        }
     }
 }

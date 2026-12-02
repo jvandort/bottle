@@ -596,45 +596,18 @@ impl Objects {
 
 #[cfg(test)]
 mod tests {
-    use super::which_git;
+    use super::{APPLE_SHIM, Refs, which_git};
+    use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
 
     fn git_in(dir: &Path) {
         fs::create_dir_all(dir).unwrap();
         let git = dir.join("git");
         fs::write(&git, "").unwrap();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[test]
-    fn plain_git_when_there_is_none_on_path() {
-        let dir = std::env::temp_dir().join(format!("curate-which-{}-none", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        assert_eq!(
-            which_git(
-                Some(dir.as_os_str()),
-                None,
-                false,
-                Path::new("/nonexistent")
-            ),
-            Path::new("git")
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn the_first_on_path_off_a_mac() {
-        let dir = std::env::temp_dir().join(format!("curate-which-{}-path", std::process::id()));
-        git_in(&dir.join("a"));
-        git_in(&dir.join("b"));
-        let path = std::env::join_paths([dir.join("a"), dir.join("b")]).unwrap();
-        assert_eq!(
-            which_git(Some(&path), None, false, Path::new("/nonexistent")),
-            dir.join("a/git")
-        );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -651,5 +624,245 @@ mod tests {
             dir.join("bin/git")
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A temporary directory of the test's own, removed when it's dropped.
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Tmp {
+            let dir = std::env::temp_dir().join(format!("curate-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Tmp(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // which_git: past Apple's /usr/bin/git shim to the git it would start, with no process.
+    // Ported from the Python's test_which_git. They need a /usr/bin/git to stand in for the shim,
+    // and pass without checking anything where there's none.
+
+    /// A developer directory with a git in it, and the link xcode-select keeps to it.
+    struct Selected {
+        tmp: Tmp,
+        real: PathBuf,
+        link: PathBuf,
+    }
+
+    fn selected(name: &str) -> Option<Selected> {
+        if !Path::new(APPLE_SHIM).exists() {
+            return None;
+        }
+        let tmp = Tmp::new(name);
+        let developer = tmp.0.join("Developer");
+        git_in(&developer.join("usr/bin"));
+        let link = tmp.0.join("xcode_select_link");
+        symlink(&developer, &link).unwrap();
+        Some(Selected {
+            real: developer.join("usr/bin/git"),
+            link,
+            tmp,
+        })
+    }
+
+    impl Selected {
+        fn which(&self, path: &str, developer_dir: Option<&Path>, darwin: bool) -> PathBuf {
+            which_git(
+                Some(OsStr::new(path)),
+                developer_dir.map(Path::as_os_str),
+                darwin,
+                &self.link,
+            )
+        }
+    }
+
+    #[test]
+    fn behind_the_shim_the_selected_developer_directorys_git() {
+        let Some(s) = selected("behind") else { return };
+        assert_eq!(s.which("/usr/bin", None, true), s.real);
+    }
+
+    #[test]
+    fn developer_dir_wins_as_it_does_for_xcrun() {
+        let Some(s) = selected("developer-dir") else {
+            return;
+        };
+        let other = s.tmp.0.join("Other");
+        git_in(&other.join("usr/bin"));
+        assert_eq!(
+            s.which("/usr/bin", Some(&other), true),
+            other.join("usr/bin/git")
+        );
+    }
+
+    #[test]
+    fn no_real_git_there_keeps_the_shim() {
+        let Some(s) = selected("no-real") else { return };
+        fs::remove_file(&s.real).unwrap();
+        assert_eq!(s.which("/usr/bin", None, true), Path::new(APPLE_SHIM));
+    }
+
+    #[test]
+    fn another_git_first_on_path_is_the_one() {
+        let Some(s) = selected("another") else { return };
+        let mine = s.tmp.0.join("bin");
+        git_in(&mine);
+        let path = format!("{}:/usr/bin", mine.display());
+        assert_eq!(s.which(&path, None, true), mine.join("git"));
+    }
+
+    #[test]
+    fn only_on_a_mac() {
+        let Some(s) = selected("mac") else { return };
+        assert_eq!(s.which("/usr/bin", None, false), Path::new(APPLE_SHIM));
+    }
+
+    #[test]
+    fn no_git_at_all_is_plain_git() {
+        let Some(s) = selected("none") else { return };
+        let nowhere = s.tmp.0.join("nowhere");
+        assert_eq!(
+            s.which(nowhere.to_str().unwrap(), None, true),
+            Path::new("git")
+        );
+    }
+
+    // Refs: a snapshot of the refs that answers name questions as git would. Ported from the
+    // Python's test_refs.
+
+    /// What the test asks Refs about, set for the process it runs to ask.
+    const ASK: &str = "CURATE_TEST_REFS_ASK";
+
+    /// Not a test on its own. It's the process every_answer_is_gits runs, in the repository,
+    /// since Refs reads the repository it's in and a test can't move its process (the others run
+    /// beside it). It prints each name's answers, and does nothing unless asked.
+    #[test]
+    fn refs_answer_where_they_are_run() {
+        let Ok(names) = std::env::var(ASK) else {
+            return;
+        };
+        let refs = Refs::new();
+        // On a line of its own, after libtest's `test ... ` for this one.
+        println!();
+        for name in names.split('\n') {
+            println!("answer\t{name}\t{}\t{}", refs.full(name), refs.abbrev(name));
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn every_answer_is_gits() {
+        let tmp = Tmp::new("refs");
+        let repo = tmp.0.join("r");
+        fs::create_dir(&repo).unwrap();
+        let g = |args: &[&str]| git(&repo, args);
+        g(&["init", "-q", "-b", "wip", "."]);
+        fs::write(repo.join("f.txt"), "x\n").unwrap();
+        g(&["add", "-A"]);
+        g(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ]);
+        g(&["branch", "main"]);
+        g(&["branch", "both"]);
+        g(&["tag", "both"]); // a branch and a tag: ambiguous
+        g(&["tag", "v1"]);
+        // A remote named inside a path.
+        for remote in ["origin", "bottle/dm"] {
+            let bare = tmp.0.join(remote.replace('/', "-"));
+            let bare = bare.to_str().unwrap();
+            g(&["init", "-q", "--bare", bare]);
+            g(&["remote", "add", remote, bare]);
+            g(&["push", "-q", remote, "wip", "main"]);
+            g(&["fetch", "-q", remote]);
+        }
+        g(&["remote", "set-head", "origin", "main"]); // origin/HEAD, a symbolic ref
+        g(&["branch", "-q", "--set-upstream-to", "bottle/dm/wip", "wip"]);
+        g(&["branch", "-q", "--set-upstream-to", "origin/main", "main"]);
+
+        let names = [
+            "wip",
+            "main",
+            "both",
+            "v1",
+            "origin/main",
+            "origin/HEAD",
+            "bottle/dm/wip",
+            "bottle/dm/main",
+            "refs/heads/wip",
+            "refs/remotes/origin/main",
+            "wip@{upstream}",
+            "main@{upstream}",
+            "both@{upstream}",
+            "v1@{upstream}",
+            "nope",
+            "nope@{upstream}",
+            "HEAD",
+            "origin",
+        ];
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "gitcmd::tests::refs_answer_where_they_are_run",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ASK, names.join("\n"))
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answers: Vec<Vec<String>> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("answer\t"))
+            .map(|line| line.split('\t').map(str::to_string).collect())
+            .collect();
+        assert_eq!(answers.len(), names.len(), "{answers:?}");
+        for (name, answer) in names.iter().zip(answers) {
+            assert_eq!(answer[0], *name);
+            for (flag, mine) in ["--symbolic-full-name", "--abbrev-ref"]
+                .iter()
+                .zip(&answer[1..])
+            {
+                let theirs = Command::new("git")
+                    .args(["rev-parse", flag, name])
+                    .current_dir(&repo)
+                    .output()
+                    .unwrap();
+                let theirs = String::from_utf8_lossy(&theirs.stdout);
+                assert_eq!(theirs.trim(), mine, "{name} {flag}");
+            }
+        }
     }
 }
