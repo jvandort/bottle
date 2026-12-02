@@ -332,3 +332,17 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
     let last = steps.as_array().unwrap().last().unwrap();
     assert_eq!(last["cwd"], format!("{}/{ID}", images::MOUNT));
 }
+
+#[test]
+fn bottles_own_feature_is_one_folio_takes() {
+    // This checkout's, as it is on disk, against the features folio ships. Not as HEAD has it:
+    // in curate's read mode HEAD is the clean line, which may not have it yet.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let text = fs::read_to_string(root.join(DIR).join("devcontainer-feature.json")).unwrap();
+    let (requires, apt) = super::parse(&text).unwrap();
+    assert_eq!(
+        requires,
+        ["rust:targets=aarch64-unknown-linux-musl,x86_64-unknown-linux-musl"]
+    );
+    assert!(apt.architectures.contains(&"amd64".to_string()));
+}

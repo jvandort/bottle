@@ -1,0 +1,28 @@
+{
+  "name": "bottle's build",
+  "description": "What `cargo xtask dist` needs to build both Linux distributions here: Rust's musl targets, musl's gcc for this machine's architecture, and for the other one its cross gcc, musl, and kernel headers; bsdtar to open x86_64's kernel package.",
+  "dependsOn": {
+    "rust": {
+      "targets": "aarch64-unknown-linux-musl,x86_64-unknown-linux-musl"
+    }
+  },
+  "customizations": {
+    "bottle": {
+      "apt": {
+        "architectures": ["amd64", "arm64"],
+        "packages": [
+          "curl",
+          "xz-utils",
+          "libarchive-tools",
+          "musl-tools",
+          "gcc-aarch64-linux-gnu",
+          "gcc-x86-64-linux-gnu",
+          "musl-dev:amd64",
+          "musl-dev:arm64",
+          "linux-libc-dev-amd64-cross",
+          "linux-libc-dev-arm64-cross"
+        ]
+      }
+    }
+  }
+}
