@@ -513,7 +513,7 @@ impl Case {
                 continue;
             }
             if let Some(typed) = key
-                && when.ready(&terminal, heard.elapsed())
+                && when.ready(&terminal, heard.elapsed(), &output)
             {
                 terminal.write_all(typed.as_bytes()).unwrap();
                 key = keys.next();
@@ -548,17 +548,17 @@ pub enum When {
     /// As [`When::Picking`], after a pause as long as a person's, for what has to tell a
     /// person's wait from curate's own.
     Pausing(Duration),
-    /// When curate has been quiet for a while, for a key meant for something other than a
-    /// list, such as a Ctrl-C at git reading a line.
-    Quiet,
+    /// When the terminal shows this, for a key meant for something other than a list, such as a
+    /// Ctrl-C at a git that said it's waiting.
+    Said(&'static str),
 }
 
 impl When {
-    fn ready(self, master: &fs::File, quiet: Duration) -> bool {
+    fn ready(self, master: &fs::File, quiet: Duration, shown: &[u8]) -> bool {
         match self {
             When::Picking => quiet >= Duration::from_millis(50) && raw(master),
             When::Pausing(pause) => quiet >= pause && raw(master),
-            When::Quiet => quiet >= Duration::from_millis(300),
+            When::Said(text) => shown.windows(text.len()).any(|w| w == text.as_bytes()),
         }
     }
 }

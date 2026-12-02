@@ -4,6 +4,7 @@ mod harness;
 
 mod git_verb {
     use super::harness::{Case, When};
+    use std::os::unix::fs::PermissionsExt;
 
     fn set_up() -> Case {
         let t = Case::new();
@@ -120,10 +121,11 @@ mod git_verb {
     #[test]
     fn an_interrupted_command_still_comes_back() {
         let t = set_up();
+        // A git that says it's running, then waits for what's typed.
         let (code, out) = t.on_a_terminal_ran(
-            &["git", "hash-object", "--stdin"],
+            &["git", "-c", "alias.wait=!echo waiting; cat", "wait"],
             &["\x03"],
-            When::Quiet,
+            When::Said("waiting"),
             "xterm-256color",
             &[],
         );
@@ -131,6 +133,43 @@ mod git_verb {
         assert!(!out.contains("does not exist"), "{out}");
         let fields = t.repo.status_fields();
         assert_eq!(fields["mode"], "read");
+        assert_eq!(t.repo.git(&["symbolic-ref", "HEAD"]), fields["clean"]);
+    }
+
+    /// The same Ctrl-C, after curate has borrowed write mode and before git has started: git never
+    /// starts, and the review comes back. A git first on PATH holds curate there: the one moving
+    /// HEAD to the working line says so on the terminal, then waits, outliving the Ctrl-C itself.
+    #[test]
+    fn a_command_interrupted_before_it_starts_still_comes_back() {
+        let t = set_up();
+        let bin = t.tmp().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let git = bin.join("git");
+        let which = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(which.stdout).unwrap().trim().to_string();
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *\"curate: write mode\"*)\n  trap '' INT\n  echo switching > /dev/tty\n  sleep 1 ;;\nesac\nexec {real} \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let (code, out) = t.on_a_terminal_ran(
+            &["git", "-c", "alias.wait=!echo started; cat", "wait"],
+            &["\x03"],
+            When::Said("switching"),
+            "xterm-256color",
+            &[("PATH", &path)],
+        );
+        assert_eq!(code, Some(130), "{out}");
+        assert!(!out.contains("started"), "git ran: {out}");
+        let fields = t.repo.status_fields();
+        assert_eq!(fields["mode"], "read", "{out}");
         assert_eq!(t.repo.git(&["symbolic-ref", "HEAD"]), fields["clean"]);
     }
 }

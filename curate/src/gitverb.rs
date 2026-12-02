@@ -13,7 +13,7 @@
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{Refused, Result};
 use crate::gitcmd::HOOK_GUARD;
@@ -35,17 +35,10 @@ fn run_git(repo: &Repo, args: &[String]) -> i32 {
     command.env_remove(HOOK_GUARD);
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    // A Ctrl-C is git's to act on, and curate's to outlive, so that it can put the review back.
-    // A handler rather than ignoring it, since git inherits an ignored signal but not a handler.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let handler = signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted).ok();
     let argv = std::iter::once("git".to_string())
         .chain(args.iter().cloned())
         .collect();
     let status = timing::timed(argv, || command.status());
-    if let Some(handler) = handler {
-        signal_hook::low_level::unregister(handler);
-    }
     match status {
         // A signal is reported as shells report it, 128 + n.
         Ok(status) => status
@@ -79,10 +72,49 @@ fn restore(repo: &Repo, session: &Session) -> Result<()> {
     Ok(())
 }
 
+/// A Ctrl-C, from when this is made until it's dropped, is curate's to outlive: git's to act on,
+/// while git runs, and never the end of curate, so that it can put the review back. A handler
+/// rather than ignoring it, since git inherits an ignored signal but not a handler.
+struct Outlived {
+    interrupted: Arc<AtomicBool>,
+    handler: Option<signal_hook::SigId>,
+}
+
+impl Outlived {
+    fn new() -> Outlived {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let handler =
+            signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted.clone()).ok();
+        Outlived {
+            interrupted,
+            handler,
+        }
+    }
+
+    /// Whether a Ctrl-C has come.
+    fn interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Outlived {
+    fn drop(&mut self) {
+        if let Some(handler) = self.handler {
+            signal_hook::low_level::unregister(handler);
+        }
+    }
+}
+
+/// How a shell reports a command a Ctrl-C ended.
+const INTERRUPTED: i32 = 128 + 2;
+
 pub fn git(repo: &Repo, args: &[String]) -> Result<i32> {
     if args.is_empty() {
         return Err(Refused("usage: curate git <command> [args...]".into()));
     }
+    // From before write mode is borrowed until the review is back, not only while git runs: a
+    // Ctrl-C in between would otherwise leave the review in write mode.
+    let outlived = Outlived::new();
     let session = repo.session();
     let Some(session) = session.filter(|_| repo.mode() == Mode::Read) else {
         // Already an ordinary repository, write mode or no review at all, so `curate git x` is
@@ -91,7 +123,12 @@ pub fn git(repo: &Repo, args: &[String]) -> Result<i32> {
         return Ok(run_git(repo, args));
     };
     switch_mode(repo, Mode::Write)?;
-    let code = run_git(repo, args);
+    // A Ctrl-C before git started was meant for it, and stops it before it does.
+    let code = if outlived.interrupted() {
+        INTERRUPTED
+    } else {
+        run_git(repo, args)
+    };
     // However it went, Ctrl-C included: leaving you on the clean line with the working line's
     // index would be the one state curate exists to prevent.
     restore(repo, &session)?;
