@@ -415,7 +415,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
 }
 
 /// The branch the repo's work lands on: origin's default, else `main`, else what's checked out.
-fn main_of(repo: &Repo) -> String {
+pub fn main_of(repo: &Repo) -> String {
     git(
         &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
         Some(&repo.path),

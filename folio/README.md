@@ -124,7 +124,9 @@ tools. A review you left unfinished is paused, not lost. It needs `curate` on
 your PATH (`bin/curate` here). On any notes, a thread's included, `x` opens them
 in Obsidian, as netrw opens a file with the system's app, and `!` gives you a
 shell there (`exit` or Ctrl-D is back to the menu). `R` renames a thread, as
-`folio rename` does, so a paused one only. `D` on a thread's branch deletes it
+`folio rename` does, so a paused one only. `c` on a thread's branch begins (or
+goes back to) curate's review of it in your repo, from where it left main, and
+gives you a shell there, as for a proposal. `D` on a thread's branch deletes it
 from the thread's lane, as `curate integrate` does, leaving the agent's own
 copy: you're asked y/N if all of it is in main already, else to type its name. On what a deleted thread left, `D`
 deletes it, once you've typed its thread's name. Without a terminal, `folio` lists the view it would start in.

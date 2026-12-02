@@ -253,6 +253,21 @@ pub fn begin_review(p: &Proposal) -> Result<(), String> {
     )
 }
 
+/// Start (or go back to) curate's review of `thread`'s branch `branch`, in `repo`, from where it
+/// left the repo's main: its lane fetched first, as `bottle/<thread>`.
+pub fn begin_branch_review(repo: &Repo, thread: &str, branch: &str) -> Result<(), String> {
+    let remote = lanes::remote_name(thread);
+    git(&["fetch", "-q", &remote], Some(&repo.path))?;
+    let tracking = format!("{remote}/{branch}");
+    let main = crate::threads::main_of(repo);
+    let base = git(&["merge-base", &main, &tracking], Some(&repo.path))?;
+    run(
+        &repo.path,
+        &curate(),
+        &["review", &tracking, "--from", &base],
+    )
+}
+
 /// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the
 /// agent's, and curate deletes the branch from the lane. Replayed onto main if main has moved on
 /// since it left.

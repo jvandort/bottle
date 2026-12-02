@@ -887,6 +887,57 @@ fn bang_gives_a_shell_in_the_notes_and_back_to_the_menu() {
 }
 
 #[test]
+fn c_on_a_threads_branch_begins_its_review_in_the_repo_and_a_shell_there() {
+    let mut f = started();
+    f.set(
+        "FOLIO_CURATE",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
+    );
+    f.set("SHELL", "/bin/sh");
+    // A branch the agent pushed, a commit past main.
+    fs::write(f.repo.join("more.txt"), "more\n").unwrap();
+    git_in(&f.repo, &["add", "more.txt"]);
+    let tree = git_in(&f.repo, &["write-tree"]);
+    git_in(&f.repo, &["reset", "-q", "HEAD", "more.txt"]);
+    fs::remove_file(f.repo.join("more.txt")).unwrap();
+    let repo = f.repo.display().to_string();
+    let more = f.git(&[
+        "-C",
+        &repo,
+        "commit-tree",
+        &tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "more",
+    ]);
+    git_in(
+        &f.repo,
+        &[
+            "update-ref",
+            "refs/namespaces/fix-it-out/refs/heads/genie/fix-it-1",
+            &more,
+        ],
+    );
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Threads", b"G\r"),
+            (b"genie/fix-it-1", b"c"),
+            (b"to go back to the menu", b"pwd; exit\r"),
+            (b"Back", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&repo), "{out}");
+    // The review begun in the repo, its clean line where it left main, left to carry on.
+    assert_eq!(
+        git_in(&f.repo, &["symbolic-ref", "--short", "HEAD"]),
+        "curate/genie/fix-it-1"
+    );
+}
+
+#[test]
 fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
     let mut f = proposing();
     f.set("SHELL", "/bin/sh");

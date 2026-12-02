@@ -13,9 +13,9 @@
 //! The notes deleted threads left are listed to read, then delete (`D`), their thread's name typed
 //! first: what's worth keeping of them is copied out by hand. Any notes listed open in Obsidian
 //! (`x`, as netrw opens a file with the system's app), or in a shell there (`!`). `R` renames a
-//! thread, as netrw renames a file, and `D` deletes one of a thread's branches. `/` searches, and
-//! `n` and `N` find again. Moving is vim's: `j` and `k`, `gg` and `G`, `{` and `}` by section, as by
-//! paragraph, and Ctrl-d, Ctrl-u, Ctrl-f, and Ctrl-b by page.
+//! thread, as netrw renames a file. On a thread's branch, `c` reviews it in curate, in its repo,
+//! and `D` deletes it. `/` searches, and `n` and `N` find again. Moving is vim's: `j` and `k`, `gg`
+//! and `G`, `{` and `}` by section, as by paragraph, and Ctrl-d, Ctrl-u, Ctrl-f, and Ctrl-b by page.
 //!
 //! What it does with a key, and what it draws, are Menu's, testable without a terminal: drawn to
 //! ratatui's TestBackend there, as to the terminal here.
@@ -214,6 +214,8 @@ pub enum Action {
     Rename(Repo, String),
     /// A branch deleted from the thread's lane, the thread being the view's.
     DeleteBranch(String),
+    /// A branch of the view's thread reviewed in curate, in its repo.
+    ReviewBranch(String),
 }
 
 /// What's in `view`. `current` is the repo `folio` was run in, if any.
@@ -704,6 +706,9 @@ impl Menu {
                     (KeyCode::Char('D'), Some(Item::Branch(b))) => {
                         Action::DeleteBranch(b.name.clone())
                     }
+                    (KeyCode::Char('c'), Some(Item::Branch(b))) => {
+                        Action::ReviewBranch(b.name.clone())
+                    }
                     (
                         KeyCode::Char('R'),
                         Some(Item::Go {
@@ -909,6 +914,7 @@ impl Menu {
             ],
             Some(Item::Go { .. }) => &[("enter", "go into"), ("q", "quit")],
             Some(Item::Branch(_)) => &[
+                ("c", "review in curate"),
                 ("D", "delete"),
                 ("{ }", "features"),
                 ("-", "go up"),
@@ -1004,6 +1010,17 @@ fn review_in_shell(p: &Proposal) -> String {
     println!("\nReviewing {} from {}.", p.branch, p.thread);
     shell_in(&p.store.path);
     format!("Back from reviewing {} from {}", p.branch, p.thread)
+}
+
+/// Begin (or go back to) curate's review of a thread's branch in its repo, and a shell there to
+/// carry it on with.
+fn review_branch(repo: &Repo, thread: &str, branch: &str) -> String {
+    if let Err(e) = review::begin_branch_review(repo, thread, branch) {
+        return shown(e);
+    }
+    println!("\nReviewing {branch} from {thread}.");
+    shell_in(&repo.path);
+    format!("Back from reviewing {branch} from {thread}")
 }
 
 /// The notes at `path` made, if they're a shared store no thread has made yet. Any other notes
@@ -1142,6 +1159,12 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 }
                 Action::Rename(repo, thread) => {
                     outside(&mut screen, || rename(engine, &repo, &thread)).map_err(failed)?
+                }
+                Action::ReviewBranch(branch) => {
+                    let View::Thread(repo, thread) = &view else {
+                        continue;
+                    };
+                    outside(&mut screen, || review_branch(repo, thread, &branch)).map_err(failed)?
                 }
                 Action::DeleteBranch(branch) => {
                     let View::Thread(repo, thread) = &view else {
