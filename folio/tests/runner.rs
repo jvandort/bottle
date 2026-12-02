@@ -67,10 +67,14 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mke2fs = ["/usr/sbin/mke2fs", "/sbin/mke2fs"]
-            .into_iter()
-            .find(|p| Path::new(p).exists())
-            .unwrap_or("mke2fs");
+        // xtask's (test.rs), else the system's.
+        let mke2fs = std::env::var("XTASK_MKE2FS").unwrap_or_else(|_| {
+            ["/usr/sbin/mke2fs", "/sbin/mke2fs"]
+                .into_iter()
+                .find(|p| Path::new(p).exists())
+                .unwrap_or("mke2fs")
+                .into()
+        });
         let mut command = Command::new(env!("CARGO_BIN_EXE_folio"));
         command
             .args(args)

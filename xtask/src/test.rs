@@ -14,6 +14,9 @@
 //! XTASK_BOTTLE_CLI          bottle-cli (folio's runner)
 //! XTASK_FOLIO               folio (folio's own tests that run it as another program would)
 //! XTASK_FOLIO_STANDIN       folio-standin (folio's tests: bottle-cli, ssh and `security` stood in for)
+//! XTASK_MKE2FS              mke2fs, for this machine, from the e2fsprogs a distribution ships (see
+//!                           mke2fs.rs): what bottle-cli makes disks with (its copy test; folio's
+//!                           runner). Built once, with this machine's cc and make
 //! XTASK_BOTTLE_GUEST_AGENT  with --root, on Linux: bottle-agent as a VM gets it, a static build
 //!                           (bottle-disk's build)
 //! XTASK_VM_BOTTLE_CLI       with --vm, on a Mac: this checkout's distribution's bottle-cli, for
@@ -30,7 +33,7 @@ use std::env;
 use std::ffi::OsString;
 use std::process::Command;
 
-use crate::{Profile, Result, cargo, dist, libkrun, root, step, target};
+use crate::{Profile, Result, cargo, dist, libkrun, mke2fs, root, step, target};
 
 /// The packages with an `integration` feature.
 const INTEGRATION: [&str; 3] = ["bottle-cli", "bottle-disk", "folio"];
@@ -86,6 +89,10 @@ pub fn test(args: &[String]) -> Result<()> {
         (
             "XTASK_FOLIO_STANDIN".into(),
             debug.join("folio-standin").into(),
+        ),
+        (
+            "XTASK_MKE2FS".into(),
+            mke2fs(&target().join("mke2fs"), &rustc_host()?, None)?.into(),
         ),
     ];
     if as_root {

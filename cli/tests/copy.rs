@@ -53,10 +53,14 @@ impl Fixture {
     }
 
     fn env(&self) -> Vec<(&'static str, PathBuf)> {
-        let mke2fs = ["/usr/sbin/mke2fs", "/sbin/mke2fs"]
-            .into_iter()
-            .find(|p| Path::new(p).exists())
-            .unwrap_or("mke2fs");
+        // xtask's (test.rs), else the system's.
+        let mke2fs = std::env::var("XTASK_MKE2FS").unwrap_or_else(|_| {
+            ["/usr/sbin/mke2fs", "/sbin/mke2fs"]
+                .into_iter()
+                .find(|p| Path::new(p).exists())
+                .unwrap_or("mke2fs")
+                .into()
+        });
         vec![
             ("BOTTLE_HOME", self.dir.join("home")),
             ("BOTTLE_BOOT", self.dir.join("boot")),

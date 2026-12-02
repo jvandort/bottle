@@ -18,9 +18,11 @@ pub(super) const E2FSPROGS: (&str, &str, &str) = (
 );
 
 /// mke2fs, built in `dir` from e2fsprogs' release tarball if it isn't there already: what makes
-/// the empty disks VMs then write. It needs nothing installed where it runs: on Linux it's static
-/// (musl: musl-gcc, from Debian's musl-tools, and the kernel's headers, linux-libc-dev, are
-/// needed to build it), on macOS it links only libSystem, which every Mac has. bottle runs it,
+/// the empty disks VMs then write. A distribution's needs nothing installed where it runs: on Linux
+/// it's static (musl: musl-gcc, from Debian's musl-tools, and the kernel's headers,
+/// linux-libc-dev, are needed to build it), on macOS it links only libSystem, which every Mac has.
+/// Without `c`, it's built with this machine's cc, as a Mac's is: on Linux, for the tests, linking
+/// its C library. bottle runs it,
 /// never links it: e2fsprogs' library is GPL-2 in parts, bottle is Apache-2.0.
 pub(super) fn mke2fs(downloads: &Path, triple: &str, c: Option<&LinuxC>) -> Result<PathBuf> {
     let (version, url, sha256) = E2FSPROGS;

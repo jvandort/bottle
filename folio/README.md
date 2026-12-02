@@ -451,7 +451,9 @@ format (a `devcontainer-feature.json` and an `install.sh` per directory):
   marker, and Debian's behaviour, if you'd rather work in a venv.
 - `cc`: gcc as `cc`, with the C library headers (`libc6-dev`, which gcc only
   recommends and every link needs): what cargo needs to link build scripts,
-  even when the output is wasm. No g++ or make.
+  even when the output is wasm. And `make`, which the C a build script builds
+  (a crate's bundled library, say) often needs: `configure`, then `make`. No
+  g++.
 - `rust`: Rust through rustup 1.29.2 (checked against its checksum): a
   toolchain with clippy and rustfmt, in a shared `RUSTUP_HOME`
   (`/usr/local/rustup`) the bottle's user owns, so `rustup target add` needs no

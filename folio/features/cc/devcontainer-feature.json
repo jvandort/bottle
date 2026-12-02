@@ -2,14 +2,15 @@
   "id": "cc",
   "version": "1.0.0",
   "name": "C toolchain",
-  "description": "gcc as `cc`, with the C library headers: what cargo needs to link build scripts, even for wasm.",
+  "description": "gcc as `cc`, with the C library headers and make: what cargo needs to link build scripts, even for wasm, and what the C a build script builds often needs.",
   "customizations": {
     "bottle": {
-      "context": "`cc` is gcc, with the C library headers. No g++ or make.",
+      "context": "`cc` is gcc, with the C library headers and `make`. No g++.",
       "apt": {
         "packages": [
           "gcc",
-          "libc6-dev"
+          "libc6-dev",
+          "make"
         ]
       }
     }

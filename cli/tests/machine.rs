@@ -117,7 +117,9 @@ impl Fixture {
             .env("BOTTLE_TEST_AGENT", &self.agent)
             .env(
                 "BOTTLE_MKE2FS",
-                std::env::var("BOTTLE_MKE2FS").unwrap_or("mke2fs".into()),
+                std::env::var("XTASK_MKE2FS")
+                    .or_else(|_| std::env::var("BOTTLE_MKE2FS"))
+                    .unwrap_or("mke2fs".into()),
             )
             .output()
             .unwrap()
