@@ -14,11 +14,6 @@ impl fmt::Display for Refused {
     }
 }
 
-/// Shorthand for refusing with a message.
-pub fn refused<T>(message: impl Into<String>) -> Result<T> {
-    Err(Refused(message.into()))
-}
-
 /// A file curate couldn't read or write. The Python curate let these escape as a traceback.
 impl From<std::io::Error> for Refused {
     fn from(error: std::io::Error) -> Self {

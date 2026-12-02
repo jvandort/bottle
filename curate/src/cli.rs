@@ -8,39 +8,9 @@ use crate::state::named;
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
 use crate::ui::interactive;
-use crate::{base, commands, fixup, gitverb, review, transfer};
+use crate::{base, commands, fixup, gitverb, integrate, review, transfer};
 
 pub const HELP: &str = include_str!("help.txt");
-
-/// The verbs this curate runs itself, rather than handing them to the Python.
-const PORTED: &[&str] = &[
-    "-h",
-    "--help",
-    "help",
-    "-V",
-    "--version",
-    "version",
-    "status",
-    "list",
-    "drop",
-    "write",
-    "read",
-    "switch",
-    "hook",
-    "start",
-    "review",
-    "transfer",
-    "update-base",
-    "git",
-    "fixup",
-    "resolve",
-];
-
-/// Whether this curate runs the command itself, rather than handing it to the Python.
-pub fn ported(args: &[String]) -> bool {
-    args.first()
-        .is_none_or(|verb| PORTED.contains(&verb.as_str()))
-}
 
 /// Run one command, and say what its exit code is.
 pub fn run(args: &[String]) -> i32 {
@@ -159,6 +129,9 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
         "git" => gitverb::git(repo, rest),
         "fixup" => fixup::fixup(repo, rest),
         "resolve" => fixup::resolve(repo, rest),
-        other => unreachable!("{other} isn't ported, so it goes to the Python"),
+        "integrate" => integrate::integrate(repo, rest),
+        other => Err(Refused(format!(
+            "no such command: {other}. `curate --help` lists them."
+        ))),
     }
 }

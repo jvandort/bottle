@@ -480,7 +480,7 @@ impl Repo {
 }
 
 /// A string as Python's repr shows it, for messages the Python curate wrote that way.
-fn python_repr(text: &str) -> String {
+pub fn python_repr(text: &str) -> String {
     if text.contains('\'') && !text.contains('"') {
         format!("\"{text}\"")
     } else {

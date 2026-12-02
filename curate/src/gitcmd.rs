@@ -125,7 +125,6 @@ pub struct Git {
     args: Vec<OsString>,
     index: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
-    input: Option<Vec<u8>>,
 }
 
 impl Git {
@@ -134,7 +133,6 @@ impl Git {
             args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
             index: None,
             env: Vec::new(),
-            input: None,
         }
     }
 
@@ -146,11 +144,6 @@ impl Git {
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Git {
         self.env
             .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
-        self
-    }
-
-    pub fn input(mut self, input: impl Into<Vec<u8>>) -> Git {
-        self.input = Some(input.into());
         self
     }
 
@@ -168,36 +161,21 @@ impl Git {
         command.args(&self.args);
         environment(&mut command, self.index.as_deref());
         command.envs(self.env.iter().map(|(k, v)| (k, v)));
-        command.stdin(if self.input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::inherit()
-        });
+        // Inherited, as the Python's was: output() alone would close it.
+        command.stdin(Stdio::inherit());
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let argv = std::iter::once("git".to_string()).chain(shown).collect();
-        timing::timed(argv, || {
-            let output = command.spawn().and_then(|mut child| {
-                if let (Some(input), Some(mut stdin)) = (self.input, child.stdin.take()) {
-                    // A thread, so a git that writes before it has read everything can't
-                    // deadlock against this.
-                    std::thread::spawn(move || {
-                        let _ = stdin.write_all(&input);
-                    });
-                }
-                child.wait_with_output()
-            });
-            match output {
-                Ok(output) => Ran {
-                    code: output.status.code().unwrap_or(-1),
-                    stdout: output.stdout,
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                },
-                Err(error) => Ran {
-                    code: -1,
-                    stdout: Vec::new(),
-                    stderr: format!("couldn't run git: {error}"),
-                },
-            }
+        timing::timed(argv, || match command.output() {
+            Ok(output) => Ran {
+                code: output.status.code().unwrap_or(-1),
+                stdout: output.stdout,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Err(error) => Ran {
+                code: -1,
+                stdout: Vec::new(),
+                stderr: format!("couldn't run git: {error}"),
+            },
         })
     }
 

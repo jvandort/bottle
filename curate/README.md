@@ -18,10 +18,8 @@ in the working line.
 
 ## Install
 
-Rust, Python 3.11+, and git 2.38+ (for `merge-tree --write-tree`). It shells
-out to git for everything. curate is being rewritten in Rust, a command at a
-time, and the Rust curate runs the Python one for each command it doesn't
-implement yet.
+Rust and git 2.38+ (for `merge-tree --write-tree`). It shells out to git for
+everything. Its tests need Python 3.11+, until they move to Rust.
 
 `bin/curate` beside this directory is the command. It's a shim that builds
 curate from this checkout when its sources have changed, then runs it. Put that

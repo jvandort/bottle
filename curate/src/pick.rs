@@ -67,6 +67,7 @@ impl Row {
         self
     }
 
+    #[cfg(test)]
     pub fn checked(mut self, checked: bool) -> Row {
         self.checked = checked;
         self

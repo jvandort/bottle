@@ -157,12 +157,6 @@ pub struct Beginning {
     pub carried: Carried,
 }
 
-impl Beginning {
-    pub fn clean_name(&self) -> &str {
-        short(&self.session.clean)
-    }
-}
-
 /// The name a new review's clean line gets, refused if it can't. Checked before any question, so
 /// nobody answers one for nothing.
 pub fn clean_line_for(repo: &Repo, working: &str, clean_arg: Option<&str>) -> Result<String> {

@@ -1,10 +1,7 @@
 //! curate: two lines, a working line you write on and a clean line you ship (see README.md).
 //!
-//! The Rust curate, replacing the Python one in curate/curate/ a command at a time. A command
-//! not implemented here yet goes to the Python, whole (legacy.rs).
-
-// While the port is under way, some of what's ported is only used by what isn't yet.
-#![allow(dead_code)]
+//! It replaces the Python curate in curate/curate/, which stays only until its tests are
+//! migrated, since a few of them import it.
 
 /// A line on stdout. A reader that went away, such as `| head`, isn't curate's failure.
 #[macro_export]
@@ -26,7 +23,7 @@ mod fixup;
 mod gitcmd;
 mod gitverb;
 mod hooks;
-mod legacy;
+mod integrate;
 mod modes;
 mod pick;
 mod review;
@@ -41,21 +38,15 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     timing::start();
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let strings: Option<Vec<String>> = args.iter().map(|a| a.to_str().map(String::from)).collect();
-    match strings {
-        Some(strings) if cli::ported(&strings) => {
-            let code = cli::run(&strings);
-            // A hook git fires under curate's own git returns before doing anything, and the call
-            // that fired it already carries its cost.
-            if !(strings.first().is_some_and(|verb| verb == "hook") && hooks::under_curate()) {
-                timing::flush(&strings, &code.to_string());
-            }
-            ExitCode::from(u8::try_from(code).unwrap_or(1))
-        }
-        _ => {
-            eprintln!("curate: {}", legacy::run(&args));
-            ExitCode::FAILURE
-        }
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let code = cli::run(&args);
+    // A hook git fires under curate's own git returns before doing anything, and the call that
+    // fired it already carries its cost.
+    if !(args.first().is_some_and(|verb| verb == "hook") && hooks::under_curate()) {
+        timing::flush(&args, &code.to_string());
     }
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

@@ -67,39 +67,32 @@ was never touched" are different claims, and the second one is the design.
 
 ## How it is built
 
-**Python 3.11+, standard library only, fully typed.** Every operation is a
-subprocess call to git plumbing; there is no numerical work, no concurrency, and
-no need for a git library.
+**Rust, in the workspace, with git as a subprocess.** Every operation is a call
+to git plumbing. There is no numerical work and no concurrency, and no need for
+a git library. Its dependencies are crossterm, for the picker, as folio's is,
+`time`, for the log's local timestamps, and libc and signal-hook, for Ctrl-C.
+
+`bin/curate` is the command, a dev shim like `bin/folio`. It builds curate
+(`src/`) with `bin/curate-build` when its sources have changed, and runs it.
+The shim sets `CURATE_EXECUTABLE` to itself, which is the path the hooks name,
+so a hook runs a fresh build too. A distribution's binary leaves it unset, and
+names itself.
+
+One module per seam, with the names the Python's had, so the two read side by
+side while the tests move over.
+
+The Python package in `curate/curate/` is the curate this replaced. It stays
+until the tests are migrated, because some of them import it rather than run
+the tool. It's still typed:
 
 ```sh
 python3 -m mypy --strict .        # from this directory: package and tests
 ```
 
-`--strict`, so an unannotated function is an error rather than a silently
-untyped one. `tests/test_types.py` runs it with the suite, so a type error
-fails the tests like any other bug; without mypy installed it is skipped, and
-says so. The floor is 3.11, which buys `X | None` in annotations without
-`from __future__ import annotations`, and builtin generics (`dict[str, str]`)
-rather than `typing` imports.
+`tests/test_types.py` runs that with the suite, and skips it, saying so, when
+mypy isn't installed.
 
-`bin/curate` is the command, a dev shim like `bin/folio`. It builds the Rust
-curate (`src/`) with `bin/curate-build` when its sources have changed, and runs
-it. The Rust curate is replacing the Python one a command at a time, and hands
-each command it doesn't implement yet to `legacy.py`, which checks the
-interpreter, puts the package on `sys.path`, and calls `main`. The shim sets
-`CURATE_EXECUTABLE` to itself, which is the path the hooks name, so a hook runs
-a fresh build too.
-
-The package is `curate/curate/`, so the name appears twice in the path. See its
-`__init__.py` for why that is safe and what keeps it safe.
-
-One module per seam, listed in `curate/__init__.py`, which is where that list
-lives so it is next to the modules it describes.
-
-The dependencies run one way, and `curate/__init__.py` says which way and what
-keeps them there.
-
-Do not use a git binding (pygit2, GitPython). The whole design rests on precise
+Do not use a git binding (git2, gix). The whole design rests on precise
 control of index files, `GIT_INDEX_FILE` and `merge-tree` semantics; a binding
 puts a layer between you and exactly the things you care about, and adds a
 compiled dependency for no benefit.
