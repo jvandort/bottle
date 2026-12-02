@@ -3,11 +3,13 @@
 //! State that matters goes in a ref. The approved set is `refs/curate/<clean>`, a real commit
 //! with a reflog. The index files under `.git/curate` are a cache, and can be deleted freely.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::error::{Refused, Result};
-use crate::gitcmd::{self, Git, Objects, commit_tree, git};
+use crate::gitcmd::{Git, Objects, Runner, commit_tree};
 use crate::timing::note;
 
 /// The tool's version.
@@ -211,7 +213,7 @@ impl Session {
 
     pub fn approved_tree(&self, repo: &Repo, mode: Mode) -> Option<String> {
         if let Some(index) = self.approved_index(repo, mode) {
-            let written = Git::new(["write-tree"]).index(index).run();
+            let written = repo.git(["write-tree"]).index(index).run();
             if written.ok() {
                 return Some(written.trimmed());
             }
@@ -233,8 +235,8 @@ impl Session {
             return Ok(());
         }
         let parents: Vec<String> = repo.objects.rev(&self.clean).into_iter().collect();
-        let commit = commit_tree(&tree, &parents, "approved", &[], false)?;
-        git(["update-ref", &self.reference(), &commit])?;
+        let commit = commit_tree(&repo.runner, &tree, &parents, "approved", &[], false)?;
+        repo.git(["update-ref", &self.reference(), &commit]).out()?;
         Ok(())
     }
 
@@ -253,7 +255,7 @@ impl Session {
         let tmp = path.with_extension("rebuilding");
         repo.index_of(&source, &tmp)?;
         // Non-zero is normal.
-        Git::new(["update-index", "--refresh", "-q"])
+        repo.git(["update-index", "--refresh", "-q"])
             .index(&tmp)
             .run();
         fs::rename(&tmp, &path)?;
@@ -262,16 +264,25 @@ impl Session {
 }
 
 pub struct Repo {
+    /// Which git runs, and where. Every git curate runs is this one's.
+    pub runner: Runner,
     pub gitdir: PathBuf,
     pub state: PathBuf,
     /// What names resolve to. See gitcmd.
     pub objects: Objects,
+    /// The remotes, once something has asked for them (see `branches::remotes`).
+    pub remotes: OnceLock<Vec<String>>,
 }
 
 impl Repo {
+    /// The repository curate was started in.
     pub fn new() -> Result<Repo> {
-        gitcmd::absolute_git_dir();
-        let found = Git::new(["rev-parse", "--absolute-git-dir"]).run();
+        Repo::with(Runner::from_env()?)
+    }
+
+    /// The repository `runner` runs git in.
+    pub fn with(runner: Runner) -> Result<Repo> {
+        let found = runner.git(["rev-parse", "--absolute-git-dir"]).run();
         if !found.ok() {
             return Err(Refused("not a git repository".into()));
         }
@@ -279,8 +290,15 @@ impl Repo {
         Ok(Repo {
             state: gitdir.join("curate"),
             gitdir,
-            objects: Objects::new(),
+            objects: Objects::new(&runner),
+            remotes: OnceLock::new(),
+            runner,
         })
+    }
+
+    /// One git, to be run here.
+    pub fn git<S: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Git<'_> {
+        self.runner.git(args)
     }
 
     /// An index file at `path` holding `tree`, with the stat cache filled in wherever it can be.
@@ -297,7 +315,7 @@ impl Repo {
         // working tree either. Without it, every entry `tree` replaces has to match its file. In
         // read mode, where the live index is the clean line and the files the working line's,
         // anything unread fails that, and the whole cache went with it.
-        let merged = Git::new(["read-tree", "-m", "-i", tree]).index(path).run();
+        let merged = self.git(["read-tree", "-m", "-i", tree]).index(path).run();
         if !merged.ok() {
             // An unmerged live index can't be read over. Lose the cache, then, and say so.
             let stderr = merged.stderr.trim();
@@ -312,7 +330,7 @@ impl Repo {
                 merged.code
             ));
             let _ = fs::remove_file(path);
-            Git::new(["read-tree", tree]).index(path).out()?;
+            self.git(["read-tree", tree]).index(path).out()?;
         }
         Ok(())
     }
@@ -375,7 +393,7 @@ impl Repo {
 
     /// The branch HEAD is on, or None when it's detached.
     pub fn head(&self) -> Option<String> {
-        let found = Git::new(["symbolic-ref", "-q", "HEAD"]).run();
+        let found = self.git(["symbolic-ref", "-q", "HEAD"]).run();
         found.ok().then(|| found.trimmed())
     }
 
@@ -426,7 +444,7 @@ impl Repo {
     pub fn forget(&self, session: &Session) -> Result<()> {
         let active = self.session();
         let _ = fs::remove_dir_all(&session.dir);
-        Git::new(["update-ref", "-d", &session.reference()]).run();
+        self.git(["update-ref", "-d", &session.reference()]).run();
         if active.is_some_and(|active| active.slug == session.slug) {
             self.leave()?;
         }

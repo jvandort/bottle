@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 
 use crate::error::Result;
-use crate::gitcmd::{Git, Objects, git};
 use crate::pick::{Row, choose};
-use crate::state::{abbrev, named, short};
+use crate::state::{Repo, abbrev, named, short};
 
 /// Whether there's a person here to answer a question, on a terminal a list can be drawn on.
 /// Anywhere else the answer is a flag.
@@ -43,8 +42,8 @@ pub fn uninterrupted<T>(f: impl FnOnce() -> T) -> T {
 ///
 /// Only ever a suggestion, offered as the default answer and never taken silently, since where
 /// the clean line starts decides what there is to review.
-pub fn default_base(head: &str, objects: &Objects) -> Option<(String, String, String)> {
-    let mine = objects.rev(head);
+pub fn default_base(repo: &Repo, head: &str) -> Option<(String, String, String)> {
+    let mine = repo.objects.rev(head);
     let upstream = format!("{}@{{upstream}}", short(head));
     for candidate in [
         upstream.as_str(),
@@ -54,18 +53,20 @@ pub fn default_base(head: &str, objects: &Objects) -> Option<(String, String, St
         "main",
         "master",
     ] {
-        let Some(other) = objects.rev(candidate) else {
+        let Some(other) = repo.objects.rev(candidate) else {
             continue;
         };
         if Some(&other) == mine.as_ref() {
             continue;
         }
-        let found = Git::new(["merge-base", head, candidate]).run();
+        let found = repo.git(["merge-base", head, candidate]).run();
         if !found.ok() {
             continue;
         }
         // The name a person would recognise, which `wip@{upstream}` isn't.
-        let name = Git::new(["rev-parse", "--abbrev-ref", candidate]).out_anyway();
+        let name = repo
+            .git(["rev-parse", "--abbrev-ref", candidate])
+            .out_anyway();
         let name = if name.is_empty() {
             candidate.to_string()
         } else {
@@ -77,12 +78,14 @@ pub fn default_base(head: &str, objects: &Objects) -> Option<(String, String, St
 }
 
 /// The best guess in words.
-pub fn suggestion(head: &str, base: &str, via: &str, tip: &str) -> String {
+pub fn suggestion(repo: &Repo, head: &str, base: &str, via: &str, tip: &str) -> String {
     if base == tip {
         // The branch itself, so name it, since that's what you want to recognise.
         return format!("Suggested: {} ({})", named(via), abbrev(base, 8));
     }
-    let behind = Git::new(["rev-list", "--count", &format!("{base}..{tip}")]).out_anyway();
+    let behind = repo
+        .git(["rev-list", "--count", &format!("{base}..{tip}")])
+        .out_anyway();
     let plural = if behind == "1" { "" } else { "s" };
     format!(
         "Suggested: {}, where {} left {} ({} has {behind} commit{plural} since)",
@@ -93,9 +96,9 @@ pub fn suggestion(head: &str, base: &str, via: &str, tip: &str) -> String {
     )
 }
 
-pub fn ask_for_base(head: &str, objects: &Objects, hide: &[String]) -> Result<String> {
-    let guess = default_base(head, objects);
-    pick_base(head, objects, guess.as_ref(), &[], &BTreeMap::new(), hide)
+pub fn ask_for_base(repo: &Repo, head: &str, hide: &[String]) -> Result<String> {
+    let guess = default_base(repo, head);
+    pick_base(repo, head, guess.as_ref(), &[], &BTreeMap::new(), hide)
 }
 
 /// %D without HEAD: what a person names.
@@ -110,8 +113,8 @@ pub fn decorations(refs: &str) -> String {
 /// (oid, subject, refs) down the first-parent line from `tip`, as far as a little past the guess.
 /// `hide` is refs not to name commits by.
 fn history(
+    repo: &Repo,
     tip: &str,
-    objects: &Objects,
     guess: Option<&str>,
     hide: &[String],
 ) -> Result<Vec<(String, String, String)>> {
@@ -124,7 +127,7 @@ fn history(
     args.extend(hide.iter().map(|r| format!("--decorate-refs-exclude={r}")));
     args.push("--format=%H%x1f%s%x1f%D".into());
     args.push(tip.into());
-    let out = git(&args)?;
+    let out = repo.git(&args).out()?;
     let mut found = Vec::new();
     let mut past: Option<usize> = None;
     for line in out.lines() {
@@ -148,7 +151,11 @@ fn history(
     {
         // Reached through a merge rather than down the first parent. Still the best guess, so
         // it goes in the list, at the end.
-        found.push((guess.to_string(), objects.subject(guess), String::new()));
+        found.push((
+            guess.to_string(),
+            repo.objects.subject(guess),
+            String::new(),
+        ));
     }
     Ok(found)
 }
@@ -160,15 +167,15 @@ fn history(
 /// With none (a branch with nothing of its own yet, whose upstream is where it is) the tip is as
 /// good a place as any to start. `/` still takes it, as it takes anything.
 pub fn pick_base(
+    repo: &Repo,
     head: &str,
-    objects: &Objects,
     guess: Option<&(String, String, String)>,
     header: &[String],
     marks: &BTreeMap<String, String>,
     hide: &[String],
 ) -> Result<String> {
     let best = guess.map(|(base, _, _)| base.as_str());
-    let mut found = history(head, objects, best, hide)?;
+    let mut found = history(repo, head, best, hide)?;
     if let Some(best) = best
         && found.first().is_some_and(|(oid, _, _)| oid != best)
     {
@@ -205,12 +212,12 @@ pub fn pick_base(
         && !via.is_empty()
         && !tip.is_empty()
     {
-        lines.push(suggestion(head, base, via, tip));
+        lines.push(suggestion(repo, head, base, via, tip));
     }
     lines.push(format!("Clean line for {} starts at:", named(head)));
     lines.push(String::new());
 
-    let typed = |text: &str| match objects.rev(text) {
+    let typed = |text: &str| match repo.objects.rev(text) {
         Some(found) => (Some(found), String::new()),
         None => (None, format!("cannot resolve {text}")),
     };
@@ -224,7 +231,7 @@ pub fn pick_base(
     say!(
         "Clean line starts at {} {}",
         abbrev(&base, 8),
-        git(["log", "-1", "--format=%s", &base])?
+        repo.git(["log", "-1", "--format=%s", &base]).out()?
     );
     Ok(base)
 }

@@ -12,12 +12,11 @@
 
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use crate::error::{Refused, Result};
-use crate::gitcmd::{self, HOOK_GUARD};
+use crate::gitcmd::HOOK_GUARD;
 use crate::modes::switch_mode;
 use crate::state::{Mode, Repo, Session, named, short};
 use crate::timing;
@@ -27,11 +26,10 @@ use crate::timing;
 /// Not `Git`, which captures output and is for git curate reads. This one is the user's own
 /// command. It gets the terminal, so a pager pages, `add -p` prompts, and a colour is still a
 /// colour.
-fn run_git(args: &[String]) -> i32 {
-    let mut command = Command::new(gitcmd::git_path());
+fn run_git(repo: &Repo, args: &[String]) -> i32 {
+    let mut command = repo.runner.command();
     command.args(args);
-    gitcmd::environment(&mut command, None);
-    // environment() guards against re-entering curate's own hooks, which is right for the git
+    // The runner guards against re-entering curate's own hooks, which is right for the git
     // curate runs and wrong here. This is your git, and in write mode curate's hooks have things
     // to tell you: `curate git switch elsewhere` is exactly when post-checkout should speak up.
     command.env_remove(HOOK_GUARD);
@@ -90,10 +88,10 @@ pub fn git(repo: &Repo, args: &[String]) -> Result<i32> {
         // Already an ordinary repository, write mode or no review at all, so `curate git x` is
         // `git x`. The point of it working here too is that you never have to know which mode
         // you were in to type it.
-        return Ok(run_git(args));
+        return Ok(run_git(repo, args));
     };
     switch_mode(repo, Mode::Write)?;
-    let code = run_git(args);
+    let code = run_git(repo, args);
     // However it went, Ctrl-C included: leaving you on the clean line with the working line's
     // index would be the one state curate exists to prevent.
     restore(repo, &session)?;

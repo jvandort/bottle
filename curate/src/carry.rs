@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Git, Objects, Refs, commit_tree, git, merge_tree, metadata};
+use crate::gitcmd::{Refs, commit_tree, merge_tree, metadata};
 use crate::state::{Mode, Repo, Session, abbrev, named, short};
 use crate::ui::{default_base, interactive, pick_base};
 
@@ -94,7 +94,9 @@ pub fn excluded(repo: &Repo, source: &Session, head: &str, refs: Option<&Refs>) 
         let name = format!("{}@{{upstream}}", short(line));
         let up = match refs {
             Some(refs) => refs.full(&name),
-            None => Git::new(["rev-parse", "--symbolic-full-name", &name]).out_anyway(),
+            None => repo
+                .git(["rev-parse", "--symbolic-full-name", &name])
+                .out_anyway(),
         };
         if up.starts_with("refs/") {
             skip.push(up);
@@ -110,16 +112,16 @@ fn glob(pattern: &str, reference: &str) -> bool {
     }
 }
 
-fn abbrev_ref(name: &str, refs: Option<&Refs>) -> Result<String> {
+fn abbrev_ref(repo: &Repo, name: &str, refs: Option<&Refs>) -> Result<String> {
     match refs {
         Some(refs) => Ok(refs.abbrev(name)),
-        None => git(["rev-parse", "--abbrev-ref", name]),
+        None => repo.git(["rev-parse", "--abbrev-ref", name]).out(),
     }
 }
 
-fn tip_of(tips: &mut Tips, objects: &Objects, line: &str) -> Option<String> {
+fn tip_of(repo: &Repo, tips: &mut Tips, line: &str) -> Option<String> {
     tips.entry(line.to_string())
-        .or_insert_with(|| objects.rev(line))
+        .or_insert_with(|| repo.objects.rev(line))
         .clone()
 }
 
@@ -136,15 +138,17 @@ pub fn names_for(
     let skip = excluded(repo, source, head, refs);
     // %(refname:short) is what `rev-parse --abbrev-ref` says, without a git a ref. With a remote,
     // a mainline commit has dozens on it.
-    let on = git([
-        "for-each-ref",
-        "--points-at",
-        commit,
-        "--format=%(refname)%1f%(refname:short)",
-        "refs/heads",
-        "refs/remotes",
-        "refs/tags",
-    ])?;
+    let on = repo
+        .git([
+            "for-each-ref",
+            "--points-at",
+            commit,
+            "--format=%(refname)%1f%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])
+        .out()?;
     let mut names: Vec<String> = on
         .lines()
         .filter_map(|line| {
@@ -154,13 +158,15 @@ pub fn names_for(
         })
         .collect();
     for line in MAINLINES {
-        let Some(tip) = tip_of(tips, &repo.objects, line) else {
+        let Some(tip) = tip_of(repo, tips, line) else {
             continue;
         };
-        if Git::new(["merge-base", "--is-ancestor", commit, &tip]).ok() {
-            let name = abbrev_ref(line, refs)?;
+        if repo.git(["merge-base", "--is-ancestor", commit, &tip]).ok() {
+            let name = abbrev_ref(repo, line, refs)?;
             if !names.contains(&name) {
-                let ahead = git(["rev-list", "--count", &format!("{commit}..{tip}")])?;
+                let ahead = repo
+                    .git(["rev-list", "--count", &format!("{commit}..{tip}")])
+                    .out()?;
                 names.push(format!("{name}~{ahead}"));
             }
             break;
@@ -172,7 +178,7 @@ pub fn names_for(
     let mut args = vec!["name-rev".to_string(), "--name-only".into()];
     args.extend(skip.iter().map(|p| format!("--exclude={p}")));
     args.push(commit.into());
-    let found = Git::new(&args).out_anyway();
+    let found = repo.git(&args).out_anyway();
     Ok(match found.as_str() {
         "" | "undefined" => Vec::new(),
         _ => vec![found.strip_prefix("remotes/").unwrap_or(&found).to_string()],
@@ -186,9 +192,9 @@ pub fn names_for(
 /// since), and the usual mainlines. The guess is the merge base nearest the new line's tip, so a
 /// stale branch still sitting on the old base can't hide a rebase.
 pub fn guess(
+    repo: &Repo,
     head: &str,
     names: &[String],
-    objects: &Objects,
     tips: &mut Tips,
     refs: Option<&Refs>,
 ) -> Result<Option<(String, String, String)>> {
@@ -204,7 +210,9 @@ pub fn guess(
         let upstream = format!("{branch}@{{upstream}}");
         let up = match refs {
             Some(refs) => refs.abbrev(&upstream),
-            None => Git::new(["rev-parse", "--abbrev-ref", &upstream]).out_anyway(),
+            None => repo
+                .git(["rev-parse", "--abbrev-ref", &upstream])
+                .out_anyway(),
         };
         if !up.is_empty() {
             candidates.push(up);
@@ -217,7 +225,7 @@ pub fn guess(
         let tip = if via.is_empty() {
             None
         } else {
-            tip_of(tips, objects, via)
+            tip_of(repo, tips, via)
         };
         // Several names for one commit (origin/HEAD and origin/main, say) are one candidate.
         // The first name found wins, as an equal distance would.
@@ -225,21 +233,23 @@ pub fn guess(
         if !seen.insert(tip.clone()) {
             continue;
         }
-        let found = Git::new(["merge-base", head, &tip]).run();
+        let found = repo.git(["merge-base", head, &tip]).run();
         if !found.ok() {
             continue;
         }
         let base = found.trimmed();
-        let distance: u64 = git(["rev-list", "--count", &format!("{base}..{head}")])?
+        let distance: u64 = repo
+            .git(["rev-list", "--count", &format!("{base}..{head}")])
+            .out()?
             .parse()
             .unwrap_or(0);
         if best.as_ref().is_none_or(|(d, ..)| distance < *d) {
-            best = Some((distance, base, abbrev_ref(via, refs)?, tip));
+            best = Some((distance, base, abbrev_ref(repo, via, refs)?, tip));
         }
     }
     Ok(match best {
         Some((_, base, via, tip)) => Some((base, via, tip)),
-        None => default_base(head, objects),
+        None => default_base(repo, head),
     })
 }
 
@@ -252,7 +262,7 @@ pub fn choose_base(
 ) -> Result<String> {
     let mut tips = Tips::new();
     let names = names_for(repo, &source.base, source, head, &mut tips, refs)?;
-    let best = guess(head, &names, &repo.objects, &mut tips, refs)?;
+    let best = guess(repo, head, &names, &mut tips, refs)?;
     if best.as_ref().is_some_and(|(base, ..)| *base == source.base) {
         return Ok(source.base.clone());
     }
@@ -284,8 +294,8 @@ pub fn choose_base(
     }
     let marks = BTreeMap::from([(source.base.clone(), "old base".to_string())]);
     pick_base(
+        repo,
         head,
-        &repo.objects,
         best.as_ref(),
         &header,
         &marks,
@@ -321,21 +331,27 @@ pub fn carry(repo: &Repo, source: &Session, base: &str) -> Result<Carried> {
     }
 
     let span = format!("{}..{old_tip}", source.base);
-    if !git(["rev-list", "--first-parent", "--min-parents=2", &span])?.is_empty() {
+    if !repo
+        .git(["rev-list", "--first-parent", "--min-parents=2", &span])
+        .out()?
+        .is_empty()
+    {
         return Err(Refused(format!(
             "{} has a merge on it, and a merge cannot be replayed onto a new base",
             named(&source.clean)
         )));
     }
     // (oid, subject), oldest first: one git for the lot, not one a commit.
-    let out = git([
-        "log",
-        "--no-show-signature",
-        "--reverse",
-        "--first-parent",
-        "--format=%H%x1f%s",
-        &span,
-    ])?;
+    let out = repo
+        .git([
+            "log",
+            "--no-show-signature",
+            "--reverse",
+            "--first-parent",
+            "--format=%H%x1f%s",
+            &span,
+        ])
+        .out()?;
     let commits: Vec<(String, String)> = out
         .lines()
         .map(|line| {
@@ -348,7 +364,7 @@ pub fn carry(repo: &Repo, source: &Session, base: &str) -> Result<Carried> {
     let mut done = source.base.clone();
     let mut tip_tree = repo.objects.tree(base);
     for (i, (c, said)) in commits.iter().enumerate() {
-        let (tree, conflicts) = merge_tree(&format!("{c}^"), &result.tip, c)?;
+        let (tree, conflicts) = merge_tree(&repo.runner, &format!("{c}^"), &result.tip, c)?;
         if conflicts.is_some_and(|c| !c.is_empty()) {
             result.uncommitted = commits[i..].iter().map(|(_, s)| s.clone()).collect();
             break;
@@ -356,8 +372,9 @@ pub fn carry(repo: &Repo, source: &Session, base: &str) -> Result<Carried> {
         if Some(&tree) == tip_tree.as_ref() {
             result.upstream.push(said.clone());
         } else {
-            let (env, message) = metadata(c)?;
+            let (env, message) = metadata(&repo.runner, c)?;
             result.tip = commit_tree(
+                &repo.runner,
                 &tree,
                 std::slice::from_ref(&result.tip),
                 &message,
@@ -372,16 +389,17 @@ pub fn carry(repo: &Repo, source: &Session, base: &str) -> Result<Carried> {
 
     // Everything approved since `done`, committed or not, onto the new tip.
     let theirs = commit_tree(
+        &repo.runner,
         &approved,
         std::slice::from_ref(&old_tip),
         "approved",
         &[],
         false,
     )?;
-    let (mut tree, conflicts) = merge_tree(&done, &result.tip, &theirs)?;
+    let (mut tree, conflicts) = merge_tree(&repo.runner, &done, &result.tip, &theirs)?;
     if let Some(conflicts) = conflicts.filter(|c| !c.is_empty()) {
         let paths: Vec<String> = conflicts.into_keys().collect();
-        tree = ours_where_conflicted(&tree, &result.tip, &paths)?;
+        tree = ours_where_conflicted(repo, &tree, &result.tip, &paths)?;
         result.unreviewed = paths;
     }
     result.approved = tree;
@@ -390,7 +408,7 @@ pub fn carry(repo: &Repo, source: &Session, base: &str) -> Result<Carried> {
 
 /// The merged tree, with each conflicted path as the clean line has it. Neither approved nor
 /// marked up, so it's simply unreviewed again.
-fn ours_where_conflicted(tree: &str, tip: &str, paths: &[String]) -> Result<String> {
+fn ours_where_conflicted(repo: &Repo, tree: &str, tip: &str, paths: &[String]) -> Result<String> {
     let dir = std::env::temp_dir().join(format!(
         "curate-{}-{}",
         std::process::id(),
@@ -399,17 +417,17 @@ fn ours_where_conflicted(tree: &str, tip: &str, paths: &[String]) -> Result<Stri
     std::fs::create_dir_all(&dir)?;
     let index = dir.join("index");
     let written = (|| -> Result<String> {
-        Git::new(["read-tree", tree]).index(&index).out()?;
+        repo.git(["read-tree", tree]).index(&index).out()?;
         for path in paths {
-            let entry = git(["ls-tree", tip, "--", path])?;
+            let entry = repo.git(["ls-tree", tip, "--", path]).out()?;
             if entry.is_empty() {
-                Git::new(["update-index", "--force-remove", "--", path])
+                repo.git(["update-index", "--force-remove", "--", path])
                     .index(&index)
                     .out()?;
             } else {
                 let (mode, rest) = entry.split_once(' ').unwrap_or((&entry, ""));
                 let oid = rest.split_whitespace().nth(1).unwrap_or("");
-                Git::new([
+                repo.git([
                     "update-index",
                     "--cacheinfo",
                     &format!("{mode},{oid},{path}"),
@@ -418,7 +436,7 @@ fn ours_where_conflicted(tree: &str, tip: &str, paths: &[String]) -> Result<Stri
                 .out()?;
             }
         }
-        Git::new(["write-tree"]).index(&index).out()
+        repo.git(["write-tree"]).index(&index).out()
     })();
     let _ = std::fs::remove_dir_all(&dir);
     written

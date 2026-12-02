@@ -15,7 +15,6 @@ use std::fs;
 use crate::args::Args;
 use crate::branches::{branch_name, fetch, local_for, remotes, switch_to, to_review};
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Git, Objects};
 use crate::modes::switch_mode;
 use crate::pick::choose;
 use crate::start::{begin, clean_line_for, prepare};
@@ -25,9 +24,9 @@ use crate::ui::{ask_for_base, interactive, uninterrupted};
 pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
     let from_arg = args.value("--from").map(String::from);
     let chosen = if let Some(name) = args.first() {
-        resolve(name, &repo.objects)?
+        resolve(repo, name)?
     } else if interactive() {
-        fetch(None);
+        fetch(repo, None);
         let rows = to_review(repo);
         if rows.is_empty() {
             return Err(Refused("no branches to review".into()));
@@ -57,7 +56,7 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
             named(&chosen)
         )));
     }
-    let (local, tip) = local_for(&chosen, &repo.objects, Some("curate review"))?;
+    let (local, tip) = local_for(repo, &chosen, Some("curate review"))?;
 
     let moving = !repo.on(&local);
     if moving {
@@ -88,7 +87,7 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
         clean_line_for(repo, &local, None)?;
         let base = match from_arg.filter(|f| !f.is_empty()) {
             Some(base) => Some(base),
-            None if interactive() => Some(ask_for_base(&tip, &repo.objects, &repo.clean_lines())?),
+            None if interactive() => Some(ask_for_base(repo, &tip, &repo.clean_lines())?),
             None => None,
         };
         let Some(base) = base else {
@@ -114,7 +113,7 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
                 // Parks the approvals: the review is paused.
                 switch_mode(repo, Mode::Write)?;
             }
-            if let Err(error) = switch_to(&local, &chosen, &tip, &repo.objects) {
+            if let Err(error) = switch_to(repo, &local, &chosen, &tip) {
                 if was_reading {
                     switch_mode(repo, Mode::Read)?;
                 }
@@ -139,14 +138,15 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
 
 /// The branch `name` means: a local one, a remote one by its full name (origin/x), or the one
 /// remote branch called that.
-fn resolve(name: &str, objects: &Objects) -> Result<String> {
+fn resolve(repo: &Repo, name: &str) -> Result<String> {
     for reference in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
-        if objects.rev(&reference).is_some() {
+        if repo.objects.rev(&reference).is_some() {
             return Ok(reference);
         }
     }
-    let known = remotes();
-    let refs = Git::new(["for-each-ref", "--format=%(refname)", "refs/remotes/"])
+    let known = remotes(repo);
+    let refs = repo
+        .git(["for-each-ref", "--format=%(refname)", "refs/remotes/"])
         .run()
         .text();
     let matches: Vec<&str> = refs
@@ -173,7 +173,8 @@ fn resolve(name: &str, objects: &Objects) -> Result<String> {
 fn unwritten(repo: &Repo) -> Result<Vec<String>> {
     let session = repo.session();
     let Some(session) = session.filter(|_| repo.mode() == Mode::Read) else {
-        let out = Git::new(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
+        let out = repo
+            .git(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
             .run()
             .text();
         return Ok(out
@@ -185,14 +186,16 @@ fn unwritten(repo: &Repo) -> Result<Vec<String>> {
     let scratch = repo.state.join("unwritten.index");
     let found = (|| -> Result<(String, String)> {
         repo.index_of(&session.working, &scratch)?;
-        Git::new(["update-index", "--refresh", "-q"])
+        repo.git(["update-index", "--refresh", "-q"])
             .index(&scratch)
             .run();
-        let changed = Git::new(["diff-files", "--name-only", "-z"])
+        let changed = repo
+            .git(["diff-files", "--name-only", "-z"])
             .index(&scratch)
             .run()
             .text();
-        let new = Git::new(["ls-files", "--others", "--exclude-standard", "-z"])
+        let new = repo
+            .git(["ls-files", "--others", "--exclude-standard", "-z"])
             .index(&scratch)
             .run()
             .text();

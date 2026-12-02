@@ -10,7 +10,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::OnceLock;
 
 use crate::error::{Refused, Result};
 use crate::timing;
@@ -58,43 +57,88 @@ pub fn which_git(
     if executable(&real) { real } else { found }
 }
 
-pub fn git_path() -> &'static Path {
-    static GIT: OnceLock<PathBuf> = OnceLock::new();
-    GIT.get_or_init(|| {
-        which_git(
-            std::env::var_os("PATH").as_deref(),
-            std::env::var_os("DEVELOPER_DIR").as_deref(),
-            cfg!(target_os = "macos"),
-            Path::new(XCODE_SELECT_LINK),
-        )
-    })
+/// Which git curate starts, and where: what every git it runs has in common.
+///
+/// Made once, from how curate itself was started, and handed down to whatever runs git, so
+/// nothing about where git runs is left to the process's own working directory.
+#[derive(Clone, Debug)]
+pub struct Runner {
+    /// The git to start, past Apple's shim.
+    git: PathBuf,
+    /// Where it runs.
+    dir: PathBuf,
+    /// GIT_DIR made absolute, when it's set. Hooks are handed a relative one.
+    git_dir: Option<PathBuf>,
 }
 
-/// GIT_DIR made absolute, when it's set. Hooks are handed a relative one.
-static GIT_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-
-pub fn absolute_git_dir() {
-    GIT_DIR.get_or_init(|| {
-        std::env::var_os("GIT_DIR").map(|dir| std::path::absolute(&dir).unwrap_or(dir.into()))
-    });
-}
-
-/// GIT_DIR made absolute, for a process curate starts other than git, if it was set.
-pub fn git_dir_override() -> Option<&'static Path> {
-    GIT_DIR.get().and_then(|dir| dir.as_deref())
-}
-
-/// The environment every process curate starts gets. GIT_INDEX_FILE is curate's to set, never
-/// inherited.
-pub fn environment(command: &mut Command, index: Option<&Path>) {
-    command.env_remove("GIT_INDEX_FILE");
-    // The git curate runs mustn't re-enter curate's own hooks.
-    command.env(HOOK_GUARD, "1");
-    if let Some(Some(dir)) = GIT_DIR.get() {
-        command.env("GIT_DIR", dir);
+impl Runner {
+    /// As curate was started: in its working directory, with the GIT_DIR it was given.
+    pub fn from_env() -> std::io::Result<Runner> {
+        let dir = std::env::current_dir()?;
+        let git_dir = std::env::var_os("GIT_DIR").map(|given| dir.join(given));
+        Ok(Runner {
+            git: which_git(
+                std::env::var_os("PATH").as_deref(),
+                std::env::var_os("DEVELOPER_DIR").as_deref(),
+                cfg!(target_os = "macos"),
+                Path::new(XCODE_SELECT_LINK),
+            ),
+            dir,
+            git_dir,
+        })
     }
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
+
+    /// In `dir`, with the git on PATH and no GIT_DIR, for a test.
+    #[cfg(test)]
+    pub fn at(dir: &Path) -> Runner {
+        Runner {
+            git: "git".into(),
+            dir: dir.to_path_buf(),
+            git_dir: None,
+        }
+    }
+
+    /// Where git runs, for a process curate starts other than git.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// GIT_DIR made absolute, if curate was given one, for a process it starts other than git.
+    pub fn git_dir(&self) -> Option<&Path> {
+        self.git_dir.as_deref()
+    }
+
+    /// One git, to be run.
+    pub fn git<S: AsRef<OsStr>>(&self, args: impl IntoIterator<Item = S>) -> Git<'_> {
+        Git {
+            runner: self,
+            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
+            index: None,
+            env: Vec::new(),
+        }
+    }
+
+    /// git, ready to be given its arguments and run, for what `Git` doesn't do, such as handing
+    /// it the terminal.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.git);
+        self.environment(&mut command, None);
+        command
+    }
+
+    /// The directory and environment every process curate starts gets. GIT_INDEX_FILE is
+    /// curate's to set, never inherited.
+    pub fn environment(&self, command: &mut Command, index: Option<&Path>) {
+        command.current_dir(&self.dir);
+        command.env_remove("GIT_INDEX_FILE");
+        // The git curate runs mustn't re-enter curate's own hooks.
+        command.env(HOOK_GUARD, "1");
+        if let Some(dir) = &self.git_dir {
+            command.env("GIT_DIR", dir);
+        }
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
     }
 }
 
@@ -120,28 +164,21 @@ impl Ran {
     }
 }
 
-/// One git, to be run.
-pub struct Git {
+/// One git, to be run. [`Runner::git`] makes one.
+pub struct Git<'a> {
+    runner: &'a Runner,
     args: Vec<OsString>,
     index: Option<PathBuf>,
     env: Vec<(OsString, OsString)>,
 }
 
-impl Git {
-    pub fn new<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Git {
-        Git {
-            args: args.into_iter().map(|a| a.as_ref().to_owned()).collect(),
-            index: None,
-            env: Vec::new(),
-        }
-    }
-
-    pub fn index(mut self, index: impl AsRef<Path>) -> Git {
+impl Git<'_> {
+    pub fn index(mut self, index: impl AsRef<Path>) -> Self {
         self.index = Some(index.as_ref().to_owned());
         self
     }
 
-    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Git {
+    pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         self.env
             .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
         self
@@ -157,9 +194,9 @@ impl Git {
     /// Run it, whatever it returns.
     pub fn run(self) -> Ran {
         let shown = self.shown();
-        let mut command = Command::new(git_path());
+        let mut command = Command::new(&self.runner.git);
         command.args(&self.args);
-        environment(&mut command, self.index.as_deref());
+        self.runner.environment(&mut command, self.index.as_deref());
         command.envs(self.env.iter().map(|(k, v)| (k, v)));
         // Inherited, as the Python's was: output() alone would close it.
         command.stdin(Stdio::inherit());
@@ -202,16 +239,11 @@ impl Git {
     }
 }
 
-/// git's stdout, trimmed, or refused if it failed.
-pub fn git<S: AsRef<OsStr>>(args: impl IntoIterator<Item = S>) -> Result<String> {
-    Git::new(args).out()
-}
-
 /// The commits on `reference` that no other ref can reach, newest first.
 ///
 /// What's lost by deleting `reference`, give or take a reflog. `ignoring` names refs that go with
 /// it. Refs can't contain glob characters, so a full ref name is safe as an --exclude pattern.
-pub fn only_on(reference: &str, ignoring: &[&str]) -> Result<Vec<String>> {
+pub fn only_on(runner: &Runner, reference: &str, ignoring: &[&str]) -> Result<Vec<String>> {
     let mut args = vec!["rev-list".to_string(), reference.into(), "--not".into()];
     args.extend(
         std::iter::once(reference)
@@ -219,7 +251,12 @@ pub fn only_on(reference: &str, ignoring: &[&str]) -> Result<Vec<String>> {
             .map(|r| format!("--exclude={r}")),
     );
     args.push("--all".into());
-    Ok(git(&args)?.split_whitespace().map(String::from).collect())
+    Ok(runner
+        .git(&args)
+        .out()?
+        .split_whitespace()
+        .map(String::from)
+        .collect())
 }
 
 /// What merge-tree hands back for a conflicted path: stage to (mode, oid), where stage 1 is the
@@ -227,8 +264,10 @@ pub fn only_on(reference: &str, ignoring: &[&str]) -> Result<Vec<String>> {
 pub type Stages = std::collections::BTreeMap<u32, (String, String)>;
 pub type Conflicts = std::collections::BTreeMap<String, Stages>;
 
-pub fn parents_of(commit: &str) -> Result<Vec<String>> {
-    Ok(git(["rev-list", "--parents", "-n", "1", commit])?
+pub fn parents_of(runner: &Runner, commit: &str) -> Result<Vec<String>> {
+    Ok(runner
+        .git(["rev-list", "--parents", "-n", "1", commit])
+        .out()?
         .split_whitespace()
         .skip(1)
         .map(String::from)
@@ -239,8 +278,10 @@ pub fn parents_of(commit: &str) -> Result<Vec<String>> {
 ///
 /// Forgetting this silently rewrites authorship, which nobody notices for a month. The committer
 /// is deliberately whoever ran the fixup.
-pub fn metadata(commit: &str) -> Result<(Vec<(String, String)>, String)> {
-    let out = git(["log", "-1", "--format=%an%n%ae%n%aI%n%B", commit])?;
+pub fn metadata(runner: &Runner, commit: &str) -> Result<(Vec<(String, String)>, String)> {
+    let out = runner
+        .git(["log", "-1", "--format=%an%n%ae%n%aI%n%B", commit])
+        .out()?;
     let mut parts = out.splitn(4, '\n').map(String::from);
     let mut next = || parts.next().unwrap_or_default();
     let (name, email, date, message) = (next(), next(), next(), next());
@@ -254,15 +295,21 @@ pub fn metadata(commit: &str) -> Result<(Vec<(String, String)>, String)> {
 
 /// A three-way merge in the object database: the tree, and None on success, or the paths that
 /// conflicted, with the tree that has ordinary conflict markers in it.
-pub fn merge_tree(base: &str, ours: &str, theirs: &str) -> Result<(String, Option<Conflicts>)> {
-    let ran = Git::new([
-        "merge-tree",
-        "--write-tree",
-        &format!("--merge-base={base}"),
-        ours,
-        theirs,
-    ])
-    .run();
+pub fn merge_tree(
+    runner: &Runner,
+    base: &str,
+    ours: &str,
+    theirs: &str,
+) -> Result<(String, Option<Conflicts>)> {
+    let ran = runner
+        .git([
+            "merge-tree",
+            "--write-tree",
+            &format!("--merge-base={base}"),
+            ours,
+            theirs,
+        ])
+        .run();
     let text = ran.text();
     let mut lines = text.lines();
     let tree = lines.next().unwrap_or("").to_string();
@@ -305,6 +352,7 @@ pub fn merge_tree(base: &str, ours: &str, theirs: &str) -> Result<(String, Optio
 /// branch, remote branch, or tag at all, goes to git as it always did. So an answer from here is
 /// the one git would give.
 pub struct Refs {
+    runner: Runner,
     short: std::collections::HashMap<String, String>,
     upstream: std::collections::HashMap<String, String>,
     symref: std::collections::HashMap<String, String>,
@@ -313,17 +361,19 @@ pub struct Refs {
 impl Refs {
     const UPSTREAM: &str = "@{upstream}";
 
-    pub fn new() -> Refs {
-        let out = Git::new([
-            "for-each-ref",
-            "--format=%(refname)%1f%(refname:short)%1f%(upstream)%1f%(symref)",
-            "refs/heads",
-            "refs/remotes",
-            "refs/tags",
-        ])
-        .run()
-        .text();
+    pub fn new(runner: &Runner) -> Refs {
+        let out = runner
+            .git([
+                "for-each-ref",
+                "--format=%(refname)%1f%(refname:short)%1f%(upstream)%1f%(symref)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ])
+            .run()
+            .text();
         let mut refs = Refs {
+            runner: runner.clone(),
             short: Default::default(),
             upstream: Default::default(),
             symref: Default::default(),
@@ -352,7 +402,10 @@ impl Refs {
             None => (name, false),
         };
         let Some(reference) = self.reference(bare) else {
-            return Git::new(["rev-parse", "--symbolic-full-name", name]).out_anyway();
+            return self
+                .runner
+                .git(["rev-parse", "--symbolic-full-name", name])
+                .out_anyway();
         };
         if upstream {
             self.upstream.get(&reference).cloned().unwrap_or_default()
@@ -370,7 +423,9 @@ impl Refs {
         if full.is_empty() {
             String::new()
         } else {
-            Git::new(["rev-parse", "--abbrev-ref", name]).out_anyway()
+            self.runner
+                .git(["rev-parse", "--abbrev-ref", name])
+                .out_anyway()
         }
     }
 
@@ -407,8 +462,11 @@ impl Refs {
 
 /// Whether commits should be signed: `commit.gpgSign`, which `git commit` reads and `git
 /// commit-tree` doesn't.
-pub fn signing() -> bool {
-    Git::new(["config", "--type=bool", "--get", "commit.gpgsign"]).out_anyway() == "true"
+pub fn signing(runner: &Runner) -> bool {
+    runner
+        .git(["config", "--type=bool", "--get", "commit.gpgsign"])
+        .out_anyway()
+        == "true"
 }
 
 /// A commit, and nothing else moved.
@@ -418,6 +476,7 @@ pub fn signing() -> bool {
 /// bookkeeping: the approved set is recorded on every `git add`, and a passphrase prompt there
 /// would be absurd.
 pub fn commit_tree(
+    runner: &Runner,
     tree: &str,
     parents: &[String],
     message: &str,
@@ -429,12 +488,12 @@ pub fn commit_tree(
         args.push("-p".into());
         args.push(parent.clone());
     }
-    if sign && signing() {
+    if sign && signing(runner) {
         args.push("-S".into());
     }
     args.push("-m".into());
     args.push(message.into());
-    let mut git = Git::new(&args);
+    let mut git = runner.git(&args);
     for (key, value) in env {
         git = git.env(key, value);
     }
@@ -454,6 +513,7 @@ pub fn commit_tree(
 /// a branch with none, and the process exits. That name resolves to nothing, as it would have for
 /// `rev-parse --verify -q`, and the next question starts another.
 pub struct Objects {
+    runner: Runner,
     process: RefCell<Option<Batch>>,
 }
 
@@ -472,8 +532,9 @@ impl Drop for Batch {
 }
 
 impl Objects {
-    pub fn new() -> Objects {
+    pub fn new(runner: &Runner) -> Objects {
         Objects {
+            runner: runner.clone(),
             process: RefCell::new(None),
         }
     }
@@ -570,9 +631,8 @@ impl Objects {
     fn start(&self) -> Option<Batch> {
         let argv = vec!["git".into(), "cat-file".into(), "--batch-command".into()];
         timing::timed(argv, || {
-            let mut command = Command::new(git_path());
+            let mut command = self.runner.command();
             command.args(["cat-file", "--batch-command"]);
-            environment(&mut command, None);
             // A process group of its own, so a Ctrl-C at the terminal, meant for a git the person
             // is running through `curate git`, doesn't end it. The Python curate's did, and the
             // lookups after it found nothing, so the review couldn't come back.
@@ -596,7 +656,7 @@ impl Objects {
 
 #[cfg(test)]
 mod tests {
-    use super::{APPLE_SHIM, Refs, which_git};
+    use super::{APPLE_SHIM, Refs, Runner, which_git};
     use std::ffi::OsStr;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -736,25 +796,6 @@ mod tests {
     // Refs: a snapshot of the refs that answers name questions as git would. Ported from the
     // Python's test_refs.
 
-    /// What the test asks Refs about, set for the process it runs to ask.
-    const ASK: &str = "CURATE_TEST_REFS_ASK";
-
-    /// Not a test on its own. It's the process every_answer_is_gits runs, in the repository,
-    /// since Refs reads the repository it's in and a test can't move its process (the others run
-    /// beside it). It prints each name's answers, and does nothing unless asked.
-    #[test]
-    fn refs_answer_where_they_are_run() {
-        let Ok(names) = std::env::var(ASK) else {
-            return;
-        };
-        let refs = Refs::new();
-        // On a line of its own, after libtest's `test ... ` for this one.
-        println!();
-        for name in names.split('\n') {
-            println!("answer\t{name}\t{}\t{}", refs.full(name), refs.abbrev(name));
-        }
-    }
-
     /// A command for `program`, without the git config of whoever runs the tests, as the
     /// integration tests' harness has it.
     fn isolated(program: impl AsRef<OsStr>) -> Command {
@@ -836,35 +877,12 @@ mod tests {
             "HEAD",
             "origin",
         ];
-        let out = isolated(std::env::current_exe().unwrap())
-            .args([
-                "gitcmd::tests::refs_answer_where_they_are_run",
-                "--exact",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(ASK, names.join("\n"))
-            .current_dir(&repo)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let answers: Vec<Vec<String>> = String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .filter_map(|line| line.strip_prefix("answer\t"))
-            .map(|line| line.split('\t').map(str::to_string).collect())
-            .collect();
-        assert_eq!(answers.len(), names.len(), "{answers:?}");
-        for (name, answer) in names.iter().zip(answers) {
-            assert_eq!(answer[0], *name);
-            for (flag, mine) in ["--symbolic-full-name", "--abbrev-ref"]
-                .iter()
-                .zip(&answer[1..])
-            {
+        let refs = Refs::new(&Runner::at(&repo));
+        for name in names {
+            for (flag, mine) in [
+                ("--symbolic-full-name", refs.full(name)),
+                ("--abbrev-ref", refs.abbrev(name)),
+            ] {
                 let theirs = isolated("git")
                     .args(["rev-parse", flag, name])
                     .current_dir(&repo)

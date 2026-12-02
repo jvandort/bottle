@@ -6,7 +6,6 @@ use crate::args::Args;
 use crate::branches::{fetch, local_for, switch_to, to_review};
 use crate::carry::{Carried, carry, choose_base, find, report};
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Git, Objects, git};
 use crate::hooks::install;
 use crate::pick::choose;
 use crate::state::{
@@ -19,22 +18,23 @@ use crate::ui::{ask_for_base, interactive, uninterrupted};
 /// refs/heads/curate and refs/heads/curate/anything can't both exist, since one is a file where
 /// the other needs a directory. So a branch called exactly `curate` rules out the whole namespace,
 /// and it's worth saying that rather than relaying git's "cannot lock ref".
-pub fn branch_conflict(name: &str, objects: &Objects) -> Option<String> {
+pub fn branch_conflict(repo: &Repo, name: &str) -> Option<String> {
     let parts: Vec<&str> = name.split('/').collect();
     for i in 1..parts.len() {
         let prefix = parts[..i].join("/");
-        if objects.rev(&format!("refs/heads/{prefix}")).is_some() {
+        if repo.objects.rev(&format!("refs/heads/{prefix}")).is_some() {
             return Some(prefix);
         }
     }
-    let under = Git::new([
-        "for-each-ref",
-        "--count=1",
-        "--format=%(refname:short)",
-        &format!("refs/heads/{name}/"),
-    ])
-    .run()
-    .trimmed();
+    let under = repo
+        .git([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname:short)",
+            &format!("refs/heads/{name}/"),
+        ])
+        .run()
+        .trimmed();
     (!under.is_empty()).then_some(under)
 }
 
@@ -76,7 +76,7 @@ pub fn start(repo: &Repo, args: &Args) -> Result<i32> {
 /// branch that merely happens to be checked out is as likely to be a mistake as a decision.
 /// Fetching first, because the branch worth reviewing is often the one somebody just pushed.
 fn start_chosen(repo: &Repo) -> Result<i32> {
-    fetch(None);
+    fetch(repo, None);
     let rows = to_review(repo);
     if rows.is_empty() {
         return Err(Refused("no branches to review".into()));
@@ -94,11 +94,11 @@ fn start_chosen(repo: &Repo) -> Result<i32> {
         None,
         "cancelled; nothing was created",
     )?;
-    let (local, tip) = local_for(&chosen, &repo.objects, None)?;
+    let (local, tip) = local_for(repo, &chosen, None)?;
 
     if head.as_ref() != Some(&local) && repo.sessions().iter().any(|s| s.working == local) {
         // Nothing to start, but somewhere to go: this is how you get back to it.
-        switch_to(&local, &chosen, &tip, &repo.objects)?;
+        switch_to(repo, &local, &chosen, &tip)?;
         repo.recover()?;
         say!(
             "curate: {} has a review already; switched to it.",
@@ -110,11 +110,11 @@ fn start_chosen(repo: &Repo) -> Result<i32> {
     // Every question before anything moves, so cancelling the base leaves you where you were,
     // and so does anything prepare refuses.
     clean_line_for(repo, &local, None)?;
-    let base = ask_for_base(&tip, &repo.objects, &repo.clean_lines())?;
+    let base = ask_for_base(repo, &tip, &repo.clean_lines())?;
     let beginning = prepare(repo, &local, Some(&base), None, None)?;
     uninterrupted(|| -> Result<()> {
         if head.as_ref() != Some(&local) {
-            switch_to(&local, &chosen, &tip, &repo.objects)?;
+            switch_to(repo, &local, &chosen, &tip)?;
         }
         begin(repo, beginning, false)
     })?;
@@ -154,7 +154,7 @@ pub fn clean_line_for(repo: &Repo, working: &str, clean_arg: Option<&str>) -> Re
         Some(clean) => clean.to_string(),
         None => format!("{CLEAN_PREFIX}/{working_name}"),
     };
-    if let Some(blocker) = branch_conflict(&clean_name, &repo.objects) {
+    if let Some(blocker) = branch_conflict(repo, &clean_name) {
         return Err(Refused(format!(
             "'{clean_name}' collides with the branch '{blocker}': refs are paths, so git cannot have both"
         )));
@@ -175,7 +175,8 @@ pub fn clean_line_for(repo: &Repo, working: &str, clean_arg: Option<&str>) -> Re
         let what = match repo.objects.rev(working) {
             None => String::new(),
             Some(mine)
-                if Git::new(["rev-list", "-n1", &clean, "--not", &mine])
+                if repo
+                    .git(["rev-list", "-n1", &clean, "--not", &mine])
                     .out_anyway()
                     .is_empty() =>
             {
@@ -220,7 +221,7 @@ pub fn prepare(
     } else if interactive() {
         // Asking beats guessing: --from is the one argument that decides what the review
         // contains, so a person present gets to see and confirm it.
-        ask_for_base(working, &repo.objects, &repo.clean_lines())?
+        ask_for_base(repo, working, &repo.clean_lines())?
     } else {
         // And with nobody to ask, the flag, as every command takes one. A guess nobody saw is a
         // review of the wrong commits.
@@ -235,7 +236,7 @@ pub fn prepare(
         Some(source) => carry(repo, source, &base)?,
         None => Carried::new(
             base.clone(),
-            git(["rev-parse", &format!("{base}^{{tree}}")])?,
+            repo.git(["rev-parse", &format!("{base}^{{tree}}")]).out()?,
         ),
     };
     session.clean = format!("refs/heads/{clean_name}");
@@ -270,7 +271,7 @@ pub fn begin(repo: &Repo, b: Beginning, opening: bool) -> Result<()> {
     } = b;
     let clean_name = short(&session.clean).to_string();
     uninterrupted(|| -> Result<()> {
-        git(["branch", &clean_name, &carried.tip])?;
+        repo.git(["branch", &clean_name, &carried.tip]).out()?;
         // Before any other state exists.
         write(&repo.state.join("version"), &STATE_VERSION.to_string())?;
         session.id = new_id()?;
@@ -285,7 +286,7 @@ pub fn begin(repo: &Repo, b: Beginning, opening: bool) -> Result<()> {
         let index = session.index(Mode::Read);
         repo.index_of(&carried.approved, &index)?;
         // Non-zero means work to review.
-        Git::new(["update-index", "--refresh"]).index(&index).run();
+        repo.git(["update-index", "--refresh"]).index(&index).run();
         repo.set_state(Mode::Write, &session)?;
         session.record(repo, Mode::Write)
     })?;

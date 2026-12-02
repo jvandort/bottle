@@ -3,7 +3,7 @@
 use crate::args::Args;
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
-use crate::gitcmd::{git, only_on};
+use crate::gitcmd::only_on;
 use crate::hooks::{foreign, me};
 use crate::modes::switch_mode;
 use crate::state::{Mode, Repo, Session, abbrev, named, short};
@@ -245,13 +245,13 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<i32> {
         let tip = repo.objects.rev(&s.clean);
         let empty = !s.base.is_empty() && tip.as_deref() == Some(s.base.as_str());
         let lost = match &tip {
-            Some(_) if !empty => only_on(&s.clean, &[&s.reference()])?,
+            Some(_) if !empty => only_on(&repo.runner, &s.clean, &[&s.reference()])?,
             _ => Vec::new(),
         };
         if lost.is_empty() && tip.is_some() {
             // First, and allowed to fail. A clean line checked out in another worktree stays, and
             // so does the review, rather than claiming both.
-            git(["branch", "-D", short(&s.clean)])?;
+            repo.git(["branch", "-D", short(&s.clean)]).out()?;
         }
         repo.forget(&s)?;
         if !lost.is_empty() {

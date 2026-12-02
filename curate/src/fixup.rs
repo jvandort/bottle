@@ -9,7 +9,7 @@ use std::process::Command;
 
 use crate::args::Args;
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Conflicts, Git, commit_tree, git, merge_tree, metadata, parents_of};
+use crate::gitcmd::{Conflicts, commit_tree, merge_tree, metadata, parents_of};
 use crate::state::{Mode, Repo, Session, abbrev, named, read, short, write};
 use crate::timing;
 
@@ -162,11 +162,13 @@ fn scan(
             .get(&2)
             .or_else(|| sides.get(&3))
             .map_or("100644", |(mode, _)| mode.as_str());
-        let oid = git([
-            std::ffi::OsStr::new("hash-object"),
-            "-w".as_ref(),
-            scratch.as_os_str(),
-        ])?;
+        let oid = repo
+            .git([
+                std::ffi::OsStr::new("hash-object"),
+                "-w".as_ref(),
+                scratch.as_os_str(),
+            ])
+            .out()?;
         resolved.push(format!("{mode}\t{oid}\t{path}"));
     }
     Ok((resolved, outstanding))
@@ -223,6 +225,7 @@ fn read_stages(session: &Session) -> Conflicts {
 }
 
 fn report_conflict(
+    repo: &Repo,
     session: &Session,
     conflicts: &Conflicts,
     step: u32,
@@ -236,7 +239,11 @@ fn report_conflict(
     }
     if let Some(later) = later_range {
         for path in conflicts.keys() {
-            for subject in git(["log", "--format=%s", later, "--", path])?.lines() {
+            for subject in repo
+                .git(["log", "--format=%s", later, "--", path])
+                .out()?
+                .lines()
+            {
                 // A fold conflict implies a replay conflict: the commit that made this conflict
                 // will hit it again on its way back.
                 say!(
@@ -265,27 +272,35 @@ fn replay(
 ) -> Result<Option<String>> {
     while let Some(y) = todo.first() {
         // Everything in `todo` is above the target, so it has a parent.
-        let (tree, conflicts) = merge_tree(&format!("{y}^"), y, &new)?;
+        let (tree, conflicts) = merge_tree(&repo.runner, &format!("{y}^"), y, &new)?;
         if let Some(conflicts) = conflicts.filter(|c| !c.is_empty()) {
             let target = read(&session.fixup_dir().join("target"));
             save_conflict(
                 repo, session, "replay", &target, y, &new, todo, &tree, &conflicts,
             )?;
-            report_conflict(session, &conflicts, 2, 2, &repo.objects.subject(y), None)?;
+            report_conflict(
+                repo,
+                session,
+                &conflicts,
+                2,
+                2,
+                &repo.objects.subject(y),
+                None,
+            )?;
             return Ok(None);
         }
-        let (env, message) = metadata(y)?;
-        new = commit_tree(&tree, &[new], &message, &env, true)?;
+        let (env, message) = metadata(&repo.runner, y)?;
+        new = commit_tree(&repo.runner, &tree, &[new], &message, &env, true)?;
         todo = &todo[1..];
     }
     Ok(Some(new))
 }
 
 fn finish(repo: &Repo, session: &Session, new: &str) -> Result<i32> {
-    git(["update-ref", &session.clean, new])?;
+    repo.git(["update-ref", &session.clean, new]).out()?;
     // Only matters when a conflict was resolved, since then the rebuilt tip's tree is no longer
     // the approved tree. Cheap, and always correct.
-    git(["reset", "--mixed", "-q", &session.clean])?;
+    repo.git(["reset", "--mixed", "-q", &session.clean]).out()?;
     session.record(repo, repo.mode())?;
     say!("fixup: {} is now {}", named(&session.clean), abbrev(new, 8));
     Ok(0)
@@ -341,19 +356,24 @@ pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
     let Some(target) = repo.objects.rev(named_target) else {
         return Err(Refused(format!("cannot resolve {named_target}")));
     };
-    if !Git::new(["merge-base", "--is-ancestor", &target, &clean_tip]).ok() {
+    if !repo
+        .git(["merge-base", "--is-ancestor", &target, &clean_tip])
+        .ok()
+    {
         return Err(Refused(format!(
             "{} is not on the clean line ({}); there is nothing to fold it into",
             named_target.chars().take(8).collect::<String>(),
             named(&session.clean)
         )));
     }
-    if !git([
-        "rev-list",
-        "--min-parents=2",
-        &format!("{target}..{clean_tip}"),
-    ])?
-    .is_empty()
+    if !repo
+        .git([
+            "rev-list",
+            "--min-parents=2",
+            &format!("{target}..{clean_tip}"),
+        ])
+        .out()?
+        .is_empty()
     {
         return Err(Refused(
             "the clean line is not linear between there and the tip; a merge cannot be replayed"
@@ -361,7 +381,7 @@ pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
         ));
     }
 
-    let approved = git(["write-tree"])?;
+    let approved = repo.git(["write-tree"]).out()?;
     if Some(&approved) == repo.objects.tree(&clean_tip).as_ref() {
         return Err(Refused(
             "nothing approved to fix up: the clean tip already has exactly what you have staged"
@@ -369,19 +389,29 @@ pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
         ));
     }
 
-    let (env, message) = metadata(&target)?;
+    let (env, message) = metadata(&repo.runner, &target)?;
 
     if target == clean_tip {
         // An amend: no replay needed.
-        let new = commit_tree(&approved, &parents_of(&target)?, &message, &env, true)?;
+        let new = commit_tree(
+            &repo.runner,
+            &approved,
+            &parents_of(&repo.runner, &target)?,
+            &message,
+            &env,
+            true,
+        )?;
         return finish(repo, &session, &new);
     }
 
-    let todo: Vec<String> = git(["rev-list", "--reverse", &format!("{target}..{clean_tip}")])?
+    let todo: Vec<String> = repo
+        .git(["rev-list", "--reverse", &format!("{target}..{clean_tip}")])
+        .out()?
         .lines()
         .map(String::from)
         .collect();
     let fold = commit_tree(
+        &repo.runner,
         &approved,
         std::slice::from_ref(&clean_tip),
         "fixup",
@@ -389,7 +419,7 @@ pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
         false,
     )?;
 
-    let (tree, conflicts) = merge_tree(&clean_tip, &target, &fold)?;
+    let (tree, conflicts) = merge_tree(&repo.runner, &clean_tip, &target, &fold)?;
     if let Some(conflicts) = conflicts.filter(|c| !c.is_empty()) {
         save_conflict(
             repo, &session, "fold", &target, "", "", &todo, &tree, &conflicts,
@@ -399,6 +429,7 @@ pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
             .next()
             .map_or_else(|| abbrev(&target, 8).to_string(), String::from);
         report_conflict(
+            repo,
             &session,
             &conflicts,
             1,
@@ -408,7 +439,14 @@ pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
         )?;
         return Ok(2);
     }
-    let new = commit_tree(&tree, &parents_of(&target)?, &message, &env, true)?;
+    let new = commit_tree(
+        &repo.runner,
+        &tree,
+        &parents_of(&repo.runner, &target)?,
+        &message,
+        &env,
+        true,
+    )?;
     match replay(repo, &session, new, &todo)? {
         Some(rebuilt) => finish(repo, &session, &rebuilt),
         None => Ok(2),
@@ -435,7 +473,7 @@ fn continue_fixup(repo: &Repo, session: &Session) -> Result<i32> {
 
     let tmp = session.fixup_dir().join("index");
     let _ = fs::remove_file(&tmp);
-    Git::new(["read-tree", &state.conflicted_tree])
+    repo.git(["read-tree", &state.conflicted_tree])
         .index(&tmp)
         .out()?;
     for line in &resolved {
@@ -444,11 +482,11 @@ fn continue_fixup(repo: &Repo, session: &Session) -> Result<i32> {
             continue;
         };
         if mode == "0" {
-            Git::new(["update-index", "--force-remove", path])
+            repo.git(["update-index", "--force-remove", path])
                 .index(&tmp)
                 .out()?;
         } else {
-            Git::new([
+            repo.git([
                 "update-index",
                 "--cacheinfo",
                 &format!("{mode},{oid},{path}"),
@@ -457,20 +495,28 @@ fn continue_fixup(repo: &Repo, session: &Session) -> Result<i32> {
             .out()?;
         }
     }
-    let tree = Git::new(["write-tree"]).index(&tmp).out()?;
+    let tree = repo.git(["write-tree"]).index(&tmp).out()?;
     let _ = fs::remove_file(&tmp);
 
     let (new, todo) = if state.stage == "fold" {
-        let (env, message) = metadata(&state.target)?;
+        let (env, message) = metadata(&repo.runner, &state.target)?;
         (
-            commit_tree(&tree, &parents_of(&state.target)?, &message, &env, true)?,
+            commit_tree(
+                &repo.runner,
+                &tree,
+                &parents_of(&repo.runner, &state.target)?,
+                &message,
+                &env,
+                true,
+            )?,
             &state.todo[..],
         )
     } else {
-        let (env, message) = metadata(&state.current)?;
+        let (env, message) = metadata(&repo.runner, &state.current)?;
         let rest = state.todo.get(1..).unwrap_or_default();
         (
             commit_tree(
+                &repo.runner,
                 &tree,
                 std::slice::from_ref(&state.done),
                 &message,
@@ -495,11 +541,12 @@ pub fn resolve(repo: &Repo) -> Result<i32> {
 
     let conflicts = read_stages(&session);
     let stages = materialise(repo, &session, &conflicts)?;
-    let tool = Git::new(["config", "merge.tool"]).out_anyway();
+    let tool = repo.git(["config", "merge.tool"]).out_anyway();
     let cmd = if tool.is_empty() {
         String::new()
     } else {
-        Git::new(["config", &format!("mergetool.{tool}.cmd")]).out_anyway()
+        repo.git(["config", &format!("mergetool.{tool}.cmd")])
+            .out_anyway()
     };
 
     for path in conflicts.keys() {
@@ -509,12 +556,12 @@ pub fn resolve(repo: &Repo) -> Result<i32> {
             continue;
         }
         let mut command = Command::new("sh");
-        command.args(["-c", &cmd]);
+        command.args(["-c", &cmd]).current_dir(repo.runner.dir());
         for (_, label) in SIDES {
             command.env(label, stage_path(&stages, path, Some(label)));
         }
         command.env("MERGED", &scratch);
-        if let Some(dir) = crate::gitcmd::git_dir_override() {
+        if let Some(dir) = repo.runner.git_dir() {
             command.env("GIT_DIR", dir);
         }
         let argv = vec!["sh".to_string(), "-c".into(), cmd.clone()];

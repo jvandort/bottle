@@ -13,7 +13,6 @@
 use std::fs;
 
 use crate::error::Result;
-use crate::gitcmd::Git;
 use crate::state::{Mode, Repo, abbrev, named, short};
 
 const ZERO: &str = "0000000000000000000000000000000000000000";
@@ -30,13 +29,14 @@ pub fn follow(repo: &Repo, moved: &[(String, String, String)]) -> Result<()> {
     if repo.mode() != Mode::Read || !repo.consistent() {
         return Ok(());
     }
-    let upstream = Git::new([
-        "rev-parse",
-        "--symbolic-full-name",
-        &format!("{}@{{upstream}}", short(&session.working)),
-    ])
-    .run()
-    .trimmed();
+    let upstream = repo
+        .git([
+            "rev-parse",
+            "--symbolic-full-name",
+            &format!("{}@{{upstream}}", short(&session.working)),
+        ])
+        .run()
+        .trimmed();
     let new = moved
         .iter()
         .find(|(_, new, reference)| *reference == upstream && new != ZERO)
@@ -48,7 +48,7 @@ pub fn follow(repo: &Repo, moved: &[(String, String, String)]) -> Result<()> {
     if upstream.is_empty() || *new == tip {
         return Ok(());
     }
-    if !Git::new(["merge-base", "--is-ancestor", &tip, new]).ok() {
+    if !repo.git(["merge-base", "--is-ancestor", &tip, new]).ok() {
         say(&format!(
             "{} moved, but {} has commits it doesn't, so it stayed where it was. `curate git pull` merges them.",
             short(&upstream),
@@ -59,10 +59,11 @@ pub fn follow(repo: &Repo, moved: &[(String, String, String)]) -> Result<()> {
     let scratch = repo.state.join("upstream.index");
     let files = (|| -> Result<_> {
         repo.index_of(&tip, &scratch)?;
-        Git::new(["update-index", "--refresh", "-q"])
+        repo.git(["update-index", "--refresh", "-q"])
             .index(&scratch)
             .run();
-        Ok(Git::new(["read-tree", "-m", "-u", &tip, new])
+        Ok(repo
+            .git(["read-tree", "-m", "-u", &tip, new])
             .index(&scratch)
             .run())
     })();
@@ -82,7 +83,7 @@ pub fn follow(repo: &Repo, moved: &[(String, String, String)]) -> Result<()> {
         ));
         return Ok(());
     }
-    if !Git::new(["update-ref", &session.working, new, &tip]).ok() {
+    if !repo.git(["update-ref", &session.working, new, &tip]).ok() {
         // The files moved and the branch didn't: something else moved it meanwhile.
         say(&format!(
             "{} moved under curate while it followed {}; your files are at {}. `curate status` says where things stand.",

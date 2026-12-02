@@ -23,7 +23,7 @@ fn remotes_to_fetch(
     head: &str,
     refs: &Refs,
 ) -> Result<Option<Vec<String>>> {
-    let Some(first) = remote_of(&source.working, Some(refs)) else {
+    let Some(first) = remote_of(repo, &source.working, Some(refs)) else {
         return Ok(None);
     };
     let mut wanted = vec![first];
@@ -43,9 +43,9 @@ fn remotes_to_fetch(
             .next()
             .unwrap_or("");
         let remote = if repo.objects.rev(&format!("refs/heads/{branch}")).is_some() {
-            remote_of(branch, Some(refs))
+            remote_of(repo, branch, Some(refs))
         } else {
-            remotes()
+            remotes(repo)
                 .iter()
                 .find(|x| branch.starts_with(&format!("{x}/")))
                 .cloned()
@@ -70,15 +70,21 @@ fn choose_line(
     skip.push(source.working.clone());
     skip.push(up);
     let mut rows = match fetched {
-        None => branches(&["refs/remotes/"], &skip),
+        None => branches(repo, &["refs/remotes/"], &skip),
         Some(fetched) => fetched
             .iter()
             .take(1)
-            .flat_map(|remote| branches(&[&format!("refs/remotes/{remote}/")], &skip))
+            .flat_map(|remote| branches(repo, &[&format!("refs/remotes/{remote}/")], &skip))
             .collect(),
     };
+    // Only if it's asked for, which is after this command has returned the repo it was lent. So
+    // what lists them is a repo of its own, made then.
+    let runner = repo.runner.clone();
     rows.push(Row::new(vec!["<show local>".into()], None).expand(move || {
-        let local = branches(&["refs/heads/"], &skip);
+        let Ok(repo) = Repo::with(runner.clone()) else {
+            return Vec::new();
+        };
+        let local = branches(&repo, &["refs/heads/"], &skip);
         if local.is_empty() {
             vec![Row::new(vec!["(no other local branches)".into()], None)]
         } else {
@@ -105,9 +111,9 @@ pub fn transfer(repo: &Repo, args: &Args) -> Result<i32> {
     }
 
     // Planning reads the refs once, before the fetch and again after it.
-    let which = remotes_to_fetch(repo, &source, &source.working, &Refs::new())?;
-    fetch(which.as_deref());
-    let refs = Refs::new();
+    let which = remotes_to_fetch(repo, &source, &source.working, &Refs::new(&repo.runner))?;
+    fetch(repo, which.as_deref());
+    let refs = Refs::new(&repo.runner);
     let chosen = if let Some(name) = args.first() {
         let chosen = if repo.objects.rev(&format!("refs/heads/{name}")).is_some() {
             format!("refs/heads/{name}")
@@ -124,7 +130,7 @@ pub fn transfer(repo: &Repo, args: &Args) -> Result<i32> {
         return Err(Refused("which branch? `curate transfer <branch>`".into()));
     };
 
-    let (local, tip) = local_for(&chosen, &repo.objects, Some("curate transfer"))?;
+    let (local, tip) = local_for(repo, &chosen, Some("curate transfer"))?;
     if local == source.working {
         return Err(Refused(format!(
             "that is {}, the branch under review already",
@@ -156,7 +162,7 @@ pub fn transfer(repo: &Repo, args: &Args) -> Result<i32> {
         if mode == Mode::Read {
             switch_mode(repo, Mode::Write)?;
         }
-        if let Err(error) = switch_to(&local, &chosen, &tip, &repo.objects) {
+        if let Err(error) = switch_to(repo, &local, &chosen, &tip) {
             // The branch is back as it was. Put the review back with it.
             if mode == Mode::Read {
                 switch_mode(repo, Mode::Read)?;

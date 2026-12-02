@@ -4,7 +4,6 @@ use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Git, git};
 use crate::state::{Mode, Repo, named};
 
 /// What `switch_mode` says when there's no review here to switch into. The caller can offer to
@@ -66,7 +65,10 @@ pub fn switch_mode(repo: &Repo, to: Mode) -> Result<i32> {
         // Renames, which are atomic, and free.
         fs::rename(session.index(to), &live)?;
         let message = format!("curate: {to} mode");
-        if let Err(error) = git(["symbolic-ref", "-m", &message, "HEAD", target]) {
+        if let Err(error) = repo
+            .git(["symbolic-ref", "-m", &message, "HEAD", target])
+            .out()
+        {
             // Every other failure here leaves HEAD and the recorded mode disagreeing, which the
             // invariant catches. This one wouldn't, since the live index would already be the
             // other mode's. Undo the renames rather than leave that behind.
@@ -82,7 +84,7 @@ pub fn switch_mode(repo: &Repo, to: Mode) -> Result<i32> {
     moved?;
 
     // Rebuild the stat cache. No files move.
-    Git::new(["update-index", "--refresh", "-q"]).run();
+    repo.git(["update-index", "--refresh", "-q"]).run();
     repo.set_state(to, &session)?;
     // Not recorded again: a switch moves the approved set, it never changes it.
     Ok(0)

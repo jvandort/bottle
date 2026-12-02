@@ -21,12 +21,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::process::Command;
 
 use crate::args::Args;
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Git, commit_tree, environment, git, merge_tree, metadata};
+use crate::gitcmd::{commit_tree, merge_tree, metadata};
 use crate::modes::switch_mode;
 use crate::pick::{Row, choose, choose_many};
 use crate::state::{Mode, Repo, Session, abbrev, named, python_repr, short};
@@ -43,7 +42,7 @@ struct Commit {
 
 /// The commits `revs` name, oldest first: what `rewrite` needs of each, in one git rather than
 /// three a commit.
-fn commits_in(revs: &[String]) -> Result<Vec<Commit>> {
+fn commits_in(repo: &Repo, revs: &[String]) -> Result<Vec<Commit>> {
     let mut args = vec![
         "log".to_string(),
         "--no-show-signature".into(),
@@ -52,7 +51,7 @@ fn commits_in(revs: &[String]) -> Result<Vec<Commit>> {
         "--format=%H%x1f%T%x1f%P%x1f%ae".into(),
     ];
     args.extend(revs.iter().cloned());
-    let out = git(&args)?;
+    let out = repo.git(&args).out()?;
     Ok(out
         .lines()
         .filter_map(|line| {
@@ -83,8 +82,8 @@ impl std::fmt::Display for Author {
     }
 }
 
-fn me() -> Result<(String, String)> {
-    let ident = git(["var", "GIT_AUTHOR_IDENT"])?;
+fn me(repo: &Repo) -> Result<(String, String)> {
+    let ident = repo.git(["var", "GIT_AUTHOR_IDENT"]).out()?;
     let (name, rest) = ident.split_once(" <").unwrap_or((&ident, ""));
     let email = rest.split_once('>').map_or(rest, |(email, _)| email);
     Ok((name.into(), email.into()))
@@ -97,16 +96,18 @@ fn files_tree(repo: &Repo, session: &Session) -> Result<String> {
     let index = dir.join("index");
     let tree = (|| -> Result<String> {
         repo.index_of(&session.working, &index)?;
-        let top = git(["rev-parse", "--show-toplevel"])?;
-        Git::new(["-C", &top, "add", "-A"]).index(&index).out()?;
-        Git::new(["write-tree"]).index(&index).out()
+        let top = repo.git(["rev-parse", "--show-toplevel"]).out()?;
+        repo.git(["-C", &top, "add", "-A"]).index(&index).out()?;
+        repo.git(["write-tree"]).index(&index).out()
     })();
     let _ = std::fs::remove_dir_all(&dir);
     tree
 }
 
-fn changed(a: &str, b: &str) -> Result<Vec<String>> {
-    Ok(git(["diff", "--name-only", "--no-renames", a, b])?
+fn changed(repo: &Repo, a: &str, b: &str) -> Result<Vec<String>> {
+    Ok(repo
+        .git(["diff", "--name-only", "--no-renames", a, b])
+        .out()?
         .lines()
         .map(String::from)
         .collect())
@@ -136,7 +137,7 @@ fn line_to_ship(repo: &Repo, session: &Session) -> Result<String> {
         ));
     };
     let files = files_tree(repo, session)?;
-    let uncommitted = changed(&format!("{working}^{{tree}}"), &files)?;
+    let uncommitted = changed(repo, &format!("{working}^{{tree}}"), &files)?;
     if !uncommitted.is_empty() {
         return Err(Refused(format!(
             "your files have changes not committed on {}:\n{}\nWhoever writes the working line has \
@@ -146,7 +147,7 @@ fn line_to_ship(repo: &Repo, session: &Session) -> Result<String> {
         )));
     }
     let unreviewed = match session.approved_tree(repo, repo.mode()) {
-        Some(approved) => changed(&approved, &files)?,
+        Some(approved) => changed(repo, &approved, &files)?,
         None => Vec::new(),
     };
     if !unreviewed.is_empty() {
@@ -176,8 +177,8 @@ fn line_to_ship(repo: &Repo, session: &Session) -> Result<String> {
 // -- whose commits
 
 /// Who wrote the commits `revs` name, besides you, newest first.
-fn others(revs: &[String]) -> Result<Vec<Author>> {
-    let mine = me()?.1;
+fn others(repo: &Repo, revs: &[String]) -> Result<Vec<Author>> {
+    let mine = me(repo)?.1;
     let mut found: Vec<Author> = Vec::new();
     let mut args = vec![
         "log".to_string(),
@@ -185,7 +186,7 @@ fn others(revs: &[String]) -> Result<Vec<Author>> {
         "--format=%H%x1f%an%x1f%ae%x1f%s".into(),
     ];
     args.extend(revs.iter().cloned());
-    for line in git(&args)?.lines() {
+    for line in repo.git(&args).out()?.lines() {
         let fields: Vec<&str> = line.splitn(4, '\x1f').collect();
         let [c, name, email, subject] = fields[..] else {
             continue;
@@ -343,20 +344,21 @@ fn to_adopt(authors: &[Author], adopt: &[String], keep: &[String]) -> Result<BTr
 
 // -- where it goes
 
-fn checked_out_elsewhere(branch: &str) -> Result<bool> {
-    let out = git(["worktree", "list", "--porcelain"])?;
+fn checked_out_elsewhere(repo: &Repo, branch: &str) -> Result<bool> {
+    let out = repo.git(["worktree", "list", "--porcelain"]).out()?;
     let wanted = format!("branch {branch}");
     Ok(out.lines().any(|line| line == wanted))
 }
 
 /// A branch that `tip` fast-forwards.
-fn can_take(branch: &str, tip: &str) -> bool {
-    Git::new(["merge-base", "--is-ancestor", branch, tip]).ok()
+fn can_take(repo: &Repo, branch: &str, tip: &str) -> bool {
+    repo.git(["merge-base", "--is-ancestor", branch, tip]).ok()
 }
 
 /// A branch that has the review's base and has moved on since: one to replay the review onto.
-fn moved_on(session: &Session, branch: &str) -> bool {
-    Git::new(["merge-base", "--is-ancestor", &session.base, branch]).ok()
+fn moved_on(repo: &Repo, session: &Session, branch: &str) -> bool {
+    repo.git(["merge-base", "--is-ancestor", &session.base, branch])
+        .ok()
 }
 
 struct Destination {
@@ -383,14 +385,14 @@ fn destination(
 
     let check = |name: &str| -> (Option<String>, String) {
         let reference = format!("refs/heads/{name}");
-        if !Git::new(["check-ref-format", "--branch", name]).ok() {
+        if !repo.git(["check-ref-format", "--branch", name]).ok() {
             return (None, format!("{} is not a branch name", python_repr(name)));
         }
         if taken.contains(&reference) {
             return (None, format!("{name} belongs to a review"));
         }
-        let replay = repo.objects.rev(&reference).is_some() && !can_take(&reference, tip);
-        if replay && !moved_on(session, &reference) {
+        let replay = repo.objects.rev(&reference).is_some() && !can_take(repo, &reference, tip);
+        if replay && !moved_on(repo, session, &reference) {
             return (
                 None,
                 format!(
@@ -398,14 +400,14 @@ fn destination(
                 ),
             );
         }
-        match checked_out_elsewhere(&reference) {
+        match checked_out_elsewhere(repo, &reference) {
             Ok(true) => (None, format!("{name} is checked out in another worktree")),
             Ok(false) => (Some(reference), String::new()),
             Err(error) => (None, error.to_string()),
         }
     };
     let found = |reference: String, said_so: bool| -> Destination {
-        let replay = repo.objects.rev(&reference).is_some() && !can_take(&reference, tip);
+        let replay = repo.objects.rev(&reference).is_some() && !can_take(repo, &reference, tip);
         Destination {
             reference,
             replay,
@@ -440,15 +442,16 @@ fn destination(
     let mut replays = BTreeSet::new();
     // --merged: the branches `tip` fast-forwards, all in one call. Asking merge-base about each in
     // turn costs a git per branch you've ever made.
-    let merged = Git::new([
-        "for-each-ref",
-        "--sort=-committerdate",
-        &format!("--merged={tip}"),
-        "--format=%(refname)%1f%(committerdate:relative)%1f%(subject)",
-        "refs/heads/",
-    ])
-    .run()
-    .text();
+    let merged = repo
+        .git([
+            "for-each-ref",
+            "--sort=-committerdate",
+            &format!("--merged={tip}"),
+            "--format=%(refname)%1f%(committerdate:relative)%1f%(subject)",
+            "refs/heads/",
+        ])
+        .run()
+        .text();
     for line in merged.lines() {
         let fields: Vec<&str> = line.split('\x1f').collect();
         let [reference, when, subject] = fields[..] else {
@@ -472,23 +475,24 @@ fn destination(
         );
     }
     // Then those moved on since the base, to replay onto.
-    let moved = Git::new([
-        "for-each-ref",
-        "--sort=-committerdate",
-        &format!("--contains={}", session.base),
-        &format!("--no-merged={tip}"),
-        "--format=%(refname)%1f%(committerdate:relative)%1f%(subject)",
-        "refs/heads/",
-    ])
-    .run()
-    .text();
+    let moved = repo
+        .git([
+            "for-each-ref",
+            "--sort=-committerdate",
+            &format!("--contains={}", session.base),
+            &format!("--no-merged={tip}"),
+            "--format=%(refname)%1f%(committerdate:relative)%1f%(subject)",
+            "refs/heads/",
+        ])
+        .run()
+        .text();
     for line in moved.lines() {
         let fields: Vec<&str> = line.split('\x1f').collect();
         let [reference, when, subject] = fields[..] else {
             continue;
         };
         let name = short(reference);
-        if taken.iter().any(|t| t == reference) || checked_out_elsewhere(reference)? {
+        if taken.iter().any(|t| t == reference) || checked_out_elsewhere(repo, reference)? {
             continue;
         }
         let tag = if guesses.contains(name) {
@@ -523,15 +527,17 @@ fn destination(
 }
 
 /// Replaying needs your say-so: --replay, a list that said it replays, or a yes.
-fn agree_to_replay(target: &Destination, base: &str, said: bool) -> Result<()> {
+fn agree_to_replay(repo: &Repo, target: &Destination, base: &str, said: bool) -> Result<()> {
     if said || target.said_so {
         return Ok(());
     }
-    let ahead = git([
-        "rev-list",
-        "--count",
-        &format!("{base}..{}", target.reference),
-    ])?;
+    let ahead = repo
+        .git([
+            "rev-list",
+            "--count",
+            &format!("{base}..{}", target.reference),
+        ])
+        .out()?;
     let what = format!(
         "{} has moved on by {ahead} commit(s) since this review's base, so it cannot be fast-forwarded to this",
         named(&target.reference)
@@ -560,7 +566,11 @@ fn agree_to_replay(target: &Destination, base: &str, said: bool) -> Result<()> {
 
 /// Adopted commits as yours, author date kept, and anything above one rebuilt on its new parent.
 /// Below the first, nothing changes.
-fn rewrite(commits: &[Commit], adopt: &BTreeSet<String>) -> Result<HashMap<String, String>> {
+fn rewrite(
+    repo: &Repo,
+    commits: &[Commit],
+    adopt: &BTreeSet<String>,
+) -> Result<HashMap<String, String>> {
     let mut new: HashMap<String, String> = HashMap::new();
     for c in commits {
         let mapped: Vec<String> = c
@@ -571,7 +581,7 @@ fn rewrite(commits: &[Commit], adopt: &BTreeSet<String>) -> Result<HashMap<Strin
         let made = if !adopt.contains(&c.email) && mapped == c.parents {
             c.oid.clone()
         } else {
-            remade(c, &c.tree, &mapped, adopt)?
+            remade(repo, c, &c.tree, &mapped, adopt)?
         };
         new.insert(c.oid.clone(), made);
     }
@@ -580,10 +590,16 @@ fn rewrite(commits: &[Commit], adopt: &BTreeSet<String>) -> Result<HashMap<Strin
 
 /// `c` with this tree and these parents: the same message, author, and author date, but you, if
 /// adopted.
-fn remade(c: &Commit, tree: &str, parents: &[String], adopt: &BTreeSet<String>) -> Result<String> {
-    let (mut env, message) = metadata(&c.oid)?;
+fn remade(
+    repo: &Repo,
+    c: &Commit,
+    tree: &str,
+    parents: &[String],
+    adopt: &BTreeSet<String>,
+) -> Result<String> {
+    let (mut env, message) = metadata(&repo.runner, &c.oid)?;
     if adopt.contains(&c.email) {
-        let (name, email) = me()?;
+        let (name, email) = me(repo)?;
         for (key, value) in env.iter_mut() {
             match key.as_str() {
                 "GIT_AUTHOR_NAME" => *value = name.clone(),
@@ -592,13 +608,14 @@ fn remade(c: &Commit, tree: &str, parents: &[String], adopt: &BTreeSet<String>) 
             }
         }
     }
-    commit_tree(tree, parents, &message, &env, true)
+    commit_tree(&repo.runner, tree, parents, &message, &env, true)
 }
 
 /// The commits replayed onto `onto`, adopted as `rewrite` would: the new tip, how many there are,
 /// and those that had nothing left to do there (on it already), dropped. A merge commit, or a
 /// conflict, refuses, and the commits made are only objects, unreferenced.
 fn replay(
+    repo: &Repo,
     commits: &[Commit],
     onto: &str,
     adopt: &BTreeSet<String>,
@@ -616,7 +633,7 @@ fn replay(
             .get(&c.parents[0])
             .cloned()
             .unwrap_or_else(|| onto.to_string());
-        let (tree, conflicts) = merge_tree(&c.parents[0], &parent, &c.oid)?;
+        let (tree, conflicts) = merge_tree(&repo.runner, &c.parents[0], &parent, &c.oid)?;
         if let Some(conflicts) = conflicts.filter(|c| !c.is_empty()) {
             let paths: Vec<String> = conflicts.into_keys().collect();
             return Err(Refused(format!(
@@ -626,11 +643,15 @@ fn replay(
                 listed(&paths, 10)
             )));
         }
-        if tree == git(["rev-parse", &format!("{parent}^{{tree}}")])? {
+        if tree
+            == repo
+                .git(["rev-parse", &format!("{parent}^{{tree}}")])
+                .out()?
+        {
             new.insert(c.oid.clone(), parent);
             dropped.push(c.clone());
         } else {
-            tip = remade(c, &tree, &[parent], adopt)?;
+            tip = remade(repo, c, &tree, &[parent], adopt)?;
             new.insert(c.oid.clone(), tip.clone());
         }
     }
@@ -655,7 +676,7 @@ fn finish_review(repo: &Repo, session: &Session, keep: &str) -> Result<Vec<Strin
             && !others.contains(reference)
             && reference != keep
         {
-            git(["branch", "-D", short(reference)])?;
+            repo.git(["branch", "-D", short(reference)]).out()?;
             gone.push(format!("{} (was {})", named(reference), abbrev(&tip, 8)));
         }
     }
@@ -687,21 +708,26 @@ fn earlier(repo: &Repo, session: &Session) -> Vec<Session> {
 
 /// (remote, ref) each review's working line tracks, where the remote says curate deletes what it
 /// integrates. Read before the reviews go, as their branches' config goes with them.
-fn upstreams(sessions: &[&Session]) -> Vec<(String, String)> {
+fn upstreams(repo: &Repo, sessions: &[&Session]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for s in sessions {
         let name = short(&s.working);
-        let remote = Git::new(["config", "--get", &format!("branch.{name}.remote")]).out_anyway();
-        let merge = Git::new(["config", "--get", &format!("branch.{name}.merge")]).out_anyway();
+        let remote = repo
+            .git(["config", "--get", &format!("branch.{name}.remote")])
+            .out_anyway();
+        let merge = repo
+            .git(["config", "--get", &format!("branch.{name}.merge")])
+            .out_anyway();
         if !remote.is_empty()
             && !merge.is_empty()
-            && Git::new([
-                "config",
-                "--type=bool",
-                "--get",
-                &format!("remote.{remote}.curateDelete"),
-            ])
-            .out_anyway()
+            && repo
+                .git([
+                    "config",
+                    "--type=bool",
+                    "--get",
+                    &format!("remote.{remote}.curateDelete"),
+                ])
+                .out_anyway()
                 == "true"
         {
             found.push((remote, merge));
@@ -711,13 +737,12 @@ fn upstreams(sessions: &[&Session]) -> Vec<(String, String)> {
 }
 
 /// Push a delete of each. What the remote says comes through, and a refusal is said, not raised.
-fn delete_upstreams(found: &[(String, String)]) {
+fn delete_upstreams(repo: &Repo, found: &[(String, String)]) {
     for (remote, reference) in found {
         // Before what git says.
         let _ = std::io::stdout().flush();
-        let mut command = Command::new("git");
+        let mut command = repo.runner.command();
         command.args(["push", "-q", remote, &format!(":{reference}")]);
-        environment(&mut command, None);
         if command.status().is_ok_and(|s| s.success()) {
             say!("Deleted {} from {remote}.", short(reference));
         } else {
@@ -756,19 +781,23 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
 
     let tip = line_to_ship(repo, &session)?;
     let not_base = format!("^{}", session.base);
-    let adopted = to_adopt(&others(&[tip.clone(), not_base.clone()])?, &adopt, &keep)?;
+    let adopted = to_adopt(
+        &others(repo, &[tip.clone(), not_base.clone()])?,
+        &adopt,
+        &keep,
+    )?;
     let chosen = destination(repo, &session, &tip, into.filter(|i| !i.is_empty()))?;
     let target = chosen.reference.clone();
     let old_target = repo.objects.rev(&target);
     if chosen.replay {
-        agree_to_replay(&chosen, &session.base, said_replay)?;
+        agree_to_replay(repo, &chosen, &session.base, said_replay)?;
     }
     // What a branch being fast-forwarded already has stays exactly as it is.
     let mut revs = vec![tip.clone(), not_base];
     if old_target.is_some() {
         revs.push(format!("^{target}"));
     }
-    let commits = commits_in(&revs)?;
+    let commits = commits_in(repo, &revs)?;
     let mut dropped: Vec<Commit> = Vec::new();
     let mut count = commits.len();
     let mut replayed_tip = None;
@@ -776,7 +805,7 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
         && let Some(old) = &old_target
     {
         // Every question is answered. A conflict refuses here, having made only objects.
-        let (new_tip, n, gone) = replay(&commits, old, &adopted)?;
+        let (new_tip, n, gone) = replay(repo, &commits, old, &adopted)?;
         replayed_tip = Some(new_tip);
         count = n;
         dropped = gone;
@@ -788,7 +817,7 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
         let new_tip = match replayed_tip {
             Some(new_tip) => new_tip,
             None if commits.is_empty() => tip.clone(),
-            None => rewrite(&commits, &adopted)?
+            None => rewrite(repo, &commits, &adopted)?
                 .get(&tip)
                 .cloned()
                 .unwrap_or_else(|| tip.clone()),
@@ -799,7 +828,7 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
         if chosen.replay {
             // Your files are the shipped line's. They become the destination's, with what it has
             // since.
-            git(["read-tree", "-m", "-u", &tip, &new_tip])?;
+            repo.git(["read-tree", "-m", "-u", &tip, &new_tip]).out()?;
         }
         let mut update = vec![
             "update-ref".to_string(),
@@ -809,7 +838,7 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
             new_tip,
         ];
         update.extend(old_target.clone());
-        git(&update)?;
+        repo.git(&update).out()?;
         // Not a checkout: your files already match the destination, so this is HEAD and the
         // index, as a mode switch is. The reflog says what the `git switch` this replaces said.
         let message = format!(
@@ -817,13 +846,14 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
             short(&session.working),
             short(&target)
         );
-        git(["symbolic-ref", "-m", &message, "HEAD", &target])?;
-        git(["reset", "-q"])?;
+        repo.git(["symbolic-ref", "-m", &message, "HEAD", &target])
+            .out()?;
+        repo.git(["reset", "-q"]).out()?;
         // Read before the review goes, since what it was copied from is in its state.
         let priors = earlier(repo, &session);
         let mut all = vec![&session];
         all.extend(priors.iter());
-        let upstream = upstreams(&all);
+        let upstream = upstreams(repo, &all);
         let gone = finish_review(repo, &session, &target)?;
         let mut ended = Vec::new();
         for prior in &priors {
@@ -876,6 +906,6 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
             named(&working)
         );
     }
-    delete_upstreams(&upstream);
+    delete_upstreams(repo, &upstream);
     Ok(0)
 }

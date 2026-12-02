@@ -7,36 +7,36 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::process::Command;
-use std::sync::OnceLock;
 
 use crate::error::{Refused, Result};
-use crate::gitcmd::{self, Git, Objects, Refs, git};
+use crate::gitcmd::Refs;
 use crate::pick::Row;
 use crate::state::{Repo, named, short};
 use crate::timing;
 
 /// The remote a local branch tracks, or None. "." is a local upstream.
-pub fn remote_of(branch: &str, refs: Option<&Refs>) -> Option<String> {
+pub fn remote_of(repo: &Repo, branch: &str, refs: Option<&Refs>) -> Option<String> {
     let upstream = refs
         .map(|refs| refs.full(&format!("{}@{{upstream}}", short(branch))))
         .unwrap_or_default();
     if let Some(rest) = upstream.strip_prefix("refs/remotes/") {
-        return remotes()
+        return remotes(repo)
             .iter()
             .find(|r| rest.starts_with(&format!("{r}/")))
             .cloned();
     }
-    let found = Git::new(["config", &format!("branch.{}.remote", short(branch))]).out_anyway();
+    let found = repo
+        .git(["config", &format!("branch.{}.remote", short(branch))])
+        .out_anyway();
     (!found.is_empty() && found != ".").then_some(found)
 }
 
 /// The remotes, longest first, so `bottle/rebase` is found before a remote called `bottle`.
 /// Asked once a command, since nothing curate does adds or removes a remote.
-pub fn remotes() -> &'static [String] {
-    static REMOTES: OnceLock<Vec<String>> = OnceLock::new();
-    REMOTES.get_or_init(|| {
-        let mut remotes: Vec<String> = Git::new(["remote"])
+pub fn remotes(repo: &Repo) -> &[String] {
+    repo.remotes.get_or_init(|| {
+        let mut remotes: Vec<String> = repo
+            .git(["remote"])
             .out_anyway()
             .split_whitespace()
             .map(String::from)
@@ -48,7 +48,7 @@ pub fn remotes() -> &'static [String] {
 }
 
 /// Fetch every remote, or `which`, with git's progress on the terminal.
-pub fn fetch(which: Option<&[String]>) {
+pub fn fetch(repo: &Repo, which: Option<&[String]>) {
     let mut args = vec!["fetch".to_string()];
     match which {
         None => args.push("--all".into()),
@@ -62,9 +62,8 @@ pub fn fetch(which: Option<&[String]>) {
         .chain(args.iter().cloned())
         .collect();
     let ok = timing::timed(argv, || {
-        let mut command = Command::new(gitcmd::git_path());
+        let mut command = repo.runner.command();
         command.args(&args);
-        gitcmd::environment(&mut command, None);
         command.status().is_ok_and(|status| status.success())
     });
     if !ok {
@@ -76,7 +75,7 @@ pub fn fetch(which: Option<&[String]>) {
     }
 }
 
-/// A ref as the branch it is, without refs/heads/ or the remote's name. `known` is `remotes()`.
+/// A ref as the branch it is, without refs/heads/ or the remote's name. `known` is `remotes(repo)`.
 pub fn branch_name(reference: &str, known: &[String]) -> String {
     if let Some(name) = reference.strip_prefix("refs/heads/") {
         return name.into();
@@ -89,7 +88,7 @@ pub fn branch_name(reference: &str, known: &[String]) -> String {
 }
 
 /// The branches under `prefixes`, newest first, as rows to choose from.
-pub fn branches(prefixes: &[&str], skip: &[String]) -> Vec<Row> {
+pub fn branches(repo: &Repo, prefixes: &[&str], skip: &[String]) -> Vec<Row> {
     let mut args = vec![
         "for-each-ref",
         "--sort=-committerdate",
@@ -97,7 +96,7 @@ pub fn branches(prefixes: &[&str], skip: &[String]) -> Vec<Row> {
     ];
     args.extend(prefixes);
     // Unstripped, since trimming would eat an empty field at either end.
-    let out = Git::new(&args).run().text();
+    let out = repo.git(&args).run().text();
     let mut rows = Vec::new();
     for line in out.lines() {
         let fields: Vec<&str> = line.split('\x1f').collect();
@@ -117,34 +116,35 @@ pub fn branches(prefixes: &[&str], skip: &[String]) -> Vec<Row> {
 
 /// Each local branch's upstream, as a full ref ("" for none): one git for every branch, as a
 /// listing of hundreds wants.
-fn upstreams() -> HashMap<String, String> {
-    let out = Git::new([
-        "for-each-ref",
-        "--format=%(refname)%1f%(upstream)",
-        "refs/heads/",
-    ])
-    .run()
-    .text();
+fn upstreams(repo: &Repo) -> HashMap<String, String> {
+    let out = repo
+        .git([
+            "for-each-ref",
+            "--format=%(refname)%1f%(upstream)",
+            "refs/heads/",
+        ])
+        .run()
+        .text();
     out.lines()
         .filter_map(|line| line.split_once('\x1f'))
         .map(|(reference, upstream)| (reference.to_string(), upstream.to_string()))
         .collect()
 }
 
-fn git_ok(args: &[&str]) -> bool {
-    Git::new(args).ok()
+fn git_ok(repo: &Repo, args: &[&str]) -> bool {
+    repo.git(args).ok()
 }
 
 /// Whether `local`, whose upstream is `upstream`, is the branch `reference` is, a remote branch
 /// of the same name. It tracks it, or, tracking no remote's, one has the other's commits. A local
 /// branch tracking another remote's branch of that name is another branch, whose name only
 /// matches.
-fn same_branch(local: &str, reference: &str, upstream: &str) -> bool {
+fn same_branch(repo: &Repo, local: &str, reference: &str, upstream: &str) -> bool {
     if upstream.starts_with("refs/remotes/") {
         return upstream == reference;
     }
-    git_ok(&["merge-base", "--is-ancestor", local, reference])
-        || git_ok(&["merge-base", "--is-ancestor", reference, local])
+    git_ok(repo, &["merge-base", "--is-ancestor", local, reference])
+        || git_ok(repo, &["merge-base", "--is-ancestor", reference, local])
 }
 
 /// Every branch there is to review, newest first, as rows to choose from.
@@ -156,9 +156,9 @@ fn same_branch(local: &str, reference: &str, upstream: &str) -> bool {
 /// (`local_for`). Hidden, it would be work there's no way to see.
 pub fn to_review(repo: &Repo) -> Vec<Row> {
     let skip = repo.clean_lines();
-    let rows = branches(&["refs/heads/", "refs/remotes/"], &skip);
-    let known = remotes();
-    let tracked = upstreams();
+    let rows = branches(repo, &["refs/heads/", "refs/remotes/"], &skip);
+    let known = remotes(repo);
+    let tracked = upstreams(repo);
     let local: BTreeSet<String> = rows
         .iter()
         .filter_map(|r| r.value.as_deref())
@@ -179,7 +179,12 @@ pub fn to_review(repo: &Repo) -> Vec<Row> {
             }
             if local.contains(&name) {
                 let mine = format!("refs/heads/{name}");
-                if same_branch(&mine, &value, tracked.get(&mine).map_or("", String::as_str)) {
+                if same_branch(
+                    repo,
+                    &mine,
+                    &value,
+                    tracked.get(&mine).map_or("", String::as_str),
+                ) {
                     continue;
                 }
                 let aside = format!(
@@ -208,20 +213,16 @@ pub fn to_review(repo: &Repo) -> Vec<Row> {
 /// is the command that takes the branch, to run once a refusal is sorted out.
 ///
 /// Makes nothing. What it says is only done once every question is answered.
-pub fn local_for(
-    reference: &str,
-    objects: &Objects,
-    again: Option<&str>,
-) -> Result<(String, String)> {
+pub fn local_for(repo: &Repo, reference: &str, again: Option<&str>) -> Result<(String, String)> {
     if reference.starts_with("refs/heads/") {
         return Ok((reference.into(), reference.into()));
     }
-    let known = remotes();
+    let known = remotes(repo);
     let Some(remote) = remote_in(reference, known) else {
         return Err(Refused(format!("{reference} is not on any remote")));
     };
     let mut local = format!("refs/heads/{}", branch_name(reference, known));
-    let tracked = upstreams();
+    let tracked = upstreams(repo);
     if elsewhere(&local, reference, &tracked) {
         // Another remote's branch of that name has it here, so this one is read as its name with
         // `@<remote>` after it: the name left as it is, so nothing about how branches are named
@@ -237,12 +238,12 @@ pub fn local_for(
             )));
         }
     }
-    let mine = objects.rev(&local);
-    if mine.is_none() || git_ok(&["merge-base", "--is-ancestor", &local, reference]) {
+    let mine = repo.objects.rev(&local);
+    if mine.is_none() || git_ok(repo, &["merge-base", "--is-ancestor", &local, reference]) {
         // Created, or fast-forwarded.
         return Ok((local, reference.into()));
     }
-    if git_ok(&["merge-base", "--is-ancestor", reference, &local]) {
+    if git_ok(repo, &["merge-base", "--is-ancestor", reference, &local]) {
         // Yours is ahead: keep it.
         return Ok((local.clone(), local));
     }
@@ -277,23 +278,25 @@ fn elsewhere(local: &str, reference: &str, tracked: &HashMap<String, String>) ->
 /// inside another's (`bottle` and `bottle/rebase` both map refs/remotes/bottle/rebase/*), calling
 /// it ambiguous. Which remote it is gets decided the way `branch_name` decides it: the longest
 /// that matches.
-fn track(local: &str, chosen: &str) -> Result<()> {
+fn track(repo: &Repo, local: &str, chosen: &str) -> Result<()> {
     let Some(rest) = chosen.strip_prefix("refs/remotes/") else {
         return Ok(());
     };
-    let Some(remote) = remotes()
+    let Some(remote) = remotes(repo)
         .iter()
         .find(|r| rest.starts_with(&format!("{r}/")))
     else {
         return Ok(());
     };
     let name = short(local);
-    git(["config", &format!("branch.{name}.remote"), remote])?;
-    git([
+    repo.git(["config", &format!("branch.{name}.remote"), remote])
+        .out()?;
+    repo.git([
         "config",
         &format!("branch.{name}.merge"),
         &format!("refs/heads/{}", &rest[remote.len() + 1..]),
-    ])?;
+    ])
+    .out()?;
     Ok(())
 }
 
@@ -301,29 +304,30 @@ fn track(local: &str, chosen: &str) -> Result<()> {
 ///
 /// Refused if git won't switch, with the branch put back as it was: made if it wasn't there,
 /// moved back if it was fast-forwarded.
-pub fn switch_to(local: &str, chosen: &str, tip: &str, objects: &Objects) -> Result<()> {
-    let before = objects.rev(local);
+pub fn switch_to(repo: &Repo, local: &str, chosen: &str, tip: &str) -> Result<()> {
+    let before = repo.objects.rev(local);
     match &before {
         None => {
-            git(["branch", "--no-track", short(local), chosen])?;
-            track(local, chosen)?;
+            repo.git(["branch", "--no-track", short(local), chosen])
+                .out()?;
+            track(repo, local, chosen)?;
         }
         // A fast-forward, checked by local_for.
         Some(_) if tip != local => {
-            git(["update-ref", local, tip])?;
+            repo.git(["update-ref", local, tip]).out()?;
         }
         Some(_) => {}
     }
-    let switched = Git::new(["switch", short(local)]).run();
+    let switched = repo.git(["switch", short(local)]).run();
     if switched.ok() {
         return Ok(());
     }
     match &before {
         None => {
-            git(["branch", "-D", short(local)])?;
+            repo.git(["branch", "-D", short(local)]).out()?;
         }
         Some(before) if tip != local => {
-            git(["update-ref", local, before])?;
+            repo.git(["update-ref", local, before]).out()?;
         }
         Some(_) => {}
     }

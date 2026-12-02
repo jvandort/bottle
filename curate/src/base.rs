@@ -13,7 +13,7 @@ use std::fs;
 use crate::args::Args;
 use crate::carry::{Tips, carry, guess, names_for, what_carried};
 use crate::error::{Refused, Result};
-use crate::gitcmd::{Git, Refs, git};
+use crate::gitcmd::Refs;
 use crate::modes::switch_mode;
 use crate::state::{Mode, Repo, Session, abbrev, named, write};
 use crate::ui::{interactive, pick_base, uninterrupted};
@@ -21,7 +21,7 @@ use crate::ui::{interactive, pick_base, uninterrupted};
 fn ask(repo: &Repo, session: &Session) -> Result<String> {
     let mut tips = Tips::new();
     // Read once, for the question.
-    let refs = Refs::new();
+    let refs = Refs::new(&repo.runner);
     let names = names_for(
         repo,
         &session.base,
@@ -30,13 +30,7 @@ fn ask(repo: &Repo, session: &Session) -> Result<String> {
         &mut tips,
         Some(&refs),
     )?;
-    let best = guess(
-        &session.working,
-        &names,
-        &repo.objects,
-        &mut tips,
-        Some(&refs),
-    )?;
+    let best = guess(repo, &session.working, &names, &mut tips, Some(&refs))?;
     let said = if names.is_empty() {
         "no branch".to_string()
     } else {
@@ -53,8 +47,8 @@ fn ask(repo: &Repo, session: &Session) -> Result<String> {
     ];
     let marks = BTreeMap::from([(session.base.clone(), "current base".to_string())]);
     pick_base(
+        repo,
         &session.working,
-        &repo.objects,
         best.as_ref(),
         &header,
         &marks,
@@ -104,21 +98,22 @@ pub fn update_base(repo: &Repo, args: &Args) -> Result<i32> {
             switch_mode(repo, Mode::Write)?;
         }
         let message = format!("curate update-base: onto {}", abbrev(&base, 8));
-        git([
+        repo.git([
             "update-ref",
             "-m",
             &message,
             &session.clean,
             &carried.tip,
             &old_clean,
-        ])?;
+        ])
+        .out()?;
         session.base = base.clone();
         write(&session.dir.join("base"), &base)?;
         let index = session.index(Mode::Read);
         let tmp = index.with_extension("rebasing");
         repo.index_of(&carried.approved, &tmp)?;
         // Non-zero is normal.
-        Git::new(["update-index", "--refresh", "-q"])
+        repo.git(["update-index", "--refresh", "-q"])
             .index(&tmp)
             .run();
         fs::rename(&tmp, &index)?;
