@@ -41,8 +41,7 @@ mod state;
 mod takeover;
 
 pub use lifecycle::{
-    create, delete, delete_branch, delete_left_notes, left_notes, main_of, rename, set_settings,
-    unmerged,
+    create, delete, delete_branch, delete_left_notes, left_notes, rename, set_settings, unmerged,
 };
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{

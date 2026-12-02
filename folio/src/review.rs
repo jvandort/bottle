@@ -253,19 +253,15 @@ pub fn begin_review(p: &Proposal) -> Result<(), String> {
     )
 }
 
-/// Start (or go back to) curate's review of `thread`'s branch `branch`, in `repo`, from where it
-/// left the repo's main: its lane fetched first, as `bottle/<thread>`.
+/// Start (or go back to) curate's review of `thread`'s branch `branch`, in `repo`: its lane fetched
+/// first, as `bottle/<thread>`. Where its clean line starts is curate's to ask, on the terminal,
+/// from the branch's history, where it left main the best guess: a branch stacked on another
+/// starts where that one ends, and only you know which. A review already begun is gone back to.
 pub fn begin_branch_review(repo: &Repo, thread: &str, branch: &str) -> Result<(), String> {
     let remote = lanes::remote_name(thread);
     git(&["fetch", "-q", &remote], Some(&repo.path))?;
     let tracking = format!("{remote}/{branch}");
-    let main = crate::threads::main_of(repo);
-    let base = git(&["merge-base", &main, &tracking], Some(&repo.path))?;
-    run(
-        &repo.path,
-        &curate(),
-        &["review", &tracking, "--from", &base],
-    )
+    run(&repo.path, &curate(), &["review", &tracking])
 }
 
 /// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the

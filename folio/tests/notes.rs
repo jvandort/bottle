@@ -887,54 +887,67 @@ fn bang_gives_a_shell_in_the_notes_and_back_to_the_menu() {
 }
 
 #[test]
-fn c_on_a_threads_branch_begins_its_review_in_the_repo_and_a_shell_there() {
+fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to_it() {
     let mut f = started();
     f.set(
         "FOLIO_CURATE",
         concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
     );
     f.set("SHELL", "/bin/sh");
-    // A branch the agent pushed, a commit past main.
-    fs::write(f.repo.join("more.txt"), "more\n").unwrap();
-    git_in(&f.repo, &["add", "more.txt"]);
-    let tree = git_in(&f.repo, &["write-tree"]);
-    git_in(&f.repo, &["reset", "-q", "HEAD", "more.txt"]);
-    fs::remove_file(f.repo.join("more.txt")).unwrap();
+    // Two branches the agent pushed, the second stacked on the first.
     let repo = f.repo.display().to_string();
-    let more = f.git(&[
-        "-C",
-        &repo,
-        "commit-tree",
-        &tree,
-        "-p",
-        "HEAD",
-        "-m",
-        "more",
-    ]);
-    git_in(
-        &f.repo,
-        &[
-            "update-ref",
-            "refs/namespaces/fix-it-out/refs/heads/genie/fix-it-1",
-            &more,
-        ],
-    );
+    let commit = |parent: &str, file: &str| {
+        fs::write(f.repo.join(file), "more\n").unwrap();
+        git_in(&f.repo, &["add", file]);
+        let tree = git_in(&f.repo, &["write-tree"]);
+        git_in(&f.repo, &["reset", "-q", "HEAD", file]);
+        fs::remove_file(f.repo.join(file)).unwrap();
+        f.git(&["-C", &repo, "commit-tree", &tree, "-p", parent, "-m", file])
+    };
+    let first = commit("HEAD", "first.txt");
+    let second = commit(&first, "second.txt");
+    for (branch, commit) in [("genie/fix-it-1", &first), ("genie/fix-it-2", &second)] {
+        git_in(
+            &f.repo,
+            &[
+                "update-ref",
+                &format!("refs/namespaces/fix-it-out/refs/heads/{branch}"),
+                commit,
+            ],
+        );
+    }
+    // curate asks where it starts, where it left main the best guess: one up is the branch it's
+    // stacked on.
     let (code, out) = f.on_terminal(
         &[],
         &[
             (b"Threads", b"G\r"),
-            (b"genie/fix-it-1", b"c"),
+            (b"genie/fix-it-2", b"c"),
+            (b"starts at", b"k\r"),
             (b"to go back to the menu", b"pwd; exit\r"),
             (b"Back", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
     assert!(out.contains(&repo), "{out}");
-    // The review begun in the repo, its clean line where it left main, left to carry on.
     assert_eq!(
         git_in(&f.repo, &["symbolic-ref", "--short", "HEAD"]),
-        "curate/genie/fix-it-1"
+        "curate/genie/fix-it-2"
     );
+    // Its clean line starts where the branch under it ends: the second commit is all there is.
+    assert_eq!(git_in(&f.repo, &["rev-parse", "HEAD"]), first, "{out}");
+    // c again goes back to the review, nothing asked.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Threads", b"G\r"),
+            (b"genie/fix-it-2", b"c"),
+            (b"to go back to the menu", b"pwd; exit\r"),
+            (b"Back", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("starts at"), "{out}");
 }
 
 #[test]
