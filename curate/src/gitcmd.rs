@@ -79,6 +79,11 @@ pub fn absolute_git_dir() {
     });
 }
 
+/// GIT_DIR made absolute, for a process curate starts other than git, if it was set.
+pub fn git_dir_override() -> Option<&'static Path> {
+    GIT_DIR.get().and_then(|dir| dir.as_deref())
+}
+
 /// The environment every process curate starts gets. GIT_INDEX_FILE is curate's to set, never
 /// inherited.
 pub fn environment(command: &mut Command, index: Option<&Path>) {

@@ -8,7 +8,7 @@ use crate::state::named;
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
 use crate::ui::interactive;
-use crate::{base, commands, gitverb, review, transfer};
+use crate::{base, commands, fixup, gitverb, review, transfer};
 
 pub const HELP: &str = include_str!("help.txt");
 
@@ -32,6 +32,8 @@ const PORTED: &[&str] = &[
     "transfer",
     "update-base",
     "git",
+    "fixup",
+    "resolve",
 ];
 
 /// Whether this curate runs the command itself, rather than handing it to the Python.
@@ -155,6 +157,8 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
         "transfer" => transfer::transfer(repo, rest),
         "update-base" => base::update_base(repo, rest),
         "git" => gitverb::git(repo, rest),
+        "fixup" => fixup::fixup(repo, rest),
+        "resolve" => fixup::resolve(repo, rest),
         other => unreachable!("{other} isn't ported, so it goes to the Python"),
     }
 }

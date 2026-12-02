@@ -22,6 +22,7 @@ mod cli;
 mod commands;
 mod error;
 mod executable;
+mod fixup;
 mod gitcmd;
 mod gitverb;
 mod hooks;
