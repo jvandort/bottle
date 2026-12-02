@@ -13,8 +13,9 @@
 //! The notes deleted threads left are listed to read, then delete (`D`), their thread's name typed
 //! first: what's worth keeping of them is copied out by hand. Any notes listed open in Obsidian
 //! (`x`, as netrw opens a file with the system's app), or in a shell there (`!`). `R` renames a
-//! thread, as netrw renames a file. `/` searches, and `n` and `N` find again. Moving is vim's: `j` and `k`, `gg` and `G`, `{` and `}` by
-//! section, as by paragraph, and Ctrl-d, Ctrl-u, Ctrl-f, and Ctrl-b by page.
+//! thread, as netrw renames a file, and `D` deletes one of a thread's branches. `/` searches, and
+//! `n` and `N` find again. Moving is vim's: `j` and `k`, `gg` and `G`, `{` and `}` by section, as by
+//! paragraph, and Ctrl-d, Ctrl-u, Ctrl-f, and Ctrl-b by page.
 //!
 //! What it does with a key, and what it draws, are Menu's, testable without a terminal: drawn to
 //! ratatui's TestBackend there, as to the terminal here.
@@ -211,6 +212,8 @@ pub enum Action {
     Go(View),
     /// A thread renamed, as `folio rename`: the repo, and the thread.
     Rename(Repo, String),
+    /// A branch deleted from the thread's lane, the thread being the view's.
+    DeleteBranch(String),
 }
 
 /// What's in `view`. `current` is the repo `folio` was run in, if any.
@@ -698,6 +701,9 @@ impl Menu {
                         .notes()
                         .map_or(Action::Nothing, |path| Action::Open(path.to_path_buf())),
                     (KeyCode::Char('D'), Some(Item::Left(left))) => Action::Delete(left.clone()),
+                    (KeyCode::Char('D'), Some(Item::Branch(b))) => {
+                        Action::DeleteBranch(b.name.clone())
+                    }
                     (
                         KeyCode::Char('R'),
                         Some(Item::Go {
@@ -902,7 +908,12 @@ impl Menu {
                 ("q", "quit"),
             ],
             Some(Item::Go { .. }) => &[("enter", "go into"), ("q", "quit")],
-            Some(Item::Branch(_)) => &[("{ }", "features"), ("-", "go up"), ("q", "quit")],
+            Some(Item::Branch(_)) => &[
+                ("D", "delete"),
+                ("{ }", "features"),
+                ("-", "go up"),
+                ("q", "quit"),
+            ],
             Some(_) => &[("x", "open in Obsidian"), ("!", "shell"), ("q", "quit")],
             None => &[("q", "quit")],
         };
@@ -1002,6 +1013,32 @@ fn made(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     crate::notes::ensure_store(path)
+}
+
+/// Delete a thread's branch, once you've said so: y if all of it is in main already, its name
+/// typed if not.
+fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> String {
+    let unmerged = match threads::unmerged(repo, thread, branch) {
+        Ok(unmerged) => unmerged,
+        Err(e) => return shown(e),
+    };
+    let sure = match &unmerged {
+        None => yes(&format!(
+            "\n{branch}: everything in it is in main already. Delete it from {thread}'s lane?"
+        )),
+        Some(what) => {
+            println!("\n{branch} has what main hasn't: {what}. Deleting it can't be undone.");
+            prompt::input(&format!("Type {branch} to delete it: ")).map(|t| t.trim().to_string())
+                == Some(branch.to_string())
+        }
+    };
+    if !sure {
+        return format!("Kept {branch}");
+    }
+    match threads::delete_branch(repo, thread, branch) {
+        Ok(()) => format!("Deleted {branch}"),
+        Err(e) => shown(e),
+    }
 }
 
 /// Rename the thread, to a name typed, as `folio rename` would: a paused one only.
@@ -1105,6 +1142,12 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 }
                 Action::Rename(repo, thread) => {
                     outside(&mut screen, || rename(engine, &repo, &thread)).map_err(failed)?
+                }
+                Action::DeleteBranch(branch) => {
+                    let View::Thread(repo, thread) = &view else {
+                        continue;
+                    };
+                    outside(&mut screen, || delete_branch(repo, thread, &branch)).map_err(failed)?
                 }
                 Action::Go(to) => {
                     let from = std::mem::replace(&mut view, to);
@@ -1413,6 +1456,10 @@ mod tests {
         m.up = thread.up();
         assert!(matches!(m.selected(), Some(Item::Branch(_))));
         assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
+        assert_eq!(
+            m.press(key(KeyCode::Char('D'))),
+            Action::DeleteBranch("genie/memory-1".into())
+        );
         assert_eq!(
             m.press(key(KeyCode::Char('-'))),
             Action::Go(View::Repo(repo))

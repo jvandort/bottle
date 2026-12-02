@@ -813,6 +813,63 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
 }
 
 #[test]
+fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
+    let f = started();
+    let lane = |b: &str| format!("refs/namespaces/fix-it-out/refs/heads/{b}");
+    // genie/fix-it-1 is all in main; genie/fix-it-2 has commits main hasn't.
+    git_in(&f.repo, &["update-ref", &lane("genie/fix-it-1"), "HEAD"]);
+    fs::write(f.repo.join("more.txt"), "more\n").unwrap();
+    git_in(&f.repo, &["add", "more.txt"]);
+    let more_tree = git_in(&f.repo, &["write-tree"]);
+    git_in(&f.repo, &["reset", "-q", "HEAD", "more.txt"]);
+    fs::remove_file(f.repo.join("more.txt")).unwrap();
+    let repo = f.repo.display().to_string();
+    let more = f.git(&[
+        "-C",
+        &repo,
+        "commit-tree",
+        &more_tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "more",
+    ]);
+    git_in(&f.repo, &["update-ref", &lane("genie/fix-it-2"), &more]);
+    let workspace = f.workspace("fix-it");
+    git_in(&workspace, &["branch", "genie/fix-it-1"]);
+    let has = |r: &str| git_in(&f.repo, &["for-each-ref", r]).contains(r);
+    // In main already: y deletes it. Newest first, it's the second.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Threads", b"G\r"),
+            (b"genie/fix-it-2", b"jD"),
+            (b"Delete it from fix-it's lane? [y/N]", b"y\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!has(&lane("genie/fix-it-1")), "{out}");
+    // The agent's copy is the agent's, as curate's integrate leaves it.
+    assert!(git_in(&workspace, &["branch", "--list", "genie/fix-it-1"]).contains("fix-it-1"));
+    // Not in main: its name typed, or it stays.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Threads", b"G\r"),
+            (b"genie/fix-it-2", b"D"),
+            (b"Type genie/fix-it-2 to delete it: ", b"no\r"),
+            (b"Kept", b"D"),
+            (b"Type genie/fix-it-2 to delete it: ", b"genie/fix-it-2\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("it would change"), "{out}");
+    assert!(!has(&lane("genie/fix-it-2")));
+}
+
+#[test]
 fn bang_gives_a_shell_in_the_notes_and_back_to_the_menu() {
     let mut f = started();
     f.set("SHELL", "/bin/sh");

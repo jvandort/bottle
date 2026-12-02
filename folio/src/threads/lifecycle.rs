@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::advice::{advice, durable, sidecar as sidecar_advice};
 use crate::bottles::State;
 use crate::engine::{self, Engine, Mount, Order};
+use crate::git::git;
 use crate::repos::{Repo, check_repo_spec, default_spec};
 use crate::{broker, lanes, notes, runners, store};
 
@@ -410,6 +411,85 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: deleted", thread.name);
+    Ok(())
+}
+
+/// The branch the repo's work lands on: origin's default, else `main`, else what's checked out.
+fn main_of(repo: &Repo) -> String {
+    git(
+        &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+        Some(&repo.path),
+    )
+    .ok()
+    .filter(|r| !r.is_empty())
+    .unwrap_or_else(|| {
+        if crate::git::succeeds(
+            &["rev-parse", "-q", "--verify", "refs/heads/main"],
+            Some(&repo.path),
+        ) {
+            "refs/heads/main".into()
+        } else {
+            "HEAD".into()
+        }
+    })
+}
+
+/// What merging `thread`'s branch `branch`, in its lane, into the repo's main would change, in a
+/// few words; None if nothing would: all of it is there already, however it got there (squashed,
+/// say). Its content, not its commits.
+pub fn unmerged(repo: &Repo, thread: &str, branch: &str) -> Result<Option<String>, String> {
+    let lane = format!(
+        "refs/namespaces/{}/refs/heads/{branch}",
+        lanes::namespace(thread, lanes::OUT)
+    );
+    let main = main_of(repo);
+    let merged = std::process::Command::new("git")
+        .args(["merge-tree", "--write-tree", &main, &lane])
+        .current_dir(&repo.path)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    let tree = String::from_utf8_lossy(&merged.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    if !merged.status.success() {
+        return Ok(Some(format!("it conflicts with {}", short(&main))));
+    }
+    if tree
+        == git(
+            &["rev-parse", &format!("{main}^{{tree}}")],
+            Some(&repo.path),
+        )?
+    {
+        return Ok(None);
+    }
+    let stat = git(&["diff", "--shortstat", &main, &tree], Some(&repo.path))?;
+    Ok(Some(format!(
+        "into {}, it would change {}",
+        short(&main),
+        stat.trim()
+    )))
+}
+
+/// A ref's short name: `origin/main` for refs/remotes/origin/main.
+fn short(name: &str) -> &str {
+    name.strip_prefix("refs/remotes/")
+        .or_else(|| name.strip_prefix("refs/heads/"))
+        .unwrap_or(name)
+}
+
+/// Delete `thread`'s branch `branch` from its lane, and your copy of it, as curate's integrate
+/// does: the agent's own copy in its bottle is left as it is.
+pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<(), String> {
+    let lane = format!(
+        "refs/namespaces/{}/refs/heads/{branch}",
+        lanes::namespace(thread, lanes::OUT)
+    );
+    git(&["update-ref", "-d", &lane], Some(&repo.path))?;
+    let yours = format!("refs/remotes/{}/{branch}", lanes::remote_name(thread));
+    let _ = crate::git::succeeds(&["update-ref", "-d", &yours], Some(&repo.path));
+    crate::log::log!("threads", "{thread}: deleted branch {branch}");
     Ok(())
 }
 
