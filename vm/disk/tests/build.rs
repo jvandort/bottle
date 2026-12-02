@@ -312,7 +312,7 @@ impl Drop for Fixture {
 #[test]
 fn imports_an_image_then_builds_on_a_stage() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of disk/tests/build.rs)");
+        eprintln!("skipped: needs root (see the top of vm/disk/tests/build.rs)");
         return;
     }
     let f = Fixture::new();

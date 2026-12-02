@@ -150,7 +150,7 @@ impl Drop for Fixture {
 #[test]
 fn machines_are_made_started_used_stopped_and_deleted() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of cli/tests/machine.rs)");
+        eprintln!("skipped: needs root (see the top of vm/cli/tests/machine.rs)");
         return;
     }
     let f = Fixture::new();
@@ -297,7 +297,7 @@ fn machines_are_made_started_used_stopped_and_deleted() {
 #[test]
 fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of cli/tests/machine.rs)");
+        eprintln!("skipped: needs root (see the top of vm/cli/tests/machine.rs)");
         return;
     }
     let f = Fixture::new();

@@ -150,7 +150,7 @@ except ConnectionResetError:
 #[test]
 fn connections_are_decided_by_the_host_and_names_resolved_there() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of agent/tests/net.rs)");
+        eprintln!("skipped: needs root (see the top of vm/agent/tests/net.rs)");
         return;
     }
     let host = host_address();

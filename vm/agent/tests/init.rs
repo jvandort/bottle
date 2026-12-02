@@ -247,7 +247,7 @@ fn deletions() -> Vec<u8> {
 #[test]
 fn stacks_unpacks_and_stops_clean() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of agent/tests/init.rs)");
+        eprintln!("skipped: needs root (see the top of vm/agent/tests/init.rs)");
         return;
     }
     let mut bottle = Bottle::start();

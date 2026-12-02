@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["agent-proto", "agent", "agent-client", "net", "cli", "disk", "formats", "folio", "folio/standin", "curate"]
+members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "folio", "folio/standin", "curate"]
 # xtask, a workspace of its own: it makes .libkrun, which loading this one takes (see
 # xtask/src/libkrun.rs). .libkrun's crates are libkrun's, not this workspace's (their tests and
 # dev-dependencies too), though they're in its directory.
@@ -12,11 +12,11 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-bottle-agent-client = { path = "agent-client" }
-bottle-agent-proto = { path = "agent-proto" }
-bottle-disk = { path = "disk" }
-bottle-formats = { path = "formats" }
-bottle-net = { path = "net" }
+bottle-agent-client = { path = "vm/agent-client" }
+bottle-agent-proto = { path = "vm/agent-proto" }
+bottle-disk = { path = "vm/disk" }
+bottle-formats = { path = "vm/formats" }
+bottle-net = { path = "vm/net" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 # The system's calls, safe: rustix's own (on Linux, without libc), where libc's would be unsafe ours.
