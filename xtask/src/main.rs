@@ -35,9 +35,9 @@
 //! builds every distribution this machine builds.
 //!
 //! With --release, a release's (by default, of every TRIPLE this machine builds): the same files, built with cargo's `distribution` profile (no
-//! symbols, optimized across crates: smaller, and slower to build), with folio, built so too, beside
-//! bottle-cli (copied to runners with the rest; the dev shims build their own), and Linux's mke2fs
-//! stripped,
+//! symbols, optimized across crates: smaller, and slower to build), with folio and curate, built so
+//! too, beside bottle-cli (copied to runners with the rest; the dev shims build their own), and
+//! Linux's mke2fs stripped,
 //! into $CARGO_TARGET_DIR's release-dists, as dist and dist-TRIPLE there (so a release's
 //! bottle-cli finds the other distributions it copies to runners among the release's, beside it).
 //! Without it, cargo's release profile, which the dev shims build, quickly.
@@ -125,12 +125,12 @@ impl Profile {
         }
     }
 
-    /// What cargo builds for a distribution: bottle-cli, and for a release, folio too (the dev
-    /// shims build their own folio).
+    /// What cargo builds for a distribution: bottle-cli, and for a release, folio and curate too
+    /// (the dev shims build their own).
     fn packages(self) -> &'static [&'static str] {
         match self {
             Profile::Dev => &["-p", "bottle-cli"],
-            Profile::Release => &["-p", "bottle-cli", "-p", "folio"],
+            Profile::Release => &["-p", "bottle-cli", "-p", "folio", "-p", "curate"],
         }
     }
 

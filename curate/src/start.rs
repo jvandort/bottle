@@ -1,0 +1,318 @@
+//! Beginning a review: choosing the base, and naming the clean line.
+
+use std::io::Read;
+
+use crate::args::Args;
+use crate::branches::{fetch, local_for, switch_to, to_review};
+use crate::carry::{Carried, carry, choose_base, find, report};
+use crate::error::{Refused, Result};
+use crate::hooks::install;
+use crate::pick::choose;
+use crate::state::{
+    CLEAN_PREFIX, Mode, Repo, STATE_VERSION, Session, abbrev, encode, named, short, write,
+};
+use crate::ui::{ask_for_base, interactive, uninterrupted};
+
+/// A branch that can't coexist with `name`, because refs are paths.
+///
+/// refs/heads/curate and refs/heads/curate/anything can't both exist, since one is a file where
+/// the other needs a directory. So a branch called exactly `curate` rules out the whole namespace,
+/// and it's worth saying that rather than relaying git's "cannot lock ref".
+pub fn branch_conflict(repo: &Repo, name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('/').collect();
+    for i in 1..parts.len() {
+        let prefix = parts[..i].join("/");
+        if repo.objects.rev(&format!("refs/heads/{prefix}")).is_some() {
+            return Some(prefix);
+        }
+    }
+    let under = repo
+        .git([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname:short)",
+            &format!("refs/heads/{name}/"),
+        ])
+        .run()
+        .trimmed();
+    (!under.is_empty()).then_some(under)
+}
+
+pub fn start(repo: &Repo, args: &Args) -> Result<i32> {
+    if repo.session().is_some() && repo.mode() == Mode::Read && repo.consistent() {
+        return Err(Refused(
+            "finish the current review first: `curate write`".into(),
+        ));
+    }
+    if args.is_empty() && interactive() {
+        return start_chosen(repo);
+    }
+
+    let (base_arg, clean_arg) = (args.value("--from"), args.value("--clean"));
+
+    let Some(head) = repo.head() else {
+        return Err(Refused(
+            "HEAD is detached. The working line has to be a branch.".into(),
+        ));
+    };
+    let source = args
+        .value("--copy")
+        .map(|name| find(repo, name))
+        .transpose()?;
+    let beginning = prepare(
+        repo,
+        &head,
+        base_arg.filter(|b| !b.is_empty()),
+        clean_arg,
+        source,
+    )?;
+    begin(repo, beginning, false)?;
+    Ok(0)
+}
+
+/// Ask which branch to review, out of everything there is, then begin.
+///
+/// The branch you're on is the one offered, but it isn't taken silently. `curate read` on a
+/// branch that merely happens to be checked out is as likely to be a mistake as a decision.
+/// Fetching first, because the branch worth reviewing is often the one somebody just pushed.
+fn start_chosen(repo: &Repo) -> Result<i32> {
+    fetch(repo, None);
+    let rows = to_review(repo);
+    if rows.is_empty() {
+        return Err(Refused("no branches to review".into()));
+    }
+    let head = repo.head();
+    let cursor = rows
+        .iter()
+        .position(|r| r.value.is_some() && r.value == head)
+        .unwrap_or(0);
+    let header = ["Review which branch?".to_string(), String::new()];
+    let chosen = choose(
+        &header,
+        rows,
+        cursor,
+        None,
+        "cancelled; nothing was created",
+    )?;
+    let (local, tip) = local_for(repo, &chosen, None)?;
+
+    if head.as_ref() != Some(&local) && repo.sessions().iter().any(|s| s.working == local) {
+        // Nothing to start, but somewhere to go: this is how you get back to it.
+        switch_to(repo, &local, &chosen, &tip)?;
+        repo.recover()?;
+        say!(
+            "curate: {} has a review already; switched to it.",
+            named(&local)
+        );
+        return Ok(0);
+    }
+
+    // Every question before anything moves, so cancelling the base leaves you where you were,
+    // and so does anything prepare refuses.
+    clean_line_for(repo, &local, None)?;
+    let base = ask_for_base(repo, &tip, &repo.clean_lines())?;
+    let beginning = prepare(repo, &local, Some(&base), None, None)?;
+    uninterrupted(|| -> Result<()> {
+        if head.as_ref() != Some(&local) {
+            switch_to(repo, &local, &chosen, &tip)?;
+        }
+        begin(repo, beginning, false)
+    })?;
+    Ok(0)
+}
+
+/// A review that can begin: every check passed, and nothing written but objects, so refusing here
+/// or anywhere before leaves nothing behind.
+pub struct Beginning {
+    pub session: Session,
+    /// refs/heads/<name>
+    pub working: String,
+    pub base: String,
+    pub source: Option<Session>,
+    pub carried: Carried,
+}
+
+/// The name a new review's clean line gets, refused if it can't. Checked before any question, so
+/// nobody answers one for nothing.
+pub fn clean_line_for(repo: &Repo, working: &str, clean_arg: Option<&str>) -> Result<String> {
+    let working_name = short(working);
+    if repo
+        .objects
+        .rev(&format!("refs/heads/{CLEAN_PREFIX}"))
+        .is_some()
+    {
+        // Refs are paths, so this branch rules out the whole namespace. Curate could dodge it
+        // with a different name, but then the rule people have to remember stops being one rule.
+        return Err(Refused(format!(
+            "there is a branch named `{CLEAN_PREFIX}`, and curate keeps every clean line under \
+             `{CLEAN_PREFIX}/`. Refs are paths, so the two cannot coexist -- if you use curate, you \
+             cannot have a branch with that name.\nRename it: `git branch -m {CLEAN_PREFIX} <something-else>`."
+        )));
+    }
+
+    let clean_name = match clean_arg.filter(|c| !c.is_empty()) {
+        Some(clean) => clean.to_string(),
+        None => format!("{CLEAN_PREFIX}/{working_name}"),
+    };
+    if let Some(blocker) = branch_conflict(repo, &clean_name) {
+        return Err(Refused(format!(
+            "'{clean_name}' collides with the branch '{blocker}': refs are paths, so git cannot have both"
+        )));
+    }
+
+    if Session::new(repo, &encode(&clean_name)).exists() {
+        return Err(Refused(format!(
+            "a review of '{clean_name}' already exists. `curate status`, or `curate drop {clean_name}`."
+        )));
+    }
+    let clean = repo.objects.rev(&format!("refs/heads/{clean_name}"));
+    if clean.is_some() && !clean_name.starts_with(&format!("{CLEAN_PREFIX}/")) {
+        return Err(Refused(format!("branch {clean_name} already exists")));
+    }
+    if let Some(clean) = clean {
+        // In curate's namespace, and no review has it, or the check above would have said so:
+        // what's left of one whose record is gone.
+        let what = match repo.objects.rev(working) {
+            None => String::new(),
+            Some(mine)
+                if repo
+                    .git(["rev-list", "-n1", &clean, "--not", &mine])
+                    .out_anyway()
+                    .is_empty() =>
+            {
+                format!(", with nothing {} doesn't have", named(working))
+            }
+            Some(_) => format!(", with commits of its own: `git log {working_name}..{clean_name}`"),
+        };
+        return Err(Refused(format!(
+            "branch {clean_name} already exists, but no review has it: it's left over from one whose \
+             record is gone{what}. If you don't need it, `git branch -D {clean_name}`, and start again."
+        )));
+    }
+
+    Ok(clean_name)
+}
+
+/// Everything `start` checks and works out, for a working line that needn't be checked out, nor
+/// exist yet, when `transfer` is about to make it.
+pub fn prepare(
+    repo: &Repo,
+    working: &str,
+    base_arg: Option<&str>,
+    clean_arg: Option<&str>,
+    source: Option<Session>,
+) -> Result<Beginning> {
+    let clean_name = clean_line_for(repo, working, clean_arg)?;
+    let mut session = Session::new(repo, &encode(&clean_name));
+
+    if source.as_ref().is_some_and(|s| s.working == working) {
+        return Err(Refused(format!(
+            "that is the review of {}, the branch you are on",
+            named(working)
+        )));
+    }
+
+    let base = if let Some(base_arg) = base_arg {
+        repo.objects
+            .rev(base_arg)
+            .ok_or_else(|| Refused(format!("cannot resolve {base_arg}")))?
+    } else if let Some(source) = &source {
+        choose_base(repo, source, working, None)?
+    } else if interactive() {
+        // Asking beats guessing: --from is the one argument that decides what the review
+        // contains, so a person present gets to see and confirm it.
+        ask_for_base(repo, working, &repo.clean_lines())?
+    } else {
+        // And with nobody to ask, the flag, as every command takes one. A guess nobody saw is a
+        // review of the wrong commits.
+        return Err(Refused(
+            "where does the clean line start? `curate start --from <base>`".into(),
+        ));
+    };
+
+    // Copying writes objects and no refs, so a copy that's refused part way leaves nothing
+    // behind, exactly like a start that is.
+    let carried = match &source {
+        Some(source) => carry(repo, source, &base)?,
+        None => Carried::new(
+            base.clone(),
+            repo.git(["rev-parse", &format!("{base}^{{tree}}")]).out()?,
+        ),
+    };
+    session.clean = format!("refs/heads/{clean_name}");
+    session.working = working.into();
+    Ok(Beginning {
+        session,
+        working: working.into(),
+        base,
+        source,
+        carried,
+    })
+}
+
+/// A new review's id: 128 random bits, as hex, so no two reviews share one. Ids are only ever
+/// compared, so nothing about them needs to be more than unique.
+fn new_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Write what `prepare` worked out: the clean line, and the review. `opening` means the caller
+/// goes on to open it in read mode, so says so itself.
+pub fn begin(repo: &Repo, b: Beginning, opening: bool) -> Result<()> {
+    let Beginning {
+        mut session,
+        working,
+        base,
+        source,
+        carried,
+    } = b;
+    let clean_name = short(&session.clean).to_string();
+    uninterrupted(|| -> Result<()> {
+        repo.git(["branch", &clean_name, &carried.tip]).out()?;
+        // Before any other state exists.
+        write(&repo.state.join("version"), &STATE_VERSION.to_string())?;
+        session.id = new_id()?;
+        write(&session.dir.join("id"), &session.id)?;
+        write(&session.dir.join("clean"), &session.clean)?;
+        write(&session.dir.join("working"), &working)?;
+        write(&session.dir.join("base"), &base)?;
+        if let Some(source) = &source {
+            write(&session.dir.join("copied-from"), &source.id)?;
+        }
+
+        let index = session.index(Mode::Read);
+        repo.index_of(&carried.approved, &index)?;
+        // Non-zero means work to review.
+        repo.git(["update-index", "--refresh"]).index(&index).run();
+        repo.set_state(Mode::Write, &session)?;
+        session.record(repo, Mode::Write)
+    })?;
+    install(repo, false)?;
+
+    let working_name = short(&working);
+    if let Some(source) = &source {
+        report(source, &carried);
+    }
+    say!(
+        "curate: clean line '{clean_name}' at {}, working line '{working_name}'.",
+        abbrev(&carried.tip, 8)
+    );
+    if !opening {
+        say!("        `curate read` to start reading; `curate write` to go back.");
+    }
+    match &source {
+        Some(source) => {
+            say!("        Wrong base? `curate drop {working_name}` undoes the copy.");
+            say!(
+                "        The review of {} is untouched, and ends when this one is integrated.",
+                named(&source.working)
+            );
+        }
+        None => say!(
+            "        Wrong base? `curate drop {working_name}` undoes all of this, while nothing is approved."
+        ),
+    }
+    Ok(())
+}

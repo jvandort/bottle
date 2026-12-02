@@ -75,7 +75,7 @@ pub(super) fn linux_clis(
     cargo(&args, &env)?;
     let programs: &[&str] = match profile {
         Profile::Dev => &["bottle-cli"],
-        Profile::Release => &["bottle-cli", "folio"],
+        Profile::Release => &["bottle-cli", "folio", "curate"],
     };
     for (triple, out) in dists {
         for program in programs {

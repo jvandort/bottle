@@ -26,7 +26,7 @@ over ssh. Let the agent run with full permissions inside. Take back only the com
   [Dev Container feature](https://containers.dev/implementors/features/) format, chosen in a spec
   file. Images are prebuilt, and rebuilt when they go stale.
 - **No setup.** Installs what it needs on first use, and asks first. No Docker, no sudo, just
-  Python and Homebrew.
+  Rust and Xcode's command line tools.
 
 ## What a bottle is for
 
@@ -61,7 +61,6 @@ one. A runner's are its own bottle-cli's, which folio runs there.
 ## Prerequisites
 
 - macOS on Apple silicon
-- Python 3.11+, for curate (folio and its tests are Rust)
 - [Rust](https://rustup.rs), with the musl target for the VMs' agent
   (`rustup target add aarch64-unknown-linux-musl`), and Xcode's command line
   tools

@@ -49,15 +49,17 @@ pub(super) fn mac_cli(profile: Profile, out: &Path) -> Result<()> {
         same_time(&built, &cli)?;
     }
     if profile == Profile::Release {
-        let built = target().join(profile.dir()).join("folio");
-        let folio = out.join("folio");
-        if copy(&built, &folio)? {
-            // Signed afresh, as stripping it may have left its signature behind.
-            step("signing folio");
-            run(Command::new("codesign")
-                .args(["--force", "-s", "-"])
-                .arg(&folio))?;
-            same_time(&built, &folio)?;
+        for program in ["folio", "curate"] {
+            let built = target().join(profile.dir()).join(program);
+            let copied = out.join(program);
+            if copy(&built, &copied)? {
+                // Signed afresh, as stripping it may have left its signature behind.
+                step(&format!("signing {program}"));
+                run(Command::new("codesign")
+                    .args(["--force", "-s", "-"])
+                    .arg(&copied))?;
+                same_time(&built, &copied)?;
+            }
         }
     }
     Ok(())
