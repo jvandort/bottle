@@ -1,11 +1,13 @@
 //! Reporting on reviews, and forgetting them.
 
 use crate::args::Args;
+use crate::branches::local_name;
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
 use crate::gitcmd::only_on;
 use crate::hooks::{foreign, me};
 use crate::modes::switch_mode;
+use crate::review::resolve;
 use crate::state::{Mode, Repo, Session, abbrev, named, short};
 
 /// What's wrong that curate can't put right by itself.
@@ -92,6 +94,9 @@ fn based_on(repo: &Repo, session: &Session) -> Result<String> {
 
 pub fn status(repo: &Repo, args: &Args) -> Result<i32> {
     let porcelain = args.has("--porcelain");
+    if let Some(name) = args.first() {
+        return status_of(repo, name, porcelain);
+    }
     let wrong = problems(repo);
     let session = repo.session();
     let consistent = repo.consistent();
@@ -168,6 +173,54 @@ pub fn status(repo: &Repo, args: &Args) -> Result<i32> {
         for more in lines {
             say!("         {more}");
         }
+    }
+    Ok(0)
+}
+
+/// The review of the branch named, the one you're in or not: found as `review` would find it, so
+/// a remote branch by the local branch it's read on. Nothing for a branch with no review, which
+/// is a script's answer to whether it has one.
+fn status_of(repo: &Repo, name: &str, porcelain: bool) -> Result<i32> {
+    let local = local_name(repo, &resolve(repo, name)?)?;
+    let Some(session) = repo
+        .sessions()
+        .into_iter()
+        .find(|s| s.working == local || s.clean == local)
+    else {
+        if !porcelain {
+            say!("curate: {} has no review.", named(&local));
+        }
+        return Ok(0);
+    };
+    let current = repo
+        .session()
+        .is_some_and(|active| active.slug == session.slug);
+    let fixup = if session.fixup_pending() {
+        "pending"
+    } else {
+        "none"
+    };
+    if porcelain {
+        say!("working={}", session.working);
+        say!("clean={}", session.clean);
+        say!("base={}", session.base);
+        say!("fixup={fixup}");
+        say!("current={}", if current { "yes" } else { "no" });
+        return Ok(0);
+    }
+    say!("working branch:  {}", short(&session.working));
+    say!("clean branch:    {}", short(&session.clean));
+    say!("base:            {}", based_on(repo, &session)?);
+    if fixup == "pending" {
+        say!("fixup:           paused on a conflict");
+    }
+    if current {
+        say!("\nThe review you are in.");
+    } else {
+        say!(
+            "\nPaused. `curate review {}` goes back to it.",
+            short(&session.working)
+        );
     }
     Ok(0)
 }

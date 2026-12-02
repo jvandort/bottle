@@ -7,13 +7,13 @@ mod review_another {
     use super::harness::{Case, sorted};
     use std::fs;
 
-    struct Fixture {
-        t: Case,
-        base: String,
-        other_tip: String,
+    pub struct Fixture {
+        pub t: Case,
+        pub base: String,
+        pub other_tip: String,
     }
 
-    fn set_up() -> Fixture {
+    pub fn set_up() -> Fixture {
         let t = Case::new();
         let base = t.make_base();
         t.repo.git(&["branch", "other"]);
@@ -31,7 +31,7 @@ mod review_another {
     }
 
     impl Fixture {
-        fn review(&self, args: &[&str]) -> String {
+        pub fn review(&self, args: &[&str]) -> String {
             let mut all = vec!["review"];
             all.extend_from_slice(args);
             let result = self.t.repo.curate(&all).ok();
@@ -53,7 +53,7 @@ mod review_another {
 
         /// `genie/x` on each of two remotes, two threads' branches of one name, and the first
         /// already a branch here, tracking its remote's.
-        fn two_remotes_with_genie_x(&self) {
+        pub fn two_remotes_with_genie_x(&self) {
             for remote in ["bottle/a", "bottle/b"] {
                 self.t.repo.git(&["remote", "add", remote, "unused"]);
             }
@@ -302,5 +302,108 @@ mod review_another {
         let why = f.refused(&[]);
         assert!(why.contains("curate review <branch>"), "{why}");
         assert!(why.contains("curate read"), "{why}");
+    }
+}
+
+/// `curate status <branch>`: any review, the one you're in or not, by the branch it's of.
+mod status_of_a_branch {
+    use super::harness::fields;
+    use super::review_another::set_up;
+
+    #[test]
+    fn the_review_you_are_in_and_one_paused() {
+        let f = set_up();
+        let wip_clean = f.t.repo.git(&["rev-parse", "curate/wip"]);
+        f.review(&["other", "--from", &f.base]);
+        let other = fields(
+            &f.t.repo
+                .curate(&["status", "--porcelain", "other"])
+                .ok()
+                .stdout,
+        );
+        assert_eq!(other["working"], "refs/heads/other");
+        assert_eq!(other["clean"], "refs/heads/curate/other");
+        assert_eq!(other["base"], f.base);
+        assert_eq!(other["current"], "yes");
+        let wip = fields(
+            &f.t.repo
+                .curate(&["status", "--porcelain", "wip"])
+                .ok()
+                .stdout,
+        );
+        assert_eq!(wip["working"], "refs/heads/wip");
+        assert_eq!(wip["base"], f.base);
+        assert_eq!(wip["fixup"], "none");
+        assert_eq!(wip["current"], "no");
+        // By its clean line too, and nothing moved.
+        let by_clean = fields(
+            &f.t.repo
+                .curate(&["status", "--porcelain", "curate/wip"])
+                .ok()
+                .stdout,
+        );
+        assert_eq!(by_clean["working"], "refs/heads/wip");
+        assert_eq!(wip_clean, f.t.repo.git(&["rev-parse", "curate/wip"]));
+        assert_eq!(f.t.repo.status_fields()["working"], "refs/heads/other");
+        // In words, for a person.
+        let said = f.t.repo.curate(&["status", "wip"]).ok().stdout;
+        assert!(said.contains("Paused. `curate review wip`"), "{said}");
+    }
+
+    #[test]
+    fn a_branch_with_no_review_has_nothing_to_say() {
+        let f = set_up();
+        let ran = f.t.repo.curate(&["status", "--porcelain", "other"]).ok();
+        assert_eq!(ran.stdout.trim(), "");
+        let said = f.t.repo.curate(&["status", "other"]).ok().stdout;
+        assert!(said.contains("has no review"), "{said}");
+    }
+
+    #[test]
+    fn a_remote_branch_by_the_branch_it_is_read_on() {
+        let f = set_up();
+        f.two_remotes_with_genie_x();
+        let theirs = f.t.repo.git(&[
+            "commit-tree",
+            &format!("{}^{{tree}}", f.base),
+            "-p",
+            &f.base,
+            "-m",
+            "b's work",
+        ]);
+        f.t.repo
+            .git(&["update-ref", "refs/remotes/bottle/b/genie/x", &theirs]);
+        let none =
+            f.t.repo
+                .curate(&["status", "--porcelain", "bottle/b/genie/x"])
+                .ok();
+        assert_eq!(none.stdout.trim(), "", "a's review isn't b's");
+        f.review(&["bottle/b/genie/x", "--from", &f.base]);
+        let b = fields(
+            &f.t.repo
+                .curate(&["status", "--porcelain", "bottle/b/genie/x"])
+                .ok()
+                .stdout,
+        );
+        assert_eq!(b["working"], "refs/heads/genie/x@bottle/b");
+        let a = fields(
+            &f.t.repo
+                .curate(&["status", "--porcelain", "bottle/a/genie/x"])
+                .ok()
+                .stdout,
+        );
+        assert_eq!(a["working"], "refs/heads/genie/x");
+    }
+
+    #[test]
+    fn no_such_branch() {
+        let f = set_up();
+        let ran = f.t.repo.curate(&["status", "--porcelain", "nope"]);
+        assert_ne!(ran.code, 0);
+        assert!(
+            ran.stderr.contains("no branch named nope"),
+            "{}",
+            ran.stderr
+        );
     }
 }

@@ -33,10 +33,12 @@ pub const HELP: &str = "  curate start --from <base>   begin. The clean line sta
                                whatever mode you are in, then come back. So
                                `curate git pull` without leaving the review.
   curate switch                toggle between the two.
-  curate status                which mode you are in, the two branches, the
+  curate status [<branch>]     which mode you are in, the two branches, the
                                base the clean line starts at, and anything
                                wrong that curate cannot put right.
                                For what is unreviewed, use `git status`.
+                               With a branch, that branch's review, whether
+                               you are in it or not. --porcelain for scripts.
   curate fixup <commit>        fold what you have approved into an existing
                                clean commit, instead of appending a fix to it.
                                --continue / --abort when it conflicts.
@@ -127,7 +129,7 @@ impl Verb {
             Verb::Write => "write",
             Verb::Git => "git <command>",
             Verb::Switch => "switch",
-            Verb::Status => "status",
+            Verb::Status => "status [<branch>]",
             Verb::Fixup => "fixup <commit>",
             Verb::Resolve => "resolve",
             Verb::Transfer => "transfer [<branch>]",
@@ -146,7 +148,7 @@ impl Verb {
                 &[Flag::Value("--from", "the base the clean line starts at")],
                 1,
             ),
-            Verb::Status => (&[Flag::Switch("--porcelain")], 0),
+            Verb::Status => (&[Flag::Switch("--porcelain")], 1),
             Verb::Fixup => (&[Flag::Switch("--continue"), Flag::Switch("--abort")], 1),
             Verb::Transfer | Verb::UpdateBase | Verb::Drop => (&[], 1),
             Verb::Integrate => (

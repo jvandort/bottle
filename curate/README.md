@@ -86,7 +86,8 @@ curate write                 switch back
 curate switch                toggle between the two
 curate git <command>         run a git command in write mode, whatever mode
                              you are in, then come back
-curate status                report on curate's state, and anything wrong
+curate status [<branch>]     report on curate's state, and anything wrong;
+                             with a branch, that branch's review
 curate fixup <commit>        fold what you approved into an existing clean
                              commit.  --continue / --abort when it conflicts
 curate resolve               open the current fixup conflict in git's merge tool
@@ -102,7 +103,12 @@ curate drop [<branch>]       forget a review started by `start`; the one
                              you are in unless you name a branch
 ```
 
-`curate status --porcelain` prints `key=value` lines for scripts.
+`curate status --porcelain` prints `key=value` lines for scripts. With a branch,
+`curate status --porcelain <branch>` prints that branch's review, whether you
+are in it or not: `working`, `clean`, `base`, `fixup`, and `current` (`yes` if
+it's the one you're in). The branch is found as `curate review` finds it, so a
+remote branch by the local branch its review is read on. It prints nothing for
+a branch with no review.
 
 ## What the two modes show you
 

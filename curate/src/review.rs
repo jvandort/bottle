@@ -138,7 +138,7 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
 
 /// The branch `name` means: a local one, a remote one by its full name (origin/x), or the one
 /// remote branch called that.
-fn resolve(repo: &Repo, name: &str) -> Result<String> {
+pub fn resolve(repo: &Repo, name: &str) -> Result<String> {
     for reference in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
         if repo.objects.rev(&reference).is_some() {
             return Ok(reference);

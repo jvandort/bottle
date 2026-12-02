@@ -218,6 +218,33 @@ pub fn local_for(repo: &Repo, reference: &str, again: Option<&str>) -> Result<(S
     if reference.starts_with("refs/heads/") {
         return Ok((reference.into(), reference.into()));
     }
+    let local = local_name(repo, reference)?;
+    let mine = repo.objects.rev(&local);
+    if mine.is_none() || git_ok(repo, &["merge-base", "--is-ancestor", &local, reference]) {
+        // Created, or fast-forwarded.
+        return Ok((local, reference.into()));
+    }
+    if git_ok(repo, &["merge-base", "--is-ancestor", reference, &local]) {
+        // Yours is ahead: keep it.
+        return Ok((local.clone(), local));
+    }
+    let then = again
+        .map(|again| format!(", then `{again} {}`", short(&local)))
+        .unwrap_or_default();
+    Err(Refused(format!(
+        "{} and {} have diverged. Sort that out first{then}.",
+        named(&local),
+        named(reference)
+    )))
+}
+
+/// The local branch a branch's review is read on: itself if it's local, else the remote branch's
+/// name, or that with `@<remote>` after it when another remote's branch of that name has it here.
+/// Only the name: whether the local one can be moved to it is `local_for`'s to say.
+pub fn local_name(repo: &Repo, reference: &str) -> Result<String> {
+    if reference.starts_with("refs/heads/") {
+        return Ok(reference.into());
+    }
     let known = remotes(repo);
     let Some(remote) = remote_in(reference, known) else {
         return Err(Refused(format!("{reference} is not on any remote")));
@@ -239,23 +266,7 @@ pub fn local_for(repo: &Repo, reference: &str, again: Option<&str>) -> Result<(S
             )));
         }
     }
-    let mine = repo.objects.rev(&local);
-    if mine.is_none() || git_ok(repo, &["merge-base", "--is-ancestor", &local, reference]) {
-        // Created, or fast-forwarded.
-        return Ok((local, reference.into()));
-    }
-    if git_ok(repo, &["merge-base", "--is-ancestor", reference, &local]) {
-        // Yours is ahead: keep it.
-        return Ok((local.clone(), local));
-    }
-    let then = again
-        .map(|again| format!(", then `{again} {}`", short(&local)))
-        .unwrap_or_default();
-    Err(Refused(format!(
-        "{} and {} have diverged. Sort that out first{then}.",
-        named(&local),
-        named(reference)
-    )))
+    Ok(local)
 }
 
 /// The remote a remote branch is on: the longest name that fits.
