@@ -35,7 +35,7 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
         let head = repo.head();
         let cursor = rows
             .iter()
-            .position(|r| r.value.as_deref() == Some(head.as_str()))
+            .position(|r| r.value.is_some() && r.value == head)
             .unwrap_or(0);
         let header = ["Review which branch?".to_string(), String::new()];
         choose(
@@ -59,7 +59,7 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
     }
     let (local, tip) = local_for(&chosen, &repo.objects, Some("curate review"))?;
 
-    let moving = local != repo.head();
+    let moving = !repo.on(&local);
     if moving {
         let pending = unwritten(repo)?;
         if !pending.is_empty() {

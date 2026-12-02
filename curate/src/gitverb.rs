@@ -66,15 +66,14 @@ fn run_git(args: &[String]) -> i32 {
 /// working line is no longer where you're standing, so there's no review to return to. Say so
 /// rather than fail the switch.
 fn restore(repo: &Repo, session: &Session) -> Result<()> {
-    let head = repo.head();
-    if head == session.working {
+    if repo.on(&session.working) {
         switch_mode(repo, Mode::Read)?;
         return Ok(());
     }
     eprintln!(
         "curate: HEAD is {} now, not {}, so there was no\n        review to come back to. Your command ran, \
          and your approvals are safe in\n        {}.\nTo get back:  git switch {} && curate read",
-        named(&head),
+        repo.here(),
         named(&session.working),
         session.reference(),
         short(&session.working)

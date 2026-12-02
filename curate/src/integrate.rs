@@ -673,14 +673,14 @@ fn earlier(repo: &Repo, session: &Session) -> Vec<Session> {
         .map(|s| (s.id.clone(), s))
         .collect();
     let mut found: Vec<Session> = Vec::new();
-    let mut prior = by_id.remove(&session.copied_from);
+    let mut prior = session.copied_from.as_ref().and_then(|id| by_id.remove(id));
     while let Some(p) = prior {
         if p.slug == session.slug || found.iter().any(|s| s.slug == p.slug) {
             break;
         }
         let next = p.copied_from.clone();
         found.push(p);
-        prior = by_id.remove(&next);
+        prior = next.and_then(|id| by_id.remove(&id));
     }
     found
 }

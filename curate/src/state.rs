@@ -157,7 +157,7 @@ pub struct Session {
     /// no id, and their slug stands in.
     pub id: String,
     /// The id of the review this one was copied from, if it was.
-    pub copied_from: String,
+    pub copied_from: Option<String>,
 }
 
 impl Session {
@@ -170,7 +170,7 @@ impl Session {
             working: read(&dir.join("working")),
             base: read(&dir.join("base")),
             id: if id.is_empty() { slug.into() } else { id },
-            copied_from: read(&dir.join("copied-from")),
+            copied_from: Some(read(&dir.join("copied-from"))).filter(|id| !id.is_empty()),
             dir,
         }
     }
@@ -373,13 +373,21 @@ impl Repo {
         Mode::from_disk(&read(&self.state.join("mode")))
     }
 
-    pub fn head(&self) -> String {
+    /// The branch HEAD is on, or None when it's detached.
+    pub fn head(&self) -> Option<String> {
         let found = Git::new(["symbolic-ref", "-q", "HEAD"]).run();
-        if found.ok() {
-            found.trimmed()
-        } else {
-            String::new()
-        }
+        found.ok().then(|| found.trimmed())
+    }
+
+    /// Whether HEAD is on `branch`.
+    pub fn on(&self, branch: &str) -> bool {
+        self.head().as_deref() == Some(branch)
+    }
+
+    /// Where HEAD is, for a message.
+    pub fn here(&self) -> String {
+        self.head()
+            .map_or_else(|| "a detached HEAD".into(), |head| named(&head))
     }
 
     pub fn session(&self) -> Option<Session> {
@@ -469,7 +477,7 @@ impl Repo {
         let session = self.session();
         match self.expected_head(session.as_ref(), self.mode()) {
             None => true,
-            Some(expected) => self.head() == expected,
+            Some(expected) => self.on(&expected),
         }
     }
 
@@ -481,8 +489,7 @@ impl Repo {
         };
         let mode = self.mode();
         let expected = self.expected_head(Some(&session), mode).unwrap_or_default();
-        let head = self.head();
-        if head == expected {
+        if self.on(&expected) {
             return Ok(());
         }
         Err(Refused(format!(
@@ -492,7 +499,7 @@ impl Repo {
              To get back:  git switch {} && curate read",
             mode,
             named(&expected),
-            named(&head),
+            self.here(),
             session.reference(),
             short(&session.working)
         )))
@@ -510,18 +517,13 @@ impl Repo {
         let active = self.session();
         let mode = self.mode();
         let expected = self.expected_head(active.as_ref(), mode);
-        if active.is_some()
-            && expected
-                .as_ref()
-                .is_none_or(|expected| self.head() == *expected)
-        {
+        if active.is_some() && expected.as_ref().is_none_or(|expected| self.on(expected)) {
             return Ok(());
         }
-        let head = self.head();
         for session in self.sessions() {
-            let mode = if head == session.clean {
+            let mode = if self.on(&session.clean) {
                 Mode::Read
-            } else if head == session.working {
+            } else if self.on(&session.working) {
                 Mode::Write
             } else {
                 continue;

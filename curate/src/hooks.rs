@@ -151,7 +151,7 @@ pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
             {
                 return Ok(0);
             }
-            if repo.mode() == Mode::Read && repo.head() == session.clean {
+            if repo.mode() == Mode::Read && repo.on(&session.clean) {
                 session.record(repo, Mode::Read)?;
             }
         }
@@ -169,7 +169,7 @@ pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
             }
         }
         "post-commit" => {
-            if repo.mode() == Mode::Read && repo.head() == session.clean {
+            if repo.mode() == Mode::Read && repo.on(&session.clean) {
                 session.record(repo, Mode::Read)?;
             }
         }

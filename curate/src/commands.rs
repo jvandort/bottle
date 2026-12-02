@@ -153,7 +153,7 @@ pub fn status(repo: &Repo, args: &Args) -> Result<i32> {
                 say!(
                     "\nHEAD is {}, not {}: something moved it out from under the review.\n\
                      The approved set is safe in {}.",
-                    named(&repo.head()),
+                    repo.here(),
                     named(&expected),
                     session.reference()
                 );
@@ -207,12 +207,9 @@ pub fn drop(repo: &Repo, args: &Args) -> Result<i32> {
         None => match repo.session() {
             Some(active) => active.working,
             None => {
-                let head = repo.head();
-                let here = if head.is_empty() {
-                    "HEAD".into()
-                } else {
-                    named(&head)
-                };
+                let here = repo
+                    .head()
+                    .map_or_else(|| "HEAD".into(), |head| named(&head));
                 return Err(Refused(format!(
                     "{here} is in no review. `curate list` shows them; `curate drop <branch>` forgets one."
                 )));

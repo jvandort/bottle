@@ -194,7 +194,7 @@ pub fn to_review(repo: &Repo) -> Vec<Row> {
                 continue;
             }
         }
-        if value == head {
+        if head.as_ref() == Some(&value) {
             row.tag = "current".into();
         } else if reviewed.contains(&value) {
             row.tag = "has a review".into();

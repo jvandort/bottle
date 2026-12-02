@@ -5,7 +5,7 @@ use crate::error::{Refused, Result};
 use crate::hooks;
 use crate::modes::{NO_REVIEW, switch_mode};
 use crate::start;
-use crate::state::{Mode, named};
+use crate::state::Mode;
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
 use crate::ui::interactive;
@@ -215,7 +215,7 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
                 }
                 say!(
                     "No review on {}; choose a branch to start one.",
-                    named(&repo.head())
+                    repo.here()
                 );
                 start::start(repo, &Args::default())?;
             }

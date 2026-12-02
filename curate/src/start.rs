@@ -50,12 +50,11 @@ pub fn start(repo: &Repo, args: &Args) -> Result<i32> {
 
     let (base_arg, clean_arg) = (args.value("--from"), args.value("--clean"));
 
-    let head = repo.head();
-    if head.is_empty() {
+    let Some(head) = repo.head() else {
         return Err(Refused(
             "HEAD is detached. The working line has to be a branch.".into(),
         ));
-    }
+    };
     let source = args
         .value("--copy")
         .map(|name| find(repo, name))
@@ -85,7 +84,7 @@ fn start_chosen(repo: &Repo) -> Result<i32> {
     let head = repo.head();
     let cursor = rows
         .iter()
-        .position(|r| r.value.as_deref() == Some(head.as_str()))
+        .position(|r| r.value.is_some() && r.value == head)
         .unwrap_or(0);
     let header = ["Review which branch?".to_string(), String::new()];
     let chosen = choose(
@@ -97,7 +96,7 @@ fn start_chosen(repo: &Repo) -> Result<i32> {
     )?;
     let (local, tip) = local_for(&chosen, &repo.objects, None)?;
 
-    if local != head && repo.sessions().iter().any(|s| s.working == local) {
+    if head.as_ref() != Some(&local) && repo.sessions().iter().any(|s| s.working == local) {
         // Nothing to start, but somewhere to go: this is how you get back to it.
         switch_to(&local, &chosen, &tip, &repo.objects)?;
         repo.recover()?;
@@ -114,7 +113,7 @@ fn start_chosen(repo: &Repo) -> Result<i32> {
     let base = ask_for_base(&tip, &repo.objects, &repo.clean_lines())?;
     let beginning = prepare(repo, &local, Some(&base), None, None)?;
     uninterrupted(|| -> Result<()> {
-        if local != head {
+        if head.as_ref() != Some(&local) {
             switch_to(&local, &chosen, &tip, &repo.objects)?;
         }
         begin(repo, beginning, false)
