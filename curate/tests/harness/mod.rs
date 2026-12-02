@@ -382,6 +382,18 @@ impl Case {
         term: &str,
         env: &[(&str, &str)],
     ) -> String {
+        self.on_a_terminal_ran(args, keys, term, env).1
+    }
+
+    /// [`Case::on_a_terminal_with`], and how curate exited, if it had by the time the terminal
+    /// closed.
+    pub fn on_a_terminal_ran(
+        &self,
+        args: &[&str],
+        keys: &[&str],
+        term: &str,
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
         let (master, slave) = terminal(24, 80);
         let mut command = self.repo.curate_command(args);
         command
@@ -412,9 +424,20 @@ impl Case {
             }
         }
         drop(terminal);
+        // A moment to exit after closing the terminal, then killed. Its code only if it exited.
+        let grace = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < grace && child.try_wait().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let exited = child.try_wait().unwrap();
         let _ = child.kill();
         let _ = child.wait();
-        String::from_utf8_lossy(&output).into_owned()
+        let code = exited.map(|status| {
+            status
+                .code()
+                .unwrap_or_else(|| -status.signal().unwrap_or(0))
+        });
+        (code, String::from_utf8_lossy(&output).into_owned())
     }
 }
 

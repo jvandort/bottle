@@ -13,3 +13,5 @@ time = { workspace = true, features = ["local-offset"] }
 
 [dev-dependencies]
 rustix.workspace = true
+# For the log lines the timing tests check. Already in the lock, through libkrun's env_logger.
+regex = "1"
