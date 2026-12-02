@@ -225,13 +225,17 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// The commit the proposal is at, in the store, now.
+pub fn tip(p: &Proposal) -> Result<String, String> {
+    git(&["rev-parse", &p.lane_ref], Some(&p.store.path))
+}
+
 /// Show the proposal's changes, as git shows a diff: paged, in color, with your diff settings.
-pub fn diff(p: &Proposal) -> Result<(), String> {
-    run(
-        &p.store.path,
-        "git",
-        &["diff", &format!("main...{}", p.lane_ref)],
-    )
+/// The commit they're the changes of, for accepting that and nothing since.
+pub fn diff(p: &Proposal) -> Result<String, String> {
+    let shown = tip(p)?;
+    run(&p.store.path, "git", &["diff", &format!("main...{shown}")])?;
+    Ok(shown)
 }
 
 /// The proposal fetched, and where it left main: the remote branch curate reviews, and its base.
@@ -265,10 +269,17 @@ pub fn begin_branch_review(repo: &Repo, thread: &str, branch: &str) -> Result<()
 
 /// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the
 /// agent's, and curate deletes the branch from the lane. Replayed onto main if main has moved on
-/// since it left.
-pub fn accept(p: &Proposal) -> Result<String, String> {
+/// since it left. `shown` is the commit you read: if the thread has pushed since, nothing is
+/// accepted, as what you'd accept isn't what you read.
+pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     let path = &p.store.path;
     let (tracking, base) = fetched(p)?;
+    if git(&["rev-parse", &tracking], Some(path))? != shown {
+        return Err(format!(
+            "{} from {} has changed since you read it, so nothing was accepted. Read it again",
+            p.branch, p.thread
+        ));
+    }
     run(path, &curate(), &["review", &tracking, "--from", &base])?;
     git(&["add", "-A"], Some(path))?;
     let mut args = vec!["integrate", "--into", "main", "--no-adopt", AGENT];
@@ -430,7 +441,11 @@ mod tests {
         let found = pending(&lane.store).unwrap();
         for p in &found {
             // The second has main moved on since it left it: replayed.
-            assert!(accept(p).unwrap().starts_with("Accepted genie/notes-"));
+            assert!(
+                accept(p, &tip(p).unwrap())
+                    .unwrap()
+                    .starts_with("Accepted genie/notes-")
+            );
         }
         assert_eq!(
             lane.git(&["log", "-2", "--format=%an %s", "main"]),
@@ -438,6 +453,24 @@ mod tests {
         );
         assert!(pending(&lane.store).unwrap().is_empty());
         assert_eq!(lane.git(&["for-each-ref", "refs/namespaces/t-out/"]), "");
+        assert_eq!(lane.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn one_pushed_to_since_it_was_read_is_not_accepted() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        let p = &pending(&lane.store).unwrap()[0];
+        let read = tip(p).unwrap();
+        // The thread pushes more after it was read.
+        lane.proposes(&read, "Voice.md", "genie/notes-1");
+        let refused = accept(p, &read).unwrap_err();
+        assert!(refused.contains("changed since you read it"), "{refused}");
+        // Nothing moved: main as it was, the proposal still waiting, no review begun.
+        assert_eq!(lane.git(&["rev-parse", "main"]), main);
+        assert_eq!(pending(&lane.store).unwrap().len(), 1);
         assert_eq!(lane.git(&["symbolic-ref", "--short", "HEAD"]), "main");
     }
 
@@ -474,7 +507,7 @@ mod tests {
             "genie/notes-2",
         );
         for p in pending(&lane.store).unwrap() {
-            accept(&p).unwrap();
+            accept(&p, &tip(&p).unwrap()).unwrap();
         }
         let merged = std::fs::read_to_string(lane.store.path.join("rules/index.md")).unwrap();
         assert!(
@@ -491,8 +524,15 @@ mod tests {
         lane.proposes(&main, "Groovy.md", "genie/notes-1");
         lane.proposes(&main, "Voice.md", "genie/notes-2");
         let found = pending(&lane.store).unwrap();
-        begin_review(&found[0]).unwrap();
-        accept(&found[1]).unwrap();
+        // Begun in curate, as c begins it, the base given: no terminal here for curate to ask on.
+        let (tracking, base) = fetched(&found[0]).unwrap();
+        run(
+            &lane.store.path,
+            &curate(),
+            &["review", &tracking, "--from", &base],
+        )
+        .unwrap();
+        accept(&found[1], &tip(&found[1]).unwrap()).unwrap();
         assert!(lane.git(&["show", "main:Voice.md"]).contains("Voice.md"));
         // The first is still there to go back to.
         let listed = Command::new(curate())

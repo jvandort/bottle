@@ -990,9 +990,10 @@ fn shown(e: String) -> String {
 }
 
 fn diff_then_accept(p: &Proposal) -> String {
-    if let Err(e) = review::diff(p) {
-        return shown(e);
-    }
+    let read = match review::diff(p) {
+        Ok(read) => read,
+        Err(e) => return shown(e),
+    };
     let asked = format!(
         "\nAccept {} from {} into {}?",
         p.branch, p.thread, p.store.title
@@ -1000,7 +1001,7 @@ fn diff_then_accept(p: &Proposal) -> String {
     if !yes(&asked) {
         return format!("Left {} from {} as it is", p.branch, p.thread);
     }
-    review::accept(p).unwrap_or_else(shown)
+    review::accept(p, &read).unwrap_or_else(shown)
 }
 
 fn review_in_shell(p: &Proposal) -> String {

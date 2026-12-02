@@ -118,7 +118,9 @@ keys are ones vim has no use for in a list, or netrw's, vim's file browser.
 
 On a proposal, `d` shows its diff, then asks whether to accept it. Yes is
 curate's review of it, all of it approved, integrated into `main` as the
-agent's commits, and deleted from the thread's lane. `c` begins its review in
+agent's commits, and deleted from the thread's lane. What's accepted is the
+commit you were shown: if the thread pushed to it since, nothing is, and you
+read it again. `c` begins its review in
 curate instead and gives you a shell in the store, to carry it on with your own
 tools. A review you left unfinished is paused, not lost. It needs `curate` on
 your PATH (`bin/curate` here). On any notes, a thread's included, `x` opens them
