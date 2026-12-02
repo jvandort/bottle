@@ -3,9 +3,8 @@
 mod harness;
 
 mod sessions {
-    use super::harness::Case;
+    use super::harness::{Case, files_named};
     use std::fs;
-    use std::path::Path;
 
     fn set_up() -> (Case, String) {
         let t = Case::new();
@@ -91,20 +90,11 @@ mod sessions {
         t.repo.git(&["add", "f.txt"]);
         let approved = t.repo.index_tree(None);
         t.repo.curate(&["write"]);
-        remove_all_named(&t.repo.path.join(".git/curate"), "index.review");
+        for stale in files_named(&t.repo.path.join(".git/curate"), |n| n == "index.review") {
+            fs::remove_file(stale).unwrap();
+        }
         t.repo.curate(&["read"]);
         assert_eq!(t.repo.index_tree(None), approved);
-    }
-
-    fn remove_all_named(dir: &Path, name: &str) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                remove_all_named(&entry.path(), name);
-            } else if entry.file_name() == name {
-                fs::remove_file(entry.path()).unwrap();
-            }
-        }
     }
 }
 
@@ -171,8 +161,7 @@ mod leaving_in_write_mode {
         let f = set_up();
         f.t.repo.write("g.txt", "other work\n");
         f.t.repo.commit_all("work on unrelated");
-        let result = f.t.repo.curate(&["start", "--from", &f.base]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["start", "--from", &f.base]).ok();
         assert_eq!(f.t.repo.curate(&["read"]).code, 0);
         assert_eq!(f.t.repo.short_status(), ["?? g.txt"]);
     }
@@ -181,8 +170,7 @@ mod leaving_in_write_mode {
     fn coming_back_finds_the_review_where_it_was() {
         let f = set_up();
         f.t.repo.git(&["switch", "-q", "wip"]);
-        let result = f.t.repo.curate(&["read"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["read"]).ok();
         assert_eq!(
             f.t.repo.index_tree(None),
             f.approved,

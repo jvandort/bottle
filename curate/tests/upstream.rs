@@ -5,7 +5,7 @@ mod harness;
 
 /// `wip` tracks origin/wip. Someone else pushes to origin. You fetch while reading.
 mod follow_upstream {
-    use super::harness::{Case, git_in};
+    use super::harness::{Case, git_in, sorted};
     use std::fs;
     use std::path::PathBuf;
 
@@ -58,8 +58,7 @@ mod follow_upstream {
                 ],
                 &["push", "-q", "origin", "HEAD:wip"],
             ] {
-                let ran = git_in(&self.elsewhere, args, &[]);
-                assert_eq!(ran.code, 0, "{}", ran.stderr);
+                git_in(&self.elsewhere, args, &[]).ok();
             }
             git_in(&self.elsewhere, &["rev-parse", "HEAD"], &[])
                 .stdout
@@ -68,15 +67,9 @@ mod follow_upstream {
         }
 
         fn fetch(&self) -> String {
-            let result = self.t.repo.git_ran(&["fetch", "-q", "origin"]);
-            assert_eq!(result.code, 0, "{}", result.stderr);
+            let result = self.t.repo.git_ran(&["fetch", "-q", "origin"]).ok();
             result.stderr
         }
-    }
-
-    fn sorted(mut v: Vec<String>) -> Vec<String> {
-        v.sort();
-        v
     }
 
     #[test]

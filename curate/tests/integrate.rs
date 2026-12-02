@@ -2,11 +2,8 @@
 
 mod harness;
 
-use harness::{Case, Repo, run};
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use harness::{Case, Repo, command, run};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const GENIE: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "genie"),
@@ -18,45 +15,25 @@ const JANE: &[(&str, &str)] = &[
     ("GIT_AUTHOR_EMAIL", "jane@example.com"),
 ];
 
-/// Stands in for gpg, with what git needs back to call a commit signed. A copy of signing.rs's.
-const FAKE_GPG: &str = r"#!/bin/sh
-cat >/dev/null
-echo '[GNUPG:] SIG_CREATED ' >&2
-printf -- '-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----\n'
-";
-
-/// Signing that works without a key, for curate to be asked to do.
-fn fake_gpg(repo: &Repo) {
-    let gpg = repo.path.parent().unwrap().join("fake-gpg");
-    fs::write(&gpg, FAKE_GPG).unwrap();
-    fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
-    repo.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
-    repo.git(&["config", "user.signingkey", "test"]);
-}
-
-fn signed(repo: &Repo, rev: &str) -> bool {
-    repo.git(&["cat-file", "commit", rev]).contains("gpgsig ")
-}
-
 /// A bare repository at `path`.
 fn bare(path: &Path) {
-    let ran = run(
-        Command::new("git").args(["init", "-q", "--bare"]).arg(path),
+    run(
+        command("git").args(["init", "-q", "--bare"]).arg(path),
         None,
-    );
-    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    )
+    .ok();
 }
 
 /// The branches of the repository at `path`, one per line.
 fn branches_of(path: &Path) -> String {
     let ran = run(
-        Command::new("git")
+        command("git")
             .arg("-C")
             .arg(path)
             .args(["branch", "--format=%(refname:short)"]),
         None,
-    );
-    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    )
+    .ok();
     ran.stdout.trim().to_string()
 }
 
@@ -98,8 +75,7 @@ impl Integrating {
     fn integrate(&self, args: &[&str]) -> String {
         let mut all = vec!["integrate"];
         all.extend(args);
-        let result = self.repo().curate(&all);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = self.repo().curate(&all).ok();
         result.stdout
     }
 
@@ -177,11 +153,11 @@ mod adopting {
     fn adopted_commits_are_signed_when_commits_are() {
         let f = set_up();
         let r = f.i.repo();
-        fake_gpg(r);
+        r.fake_gpg();
         r.git(&["config", "commit.gpgsign", "true"]);
         f.i.integrate(&["--into", "main", "--adopt", "genie"]);
-        assert!(signed(r, "main"));
-        assert!(signed(r, "main~1"));
+        assert!(r.signed("main"));
+        assert!(r.signed("main~1"));
     }
 
     #[test]
@@ -534,8 +510,7 @@ fn copied_set_up() -> Integrating {
 fn next_version(i: &Integrating, name: &str, files: &[(&str, &str)], copying: &str) {
     i.repo().git(&["switch", "-q", "-c", name, &i.base]);
     i.commit(&format!("squashed into {name}"), files, GENIE);
-    let result = i.repo().curate(&["read", "--copy", copying]);
-    assert_eq!(result.code, 0, "{}", result.stderr);
+    i.repo().curate(&["read", "--copy", copying]).ok();
     i.repo().git(&["add", "-A"]);
 }
 
@@ -655,8 +630,7 @@ mod copied_on_top {
         r.curate(&["write"]);
         r.git(&["switch", "-q", "-c", "on-top"]);
         i.commit("Add c", &[("c.txt", "C\n")], GENIE);
-        let result = r.curate(&["read", "--copy", "feature"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        r.curate(&["read", "--copy", "feature"]).ok();
         r.git(&["add", "-A"]);
         i
     }
@@ -665,8 +639,9 @@ mod copied_on_top {
     fn the_branch_it_came_from_is_kept_and_takes_it() {
         let i = set_up();
         let r = i.repo();
-        let result = r.curate(&["integrate", "--into", "feature", "--adopt", "genie"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = r
+            .curate(&["integrate", "--into", "feature", "--adopt", "genie"])
+            .ok();
         assert_eq!(r.git(&["symbolic-ref", "HEAD"]), "refs/heads/feature");
         assert_eq!(r.git(&["log", "-1", "--format=%s", "feature"]), "Add c");
         assert_eq!(r.git(&["branch", "--list", "on-top", "curate/*"]), "");
@@ -870,15 +845,14 @@ mod deleting_upstream {
     fn a_refused_delete_is_said_and_the_integrate_stands() {
         let (i, remote) = set_up();
         i.repo().git(&["config", "remote.up.curateDelete", "true"]);
-        let ran = run(
-            Command::new("git").arg("-C").arg(&remote).args([
-                "config",
-                "receive.denyDeletes",
-                "true",
-            ]),
+        run(
+            command("git")
+                .arg("-C")
+                .arg(&remote)
+                .args(["config", "receive.denyDeletes", "true"]),
             None,
-        );
-        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        )
+        .ok();
         let out = i.integrate(&["--into", "main", "--adopt", "genie"]);
         assert!(
             out.contains(
@@ -944,23 +918,23 @@ mod two_remotes_one_name {
         let f = set_up();
         let r = &f.t.repo;
         for (name, local) in [("a", "genie/x"), ("b", "genie/x@up/b")] {
-            let result = r.curate(&["review", &format!("up/{name}/genie/x"), "--from", &f.base]);
-            assert_eq!(result.code, 0, "{}", result.stderr);
+            r.curate(&["review", &format!("up/{name}/genie/x"), "--from", &f.base])
+                .ok();
             assert_eq!(r.status_fields()["working"], format!("refs/heads/{local}"));
         }
         for (name, local) in [("b", "genie/x@up/b"), ("a", "genie/x")] {
-            let result = r.curate(&["review", local]);
-            assert_eq!(result.code, 0, "{}", result.stderr);
+            r.curate(&["review", local]).ok();
             r.git(&["add", "-A"]);
-            let result = r.curate(&[
-                "integrate",
-                "--into",
-                "main",
-                "--no-adopt",
-                "genie",
-                "--replay",
-            ]);
-            assert_eq!(result.code, 0, "{}", result.stderr);
+            let result = r
+                .curate(&[
+                    "integrate",
+                    "--into",
+                    "main",
+                    "--no-adopt",
+                    "genie",
+                    "--replay",
+                ])
+                .ok();
             assert!(
                 result
                     .stdout

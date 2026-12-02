@@ -12,10 +12,9 @@ mod harness;
 /// If one of these fails, the design is wrong rather than the implementation. That is why they
 /// live in this file.
 mod git_assumptions {
-    use super::harness::{Case, run};
+    use super::harness::{Case, command, run};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
     /// A repository, without starting a review in it.
     fn set_up() -> Case {
@@ -60,7 +59,7 @@ mod git_assumptions {
         let other = other.to_str().unwrap();
         r.git_env(&["read-tree", "HEAD"], &[("GIT_INDEX_FILE", other)]);
         run(
-            Command::new("git")
+            command("git")
                 .arg("-C")
                 .arg(&r.path)
                 .args(["add", "-p"])

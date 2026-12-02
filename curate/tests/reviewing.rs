@@ -4,7 +4,7 @@ mod harness;
 
 /// Two branches of work off one base, `wip` under review and read, `other` not yet.
 mod review_another {
-    use super::harness::Case;
+    use super::harness::{Case, sorted};
     use std::fs;
 
     struct Fixture {
@@ -34,8 +34,7 @@ mod review_another {
         fn review(&self, args: &[&str]) -> String {
             let mut all = vec!["review"];
             all.extend_from_slice(args);
-            let result = self.t.repo.curate(&all);
-            assert_eq!(result.code, 0, "{}", result.stderr);
+            let result = self.t.repo.curate(&all).ok();
             result.stdout
         }
 
@@ -71,11 +70,6 @@ mod review_another {
         (mode.to_string(), working.to_string())
     }
 
-    fn sorted(mut v: Vec<String>) -> Vec<String> {
-        v.sort();
-        v
-    }
-
     #[test]
     fn it_pauses_this_review_and_reads_the_other() {
         let f = set_up();
@@ -98,7 +92,7 @@ mod review_another {
         assert_eq!(at("read", "refs/heads/wip"), f.r#where());
         assert_eq!(
             sorted(f.t.repo.short_status()),
-            sorted(vec!["A  wip.txt".into(), " M f.txt".into()])
+            sorted(vec!["A  wip.txt".to_string(), " M f.txt".to_string()])
         );
         f.review(&["other"]);
         assert_eq!(f.t.repo.short_status(), ["A  g.txt"]);

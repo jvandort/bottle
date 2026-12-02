@@ -6,9 +6,8 @@ mod harness;
 /// feature reviewed, part committed to the clean line and part approved, then rebased onto a
 /// main that moved on.
 mod update_base {
-    use super::harness::Case;
+    use super::harness::{Case, files_named};
     use std::fs;
-    use std::path::Path;
 
     struct Fixture {
         t: Case,
@@ -44,8 +43,7 @@ mod update_base {
         fn update_base(&self, args: &[&str]) -> String {
             let mut all = vec!["update-base"];
             all.extend(args);
-            let result = self.t.repo.curate(&all);
-            assert_eq!(result.code, 0, "{}", result.stderr);
+            let result = self.t.repo.curate(&all).ok();
             result.stdout
         }
     }
@@ -69,21 +67,13 @@ mod update_base {
     fn the_approvals_it_carried_are_recorded_not_only_cached() {
         let f = set_up();
         f.update_base(&["main"]);
-        remove_caches(&f.t.repo.path.join(".git/curate"));
+        for cache in files_named(&f.t.repo.path.join(".git/curate"), |n| {
+            n.starts_with("index.")
+        }) {
+            fs::remove_file(cache).unwrap();
+        }
         f.t.repo.curate(&["read"]);
         assert_eq!(f.t.repo.short_status(), ["A  b.txt"]);
-    }
-
-    /// Every file named `index.*` under `dir`, removed.
-    fn remove_caches(dir: &Path) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                remove_caches(&entry.path());
-            } else if entry.file_name().to_string_lossy().starts_with("index.") {
-                fs::remove_file(entry.path()).unwrap();
-            }
-        }
     }
 
     #[test]
@@ -102,8 +92,7 @@ mod update_base {
         f.update_base(&["main"]);
         f.t.repo.curate(&["read"]);
         f.t.repo.git(&["commit", "-q", "-m", "Add b"]);
-        let result = f.t.repo.curate(&["integrate", "--into", "shipped"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["integrate", "--into", "shipped"]).ok();
         assert_eq!(
             f.t.repo.log("shipped"),
             ["Add b", "Change a", "upstream", "base"]

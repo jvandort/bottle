@@ -2,25 +2,6 @@
 
 mod harness;
 
-use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
-
-/// The names of files under `dir`, at any depth, that start with `prefix`.
-fn names_starting(dir: &Path, prefix: &str) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.file_type().unwrap().is_dir() {
-            found.extend(names_starting(&entry.path(), prefix));
-        } else if name.starts_with(prefix) {
-            found.insert(name);
-        }
-    }
-    found
-}
-
 mod fixup {
     use super::harness::{Case, run};
 
@@ -70,13 +51,13 @@ mod fixup {
         let f = set_up();
         f.t.repo.git(&["add", "a.txt"]);
         let stranger = f.t.repo.path.parent().unwrap().join("someone-elses-index");
-        let result = run(
+        run(
             f.t.repo
                 .curate_command(&["fixup", &f.target])
                 .env("GIT_INDEX_FILE", &stranger),
             None,
-        );
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        )
+        .ok();
         assert_eq!(
             f.t.repo.file_at(&format!("{}~1", f.clean), "a.txt"),
             "A\nA more\n"
@@ -200,7 +181,7 @@ mod fixup {
 /// That also means it will conflict again on replay, so two resolutions, not one. That's
 /// inherent, and the tool should say so rather than be surprised.
 mod fixup_conflicts {
-    use super::harness::Case;
+    use super::harness::{Case, files_named};
     use std::collections::BTreeSet;
     use std::fs;
 
@@ -277,7 +258,12 @@ mod fixup_conflicts {
         let f = set_up();
         f.t.repo.curate(&["fixup", &f.target]);
         f.t.repo.curate(&["resolve"]);
-        let names = super::names_starting(&f.t.repo.path.join(".git/curate"), "f.txt.");
+        let names: BTreeSet<String> = files_named(&f.t.repo.path.join(".git/curate"), |n| {
+            n.starts_with("f.txt.")
+        })
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
         let want: BTreeSet<String> = ["f.txt.BASE", "f.txt.LOCAL", "f.txt.REMOTE"]
             .map(String::from)
             .into();
@@ -477,8 +463,7 @@ mod fixup_conflicts {
         let f = set_up();
         f.t.repo.git(&["config", "--unset", "merge.tool"]);
         f.t.repo.curate(&["fixup", &f.target]);
-        let result = f.t.repo.curate(&["resolve"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.t.repo.curate(&["resolve"]).ok();
         assert!(
             result.stdout.contains("no merge tool configured"),
             "{}",

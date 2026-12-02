@@ -6,7 +6,7 @@
 mod harness;
 
 mod versions {
-    use super::harness::Case;
+    use super::harness::{Case, files_named};
     use std::fs;
     use std::path::PathBuf;
 
@@ -42,8 +42,7 @@ mod versions {
     fn state_from_an_older_curate_is_migrated() {
         let (t, state) = set_up();
         fs::write(state.join("version"), "0\n").unwrap();
-        let result = t.repo.curate(&["list"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = t.repo.curate(&["list"]).ok();
         assert!(
             result.stderr.contains("upgraded from version 0"),
             "{}",
@@ -65,23 +64,13 @@ mod versions {
         t.repo.curate(&["write"]);
         fs::write(state.join("version"), "0\n").unwrap();
         assert_eq!(t.repo.curate(&["list"]).code, 0);
-        assert_eq!(caches(&state), Vec::<PathBuf>::new(), "a cache survived");
+        assert_eq!(
+            files_named(&state, |n| n.starts_with("index.")),
+            Vec::<PathBuf>::new(),
+            "a cache survived"
+        );
         t.repo.curate(&["read"]);
         assert_eq!(t.repo.index_tree(None), approved, "approvals were lost");
-    }
-
-    /// Files named `index.*` anywhere under `dir`.
-    fn caches(dir: &std::path::Path) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                found.extend(caches(&entry.path()));
-            } else if entry.file_name().to_string_lossy().starts_with("index.") {
-                found.push(entry.path());
-            }
-        }
-        found
     }
 
     /// No curate writes state without stamping it. Anything else is damage.
@@ -138,8 +127,7 @@ mod problems {
     #[test]
     fn none_when_nothing_is_wrong() {
         let t = set_up();
-        let result = t.repo.curate(&["status"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = t.repo.curate(&["status"]).ok();
         assert!(!result.stdout.contains("WRONG"), "{}", result.stdout);
         assert_eq!(t.repo.status_fields()["problems"], "0");
     }

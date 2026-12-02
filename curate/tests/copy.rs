@@ -2,29 +2,8 @@
 
 mod harness;
 
-use harness::{Case, Repo};
+use harness::{Case, files_named};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-
-/// Stands in for gpg, with what git needs back to call a commit signed.
-const FAKE_GPG: &str = "#!/bin/sh
-cat >/dev/null
-echo \"[GNUPG:] SIG_CREATED \" >&2
-printf -- '-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n'
-";
-
-/// Signing that works without a key, for curate to be asked to do.
-fn fake_gpg(repo: &Repo) {
-    let gpg = repo.path.parent().unwrap().join("fake-gpg");
-    fs::write(&gpg, FAKE_GPG).unwrap();
-    fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
-    repo.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
-    repo.git(&["config", "user.signingkey", "test"]);
-}
-
-fn signed(repo: &Repo, rev: &str) -> bool {
-    repo.git(&["cat-file", "commit", rev]).contains("gpgsig ")
-}
 
 /// A review of feature-1, part committed to the clean line, part approved.
 struct Copying {
@@ -90,8 +69,7 @@ impl Copying {
     fn copy(&self, args: &[&str]) -> String {
         let mut all = vec!["start", "--copy", "feature-1"];
         all.extend_from_slice(args);
-        let result = self.t.repo.curate(&all);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = self.t.repo.curate(&all).ok();
         result.stdout
     }
 
@@ -142,19 +120,12 @@ mod same_base {
     fn the_approvals_it_carried_are_recorded_not_only_cached() {
         let c = set_up();
         c.copy(&[]);
-        remove_caches(&c.t.repo.path.join(".git/curate"));
-        assert_eq!(c.reviewing(), ["A  b.txt", "?? c.txt"]);
-    }
-
-    fn remove_caches(dir: &std::path::Path) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                remove_caches(&entry.path());
-            } else if entry.file_name().to_string_lossy().starts_with("index.") {
-                fs::remove_file(entry.path()).unwrap();
-            }
+        for cache in files_named(&c.t.repo.path.join(".git/curate"), |n| {
+            n.starts_with("index.")
+        }) {
+            fs::remove_file(cache).unwrap();
         }
+        assert_eq!(c.reviewing(), ["A  b.txt", "?? c.txt"]);
     }
 
     #[test]
@@ -187,8 +158,7 @@ mod same_base {
     fn dropping_the_copy_deletes_its_clean_line_and_nothing_else() {
         let c = set_up();
         c.copy(&[]);
-        let result = c.t.repo.curate(&["drop", "feature-2"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        c.t.repo.curate(&["drop", "feature-2"]).ok();
         assert_eq!(c.t.repo.git(&["branch", "--list", "curate/feature-2"]), "");
         assert_eq!(c.refs(), c.old);
     }
@@ -196,8 +166,7 @@ mod same_base {
     #[test]
     fn review_copy_begins_it_and_switches_in() {
         let c = set_up();
-        let result = c.t.repo.curate(&["read", "--copy", "feature-1"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        c.t.repo.curate(&["read", "--copy", "feature-1"]).ok();
         assert_eq!(c.t.repo.status_fields()["mode"], "read");
         assert_eq!(c.t.repo.short_status(), ["A  b.txt", "?? c.txt"]);
     }
@@ -290,12 +259,12 @@ mod new_base {
     #[test]
     fn a_replayed_clean_commit_is_signed_when_commits_are() {
         let c = Copying::set_up();
-        fake_gpg(&c.t.repo);
+        c.t.repo.fake_gpg();
         c.t.repo.git(&["config", "commit.gpgsign", "true"]);
         let new = c.upstream(&[("g.txt", "G\n")]);
         c.branch("feature-2", &new, WORK);
         c.copy(&["--from", "main"]);
-        assert!(signed(&c.t.repo, "curate/feature-2"));
+        assert!(c.t.repo.signed("curate/feature-2"));
     }
 
     #[test]

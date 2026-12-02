@@ -6,11 +6,10 @@
 mod harness;
 
 mod timing {
-    use super::harness::{Case, When, run};
+    use super::harness::{Case, When, command, files_named, run};
     use regex::Regex;
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     const ENTRY: &str = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\S* pid \d+ \d+\.\d{3}s \((?:waited for you \d+\.\d{3}s; )?subprocesses \d+\.\d{3}s in \d+(?:; lookups \d+\.\d{3}s in \d+)?\) exit (\S+): curate (.*)$";
@@ -113,16 +112,18 @@ mod timing {
         let f = set_up();
         f.t.start(&f.base);
         f.curate(&["read"]);
-        remove_all_named(f.log.parent().unwrap(), "index.write");
+        for parked in files_named(f.log.parent().unwrap(), |n| n == "index.write") {
+            fs::remove_file(parked).unwrap();
+        }
         let blob = f.t.repo.git(&["hash-object", "-w", "f.txt"]);
         let info = format!("100644 {blob} 1\tunmerged.txt\n");
-        let ran = run(
-            Command::new("git")
+        run(
+            command("git")
                 .args(["update-index", "--index-info"])
                 .current_dir(&f.t.repo.path),
             Some(info.as_bytes()),
-        );
-        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        )
+        .ok();
         f.curate_slow(&["write"], "1000");
         let text = f.text();
         let notes: Vec<&str> = text.lines().filter(|l| l.contains(" note: ")).collect();
@@ -135,17 +136,6 @@ mod timing {
         )
         .unwrap();
         assert!(failed.is_match(notes[1]), "{}", notes[1]);
-    }
-
-    fn remove_all_named(dir: &Path, name: &str) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                remove_all_named(&entry.path(), name);
-            } else if entry.file_name() == name {
-                fs::remove_file(entry.path()).unwrap();
-            }
-        }
     }
 
     /// Whether .git/curate exists is how curate knows there is anything here, so the log must
@@ -198,8 +188,9 @@ mod timing {
     fn a_curate_slow_that_is_not_a_number_is_the_default() {
         let f = set_up();
         f.t.start(&f.base);
-        let result = f.t.repo.curate_env(&["status"], &[("CURATE_SLOW", "soon")]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo
+            .curate_env(&["status"], &[("CURATE_SLOW", "soon")])
+            .ok();
         assert_eq!(f.commands().last().unwrap(), "status");
     }
 }

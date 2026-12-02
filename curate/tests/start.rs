@@ -231,8 +231,7 @@ mod wrong_base {
         let f = set_up();
         f.t.start(&f.wrong);
         f.t.repo.curate(&["drop", "wip"]);
-        let result = f.t.repo.curate(&["start", "--from", &f.base]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["start", "--from", &f.base]).ok();
         assert_eq!(f.t.repo.git(&["rev-parse", "curate/wip"]), f.base);
     }
 
@@ -275,8 +274,7 @@ mod wrong_base {
         f.t.repo.git(&["commit", "-q", "-m", "Rename the thing"]);
         f.t.repo.curate(&["write"]);
         f.t.repo.git(&["branch", "elsewhere", "curate/wip"]);
-        let result = f.t.repo.curate(&["drop", "wip"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.t.repo.curate(&["drop", "wip"]).ok();
         assert!(!f.branch_exists("curate/wip"));
         assert!(
             result.stdout.contains("on another branch too"),
@@ -291,8 +289,7 @@ mod wrong_base {
         let f = set_up();
         f.t.start(&f.wrong);
         f.t.repo.curate(&["read"]);
-        let result = f.t.repo.curate(&["drop", "wip"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.t.repo.curate(&["drop", "wip"]).ok();
         assert_eq!(f.t.repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/wip");
         assert!(f.t.repo.short_status().is_empty(), "left in read mode");
         assert!(
@@ -310,8 +307,7 @@ mod wrong_base {
         let f = set_up();
         f.t.start(&f.wrong);
         f.t.repo.curate(&["read"]);
-        let result = f.t.repo.curate(&["drop"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["drop"]).ok();
         assert!(!f.branch_exists("curate/wip"));
         assert_eq!(f.t.repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/wip");
     }
@@ -339,8 +335,7 @@ mod wrong_base {
         let f = set_up();
         f.t.start(&f.wrong);
         f.t.repo.git(&["branch", "-D", "curate/wip"]);
-        let result = f.t.repo.curate(&["drop", "wip"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.t.repo.curate(&["drop", "wip"]).ok();
         assert!(
             result.stdout.contains("was already gone"),
             "{}",
@@ -353,8 +348,7 @@ mod wrong_base {
     fn drop_with_no_branch_works_from_write_mode_too() {
         let f = set_up();
         f.t.start(&f.wrong);
-        let result = f.t.repo.curate(&["drop"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["drop"]).ok();
         assert!(!f.branch_exists("curate/wip"));
         assert_eq!(f.t.repo.status_fields()["mode"], "none");
     }
@@ -367,8 +361,7 @@ mod wrong_base {
         f.t.repo.curate(&["read"]);
         f.t.repo.curate(&["write"]);
         f.t.repo.git(&["switch", "-q", "curate/wip"]);
-        let result = f.t.repo.curate(&["drop"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["drop"]).ok();
         assert_eq!(f.t.repo.git(&["branch", "--list", "curate/wip"]), "");
     }
 

@@ -24,8 +24,7 @@ mod git_verb {
     #[test]
     fn it_runs_git_against_the_working_line() {
         let t = set_up();
-        let result = t.repo.curate(&["git", "log", "--format=%s"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = t.repo.curate(&["git", "log", "--format=%s"]).ok();
         assert_eq!(lines(&result.stdout), ["their work", "base"]);
     }
 
@@ -94,8 +93,7 @@ mod git_verb {
         let t = set_up();
         t.repo.curate(&["write"]);
         t.repo.curate(&["drop", "wip"]);
-        let result = t.repo.curate(&["git", "log", "--format=%s"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = t.repo.curate(&["git", "log", "--format=%s"]).ok();
         assert_eq!(lines(&result.stdout), ["their work", "base"]);
     }
 

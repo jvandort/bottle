@@ -2,26 +2,8 @@
 
 mod harness;
 
-use std::fs;
-use std::path::Path;
-
-/// Every file named `name` under `dir`.
-fn all_named(dir: &Path, name: &str) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            found.extend(all_named(&entry.path(), name));
-        } else if entry.file_name() == name {
-            found.push(entry.path());
-        }
-    }
-    found
-}
-
 mod mode_switch {
-    use super::all_named;
-    use super::harness::Case;
+    use super::harness::{Case, files_named, sorted};
     use std::fs;
 
     fn set_up() -> Case {
@@ -32,11 +14,6 @@ mod mode_switch {
         t.repo.commit_all("their work");
         t.start(&base);
         t
-    }
-
-    fn sorted(mut v: Vec<String>) -> Vec<String> {
-        v.sort();
-        v
     }
 
     #[test]
@@ -84,7 +61,9 @@ mod mode_switch {
     fn a_lost_write_index_rebuilds_keeping_the_stat_cache() {
         let t = set_up();
         t.repo.curate(&["read"]);
-        for parked in all_named(&t.repo.path.join(".git/curate"), "index.write") {
+        for parked in files_named(&t.repo.path.join(".git/curate"), |name| {
+            name == "index.write"
+        }) {
             fs::remove_file(parked).unwrap();
         }
         assert_eq!(t.repo.curate(&["write"]).code, 0);

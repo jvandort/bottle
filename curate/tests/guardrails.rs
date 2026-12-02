@@ -83,8 +83,7 @@ mod guardrails {
         t.repo.git(&["switch", "-q", "elsewhere"]);
         t.start(&base);
         t.repo.git(&["switch", "-q", "wip"]);
-        let result = t.repo.curate(&["read"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = t.repo.curate(&["read"]).ok();
         assert_eq!(result.stderr, "");
     }
 
@@ -118,8 +117,7 @@ mod guardrails {
         t.repo.curate(&["write"]);
         t.repo.curate(&["read"]);
         t.repo.git(&["switch", "-q", "wip"]);
-        let result = t.repo.curate(&["read"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        t.repo.curate(&["read"]).ok();
         assert_eq!(
             t.repo.index_tree(None),
             approved,
@@ -158,10 +156,9 @@ mod guardrails {
             .repo
             .git(&["for-each-ref", "--format=%(refname)", "refs/curate"]);
         let before = t.repo.git(&["rev-parse", &r#ref]);
-        let later = t
-            .repo
-            .curate_env(&["read"], &[("GIT_COMMITTER_DATE", "@4000000000 +0000")]);
-        assert_eq!(later.code, 0, "{}", later.stderr);
+        t.repo
+            .curate_env(&["read"], &[("GIT_COMMITTER_DATE", "@4000000000 +0000")])
+            .ok();
         assert_eq!(t.repo.git(&["rev-parse", &r#ref]), before);
     }
 
@@ -173,8 +170,7 @@ mod guardrails {
         approve_everything(&t);
         t.repo.git(&["switch", "-q", "elsewhere"]);
         t.repo.git(&["switch", "-q", "wip"]);
-        let result = t.repo.curate(&["read"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        t.repo.curate(&["read"]).ok();
         let now = t.repo.index_tree(None);
         assert!(
             now == approved || now == t.repo.tree_of("HEAD"),
@@ -226,8 +222,7 @@ mod torn_write {
         // As if the process died after writing `mode` and before `active`.
         fs::write(state.join("active"), stale).unwrap();
 
-        let result = t.repo.curate(&["read"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        t.repo.curate(&["read"]).ok();
         assert_eq!(
             t.repo.git(&["symbolic-ref", "HEAD"]),
             "refs/heads/curate/second"
@@ -243,8 +238,7 @@ mod torn_write {
         t.repo.curate(&["read"]);
         fs::write(state.join("mode"), "write\n").unwrap(); // HEAD still says review
 
-        let result = t.repo.curate(&["write"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        t.repo.curate(&["write"]).ok();
         assert_eq!(t.repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/wip");
         assert_eq!(t.repo.status_fields()["consistent"], "yes");
     }

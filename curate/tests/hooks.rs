@@ -63,8 +63,7 @@ mod hooks {
     fn a_hook_naming_a_curate_that_is_gone_says_nothing() {
         let f = set_up();
         f.point_hooks_at(f.t.repo.path.join("not-here").to_str().unwrap());
-        let result = f.commit_something();
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.commit_something().ok();
         assert_eq!(result.stderr, "");
     }
 
@@ -75,8 +74,7 @@ mod hooks {
         let directory = f.t.repo.path.join("nowdir");
         fs::create_dir(&directory).unwrap();
         f.point_hooks_at(directory.to_str().unwrap());
-        let result = f.commit_something();
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.commit_something().ok();
         assert!(!result.stderr.contains("__main__"), "{}", result.stderr);
         assert_eq!(result.stderr, "");
     }
@@ -123,8 +121,7 @@ mod hooks {
         let f = set_up();
         f.t.repo.curate(&["drop", "wip"]);
         fs::write(f.hooks.join("post-commit"), MINE).unwrap();
-        let result = f.t.repo.curate(&["start", "--from", &f.base]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.t.repo.curate(&["start", "--from", &f.base]).ok();
         assert!(
             result
                 .stderr

@@ -76,8 +76,7 @@ mod transfer {
     fn it_fetches_switches_copies_and_comes_back_in_review_mode() {
         let f = set_up();
         let new = f.agent_pushes("feature-2", &f.base, ABC);
-        let result = f.t.repo.curate(&["transfer", "agent/feature-2"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["transfer", "agent/feature-2"]).ok();
         assert_eq!(f.t.repo.git(&["rev-parse", "feature-2"]), new);
         assert_eq!(
             f.t.repo
@@ -96,8 +95,7 @@ mod transfer {
         let f = set_up();
         f.t.repo.curate(&["write"]);
         f.agent_pushes("feature-2", &f.base, AB);
-        let result = f.t.repo.curate(&["transfer", "agent/feature-2"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["transfer", "agent/feature-2"]).ok();
         assert_eq!(f.t.repo.status_fields()["mode"], "write");
         assert_eq!(
             f.t.repo.git(&["symbolic-ref", "HEAD"]),
@@ -238,8 +236,7 @@ mod transfer {
         let f = set_up();
         let pushed = f.agent_pushes("feature-2", &f.base, AB);
         f.t.repo.git(&["branch", "feature-2", &f.base]);
-        let result = f.t.repo.curate(&["transfer", "agent/feature-2"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["transfer", "agent/feature-2"]).ok();
         assert_eq!(f.t.repo.git(&["rev-parse", "feature-2"]), pushed);
     }
 
@@ -287,8 +284,7 @@ mod transfer {
             "mine, on top",
         ]);
         f.t.repo.git(&["branch", "feature-2", &ahead]);
-        let result = f.t.repo.curate(&["transfer", "agent/feature-2"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        f.t.repo.curate(&["transfer", "agent/feature-2"]).ok();
         assert_eq!(f.t.repo.git(&["rev-parse", "feature-2"]), ahead);
         assert_eq!(f.t.repo.status_fields()["working"], "refs/heads/feature-2");
     }
@@ -301,8 +297,7 @@ mod transfer {
         f.t.repo
             .git(&["remote", "add", "elsewhere", gone.to_str().unwrap()]);
         f.agent_pushes("feature-2", &f.base, AB);
-        let result = f.t.repo.curate(&["transfer", "agent/feature-2"]);
-        assert_eq!(result.code, 0, "{}", result.stderr);
+        let result = f.t.repo.curate(&["transfer", "agent/feature-2"]).ok();
         assert!(!result.stderr.contains("failed"), "{}", result.stderr);
     }
 
