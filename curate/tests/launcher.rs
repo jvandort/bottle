@@ -1,8 +1,4 @@
 //! The entry point.
-//!
-//! The Python's test_launcher also ran curate from the repository root with PYTHONPATH set,
-//! where the project directory could shadow the Python package. There's no package to shadow
-//! now, so that test went with it.
 
 mod harness;
 

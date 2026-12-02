@@ -115,9 +115,8 @@ mod git_verb {
     }
 
     /// Ctrl-C reaches git and curate both, as the terminal's foreground group. Git stops, and
-    /// curate outlives it to put the review back. Found in the port (2026-12-02). The Python
-    /// lost its cat-file to the same Ctrl-C, and stayed in write mode saying
-    /// "'curate/wip' does not exist".
+    /// curate outlives it to put the review back. When curate's own cat-file went with git, it
+    /// stayed in write mode, saying "'curate/wip' does not exist".
     #[test]
     fn an_interrupted_command_still_comes_back() {
         let t = set_up();

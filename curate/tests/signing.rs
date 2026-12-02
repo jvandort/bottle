@@ -88,9 +88,9 @@ mod signed_conflicts {
         t.repo.commit_all("their work");
         t.start(&base);
         t.repo.curate(&["read"]);
-        t.repo.stage_hunk("f.txt", "four\n", "two\n");
+        t.repo.stage_hunk("f.txt", "two\n");
         t.repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "A"]);
-        t.repo.stage_hunk("f.txt", "four\n", "three\n");
+        t.repo.stage_hunk("f.txt", "three\n");
         t.repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "B"]);
         t.repo.git(&["add", "f.txt"]);
         t.repo.git(&["config", "commit.gpgsign", "true"]);

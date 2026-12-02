@@ -250,12 +250,11 @@ pub fn prepare(
     })
 }
 
-/// A random version 4 UUID, as 32 hex digits: what Python's uuid4().hex gives.
+/// A new review's id: 128 random bits, as hex, so no two reviews share one. Ids are only ever
+/// compared, so nothing about them needs to be more than unique.
 fn new_id() -> Result<String> {
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 

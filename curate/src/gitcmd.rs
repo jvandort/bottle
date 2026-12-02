@@ -198,7 +198,9 @@ impl Git<'_> {
         command.args(&self.args);
         self.runner.environment(&mut command, self.index.as_deref());
         command.envs(self.env.iter().map(|(k, v)| (k, v)));
-        // Inherited, as the Python's was: output() alone would close it.
+        // Inherited, so a passphrase prompt has the terminal. `commit-tree -S` runs gpg, which
+        // finds the terminal through its stdin when GPG_TTY isn't set. output() alone would give
+        // it none.
         command.stdin(Stdio::inherit());
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let argv = std::iter::once("git".to_string()).chain(shown).collect();
@@ -634,8 +636,8 @@ impl Objects {
             let mut command = self.runner.command();
             command.args(["cat-file", "--batch-command"]);
             // A process group of its own, so a Ctrl-C at the terminal, meant for a git the person
-            // is running through `curate git`, doesn't end it. The Python curate's did, and the
-            // lookups after it found nothing, so the review couldn't come back.
+            // is running through `curate git`, doesn't end it. If it did, every lookup after it
+            // would find nothing, and the review couldn't come back.
             command.process_group(0);
             let mut child = command
                 .stdin(Stdio::piped())
@@ -705,8 +707,8 @@ mod tests {
     }
 
     // which_git: past Apple's /usr/bin/git shim to the git it would start, with no process.
-    // Ported from the Python's test_which_git. They need a /usr/bin/git to stand in for the shim,
-    // and pass without checking anything where there's none.
+    // They need a /usr/bin/git to stand in for the shim, and pass without checking anything where
+    // there's none.
 
     /// A developer directory with a git in it, and the link xcode-select keeps to it.
     struct Selected {
@@ -793,8 +795,7 @@ mod tests {
         );
     }
 
-    // Refs: a snapshot of the refs that answers name questions as git would. Ported from the
-    // Python's test_refs.
+    // Refs: a snapshot of the refs that answers name questions as git would.
 
     /// A command for `program`, without the git config of whoever runs the tests, as the
     /// integration tests' harness has it.

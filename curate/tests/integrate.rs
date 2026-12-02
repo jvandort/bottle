@@ -518,8 +518,8 @@ fn copied_branches(i: &Integrating) -> String {
     i.repo().git(&["branch", "--list", "feature*", "curate/*"])
 }
 
-/// Copied's tests, with `$set_up` making the `Integrating` they start from. In Python,
-/// DeletingUpstream inherits them.
+/// Copied's tests, with `$set_up` making the `Integrating` they start from, for the reviews
+/// that copying sets up to hold for deleting_upstream's too.
 macro_rules! copied_tests {
     ($set_up:expr) => {
         fn i() -> Integrating {
@@ -820,7 +820,8 @@ mod deleting_upstream {
         (i, remote)
     }
 
-    // Python's DeletingUpstream inherits Copied's tests, so they run here too.
+    // Deleting upstreams mustn't change what integrating a copy does, so Copied's tests run here
+    // too.
     copied_tests!(set_up().0);
 
     #[test]

@@ -238,8 +238,7 @@ pub fn pick_base(
 
 #[cfg(test)]
 mod tests {
-    //! Ctrl-C held off while refs move one at a time. Ported from the Python's
-    //! test_uninterrupted.
+    //! Ctrl-C held off while refs move one at a time.
 
     use super::uninterrupted;
     use std::sync::Mutex;
@@ -266,8 +265,8 @@ mod tests {
         // Reaching here is the test. An unignored SIGINT would have ended the test run.
     }
 
-    /// The Python also sent SIGINT afterwards and expected KeyboardInterrupt. Here the default
-    /// would end the test run, so it checks the disposition went back instead.
+    /// Checked by the disposition SIGINT has afterwards, not by sending one, since the default
+    /// would end the test run.
     #[test]
     fn and_afterwards_it_stops_things_again() {
         let _turn = SIGINT.lock().unwrap();

@@ -1,7 +1,6 @@
 //! What curate's tests share: a throwaway repository, and curate run in it as a person runs it.
 //!
-//! Ported from the Python curate's tests/support.py, and kept close to it. The terminal helpers
-//! are folio's (folio/tests/harness/mod.rs).
+//! The terminal helpers are folio's (folio/tests/harness/mod.rs).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -87,7 +86,7 @@ pub fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
     v
 }
 
-/// Every file under `dir`, at any depth, as Python's `rglob("*")` finds them.
+/// Every file under `dir`, at any depth.
 pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
@@ -297,7 +296,7 @@ impl Repo {
     }
 
     /// Approve part of a file, as `git apply --cached` does for one hunk.
-    pub fn stage_hunk(&self, path: &str, _old: &str, new: &str) {
+    pub fn stage_hunk(&self, path: &str, new: &str) {
         // --add because approving a file the working line added means adding it to the review
         // index. It isn't there yet. Harmless when it is.
         let info = format!("100644,{},{path}", self.blob(new));

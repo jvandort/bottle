@@ -8,7 +8,7 @@ mod harness;
 /// 2096, newer than anything committed today.
 const LATER: &str = "@4000000000 +0000";
 
-/// Whether `pattern` matches somewhere in `text`, as the Python's assertRegex did.
+/// Whether `pattern` matches somewhere in `text`.
 fn matches(text: &str, pattern: &str) -> bool {
     regex::Regex::new(pattern).unwrap().is_match(text)
 }

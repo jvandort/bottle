@@ -1,6 +1,6 @@
 //! Asking, when there is a terminal to ask at.
 //!
-//! The Python's PickerKeys and Checkboxes are unit tests in src/pick.rs.
+//! The picker's keys are unit tests in src/pick.rs.
 
 mod harness;
 

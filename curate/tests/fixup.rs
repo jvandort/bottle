@@ -20,7 +20,7 @@ mod fixup {
         t.repo.commit_all("their work");
         t.start(&base);
         t.repo.curate(&["read"]);
-        t.repo.stage_hunk("a.txt", "A\nA more\n", "A\n"); // approve part of a.txt
+        t.repo.stage_hunk("a.txt", "A\n"); // approve part of a.txt
         t.repo.git(&["commit", "-q", "-m", "Add feature A"]);
         t.repo.git(&["add", "b.txt"]);
         t.repo.git(&["commit", "-q", "-m", "Add feature B"]);
@@ -200,9 +200,9 @@ mod fixup_conflicts {
         t.repo.commit_all("their work");
         t.start(&base);
         t.repo.curate(&["read"]);
-        t.repo.stage_hunk("f.txt", "four\n", "two\n");
+        t.repo.stage_hunk("f.txt", "two\n");
         t.repo.git(&["commit", "-q", "-m", "A"]);
-        t.repo.stage_hunk("f.txt", "four\n", "three\n");
+        t.repo.stage_hunk("f.txt", "three\n");
         t.repo.git(&["commit", "-q", "-m", "B"]);
         let clean = t.repo.status_fields()["clean"].clone();
         let target = t.repo.git(&["rev-parse", &format!("{clean}~1")]);
@@ -498,9 +498,9 @@ mod two_at_once {
         t.repo.commit_all(&format!("{branch} work"));
         assert_eq!(t.repo.curate(&["start", "--from", base]).code, 0);
         t.repo.curate(&["read"]);
-        t.repo.stage_hunk("f.txt", "", &format!("{branch} two\n"));
+        t.repo.stage_hunk("f.txt", &format!("{branch} two\n"));
         t.repo.git(&["commit", "-q", "-m", &format!("{branch} A")]);
-        t.repo.stage_hunk("f.txt", "", &format!("{branch} three\n"));
+        t.repo.stage_hunk("f.txt", &format!("{branch} three\n"));
         t.repo.git(&["commit", "-q", "-m", &format!("{branch} B")]);
         let clean = t.repo.status_fields()["clean"].clone();
         t.repo.use_merge_tool(None);
@@ -567,9 +567,9 @@ mod bytes {
         t.repo.commit_all("their work");
         t.start(&base);
         t.repo.curate(&["read"]);
-        t.repo.stage_hunk("f.txt", "", &content("2"));
+        t.repo.stage_hunk("f.txt", &content("2"));
         t.repo.git(&["commit", "-q", "-m", "A"]);
-        t.repo.stage_hunk("f.txt", "", &content("3"));
+        t.repo.stage_hunk("f.txt", &content("3"));
         t.repo.git(&["commit", "-q", "-m", "B"]);
         let clean = t.repo.status_fields()["clean"].clone();
         let target = t.repo.git(&["rev-parse", &format!("{clean}~1")]);

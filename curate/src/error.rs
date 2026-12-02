@@ -14,7 +14,7 @@ impl fmt::Display for Refused {
     }
 }
 
-/// A file curate couldn't read or write. The Python curate let these escape as a traceback.
+/// A file curate couldn't read or write, said as a refusal like any other.
 impl From<std::io::Error> for Refused {
     fn from(error: std::io::Error) -> Self {
         Refused(error.to_string())

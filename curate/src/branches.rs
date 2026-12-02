@@ -41,7 +41,8 @@ pub fn remotes(repo: &Repo) -> &[String] {
             .split_whitespace()
             .map(String::from)
             .collect();
-        // Stable, as Python's sort is, so remotes of one length keep git's order.
+        // A stable sort, so remotes of one length keep git's order and the choice between them
+        // doesn't change from one command to the next.
         remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
         remotes
     })
