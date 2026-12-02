@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["agent-proto", "agent", "agent-client", "net", "cli", "disk", "formats", "folio", "folio/standin"]
+members = ["agent-proto", "agent", "agent-client", "net", "cli", "disk", "formats", "folio", "folio/standin", "curate"]
 # xtask, a workspace of its own: it makes .libkrun, which loading this one takes (see
 # xtask/src/libkrun.rs). .libkrun's crates are libkrun's, not this workspace's (their tests and
 # dev-dependencies too), though they're in its directory.

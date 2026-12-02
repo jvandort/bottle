@@ -29,7 +29,7 @@ do about it.
 
 This package sits inside a project directory of the same name, so `curate/`
 appears twice in its path. That is fine, and `tests/test_launcher.py` keeps it
-fine: `bin/curate` puts this directory at the front of `sys.path`, and a
+fine: `legacy.py` puts this directory at the front of `sys.path`, and a
 regular package found there wins over the project directory, which would
 otherwise be picked up as a namespace package by anything running from the
 repository root. The test runs exactly that arrangement.

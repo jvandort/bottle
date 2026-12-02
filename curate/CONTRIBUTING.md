@@ -82,9 +82,13 @@ says so. The floor is 3.11, which buys `X | None` in annotations without
 `from __future__ import annotations`, and builtin generics (`dict[str, str]`)
 rather than `typing` imports.
 
-`bin/curate` is the command, a thin launcher exactly like `bin/bottle`: check
-the interpreter, put the package on `sys.path`, call `main`. There is no second
-entry point inside this directory -- one command, one file that starts it.
+`bin/curate` is the command, a dev shim like `bin/folio`. It builds the Rust
+curate (`src/`) with `bin/curate-build` when its sources have changed, and runs
+it. The Rust curate is replacing the Python one a command at a time, and hands
+each command it doesn't implement yet to `legacy.py`, which checks the
+interpreter, puts the package on `sys.path`, and calls `main`. The shim sets
+`CURATE_EXECUTABLE` to itself, which is the path the hooks name, so a hook runs
+a fresh build too.
 
 The package is `curate/curate/`, so the name appears twice in the path. See its
 `__init__.py` for why that is safe and what keeps it safe.

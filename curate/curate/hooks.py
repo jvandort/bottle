@@ -26,14 +26,14 @@ def script(name: str, me: str) -> str:
     it, git prints an interpreter error on every commit until someone works
     out where it is coming from.
 
-    It also answers the git curate runs itself without starting Python, which
-    is most of the times it fires: `cmd_hook` would only return, and an
-    interpreter that starts just to do that is tens of milliseconds a time.
+    It also answers the git curate runs itself without starting curate, which
+    is most of the times it fires: `cmd_hook` would only return, and a curate
+    that starts Python just to do that is tens of milliseconds a time.
     """
     # reference-transaction fires for every ref git moves -- each commit, each
     # checkout -- and three times each. Only a committed one that moved a
     # remote-tracking ref can concern curate, so the shell decides that, and
-    # Python starts only for a fetch.
+    # curate starts only for a fetch.
     only_fetches = (
         '[ "$1" = committed ] || exit 0\n'
         'MOVED=$(cat)\n'
@@ -45,13 +45,18 @@ def script(name: str, me: str) -> str:
             f"{only_fetches}"
             f'CURATE="{me}"\n'
             f'[ -f "$CURATE" ] || exit 0        # curate moved or went away\n'
-            f'{feed}"{sys.executable}" "$CURATE" hook {name} "$@" || true\n'
+            f'{feed}"$CURATE" hook {name} "$@" || true\n'
             f"exit 0\n")
 
 
 def me() -> str:
-    """The absolute path a hook has to name to reach this curate."""
-    return os.path.realpath(sys.argv[0])
+    """The absolute path a hook has to name to reach this curate.
+
+    The Rust curate, which runs this package for the commands it does not
+    implement yet, says which in CURATE_EXECUTABLE. A hook runs it directly,
+    so it is that curate, not Python, that a hook starts.
+    """
+    return os.environ.get("CURATE_EXECUTABLE") or os.path.realpath(sys.argv[0])
 
 
 def foreign(repo: Repo) -> list[str]:

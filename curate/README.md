@@ -18,12 +18,14 @@ in the working line.
 
 ## Install
 
-Python 3.11+, git 2.38+ (for `merge-tree --write-tree`), no dependencies. It
-shells out to git for everything.
+Rust, Python 3.11+, and git 2.38+ (for `merge-tree --write-tree`). It shells
+out to git for everything. curate is being rewritten in Rust, a command at a
+time, and the Rust curate runs the Python one for each command it doesn't
+implement yet.
 
-`bin/curate` beside this directory is the command -- a launcher that checks your
-interpreter and hands off to the package here. Put that directory on your
-`PATH`:
+`bin/curate` beside this directory is the command. It's a shim that builds
+curate from this checkout when its sources have changed, then runs it. Put that
+directory on your `PATH`:
 
 ```sh
 export PATH="/path/to/repo/bin:$PATH"
@@ -429,8 +431,8 @@ every time, and prints the line to add to it. It says so every time rather than
 once, because git-lfs and friends put a hook here as a matter of course, and
 what you lose is invisible until you need it.
 
-Each hook holds an absolute path to curate, so moving or renaming your checkout
-leaves it naming nothing. The hook checks before running, so a stale one is
+Each hook holds an absolute path to curate (in a checkout, the shim), so moving
+or renaming your checkout leaves it naming nothing. The hook checks before running, so a stale one is
 silent rather than an error on every commit, and any curate command rewrites
 it.
 
