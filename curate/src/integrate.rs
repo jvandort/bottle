@@ -28,7 +28,7 @@ use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, commit_tree, environment, git, merge_tree, metadata};
 use crate::modes::switch_mode;
 use crate::pick::{Row, choose, choose_many};
-use crate::state::{Repo, Session, abbrev, named, python_repr, short};
+use crate::state::{Mode, Repo, Session, abbrev, named, python_repr, short};
 use crate::ui::{interactive, uninterrupted};
 
 #[derive(Clone)]
@@ -144,7 +144,7 @@ fn line_to_ship(repo: &Repo, session: &Session) -> Result<String> {
             listed(&uncommitted, 10)
         )));
     }
-    let unreviewed = match session.approved_tree(repo, &repo.mode()) {
+    let unreviewed = match session.approved_tree(repo, repo.mode()) {
         Some(approved) => changed(&approved, &files)?,
         None => Vec::new(),
     };
@@ -808,8 +808,8 @@ pub fn integrate(repo: &Repo, args: &[String]) -> Result<i32> {
                 .cloned()
                 .unwrap_or_else(|| tip.clone()),
         };
-        if repo.mode() == "review" {
-            switch_mode(repo, "write")?;
+        if repo.mode() == Mode::Read {
+            switch_mode(repo, Mode::Write)?;
         }
         if chosen.replay {
             // Your files are the shipped line's. They become the destination's, with what it has

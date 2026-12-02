@@ -39,11 +39,55 @@ pub const STATE_VERSION: u32 = 1;
 /// Clean lines live in their own namespace.
 pub const CLEAN_PREFIX: &str = "curate";
 
-/// A mode as you see it. The one you read in is "review" on disk and in the code, its name until
-/// it became `curate read`, kept so state stays the same for every curate. It's "read" everywhere
-/// it reaches you.
-pub fn shown(mode: &str) -> &str {
-    if mode == "review" { "read" } else { mode }
+/// Which of a review's two branches you're on, and so what the live index holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// No review is the one you're in.
+    None,
+    /// On the working line, with git's own index, to write code.
+    Write,
+    /// On the clean line, with the approved set as the index, to read your files against it.
+    Read,
+}
+
+impl Mode {
+    /// The mode as .git/curate/mode spells it. Read is "review" there, its name until it became
+    /// `curate read`, kept so state stays the same for every curate (see STATE_VERSION's TODO).
+    pub fn on_disk(self) -> &'static str {
+        match self {
+            Mode::None => "none",
+            Mode::Write => "write",
+            Mode::Read => "review",
+        }
+    }
+
+    fn from_disk(text: &str) -> Mode {
+        match text {
+            "review" => Mode::Read,
+            "write" => Mode::Write,
+            _ => Mode::None,
+        }
+    }
+
+    /// The other of the two a review has.
+    pub fn other(self) -> Mode {
+        if self == Mode::Read {
+            Mode::Write
+        } else {
+            Mode::Read
+        }
+    }
+}
+
+impl std::fmt::Display for Mode {
+    /// As you see it.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Mode::None => "none",
+            Mode::Write => "write",
+            Mode::Read => "read",
+        })
+    }
 }
 
 /// A file's text without the whitespace around it, or "" if it can't be read.
@@ -139,8 +183,10 @@ impl Session {
         format!("refs/curate/{}", self.slug)
     }
 
-    pub fn index(&self, mode: &str) -> PathBuf {
-        self.dir.join(format!("index.{mode}"))
+    /// Where `mode`'s index is parked while the other mode has the live one.
+    pub fn index(&self, mode: Mode) -> PathBuf {
+        debug_assert!(mode != Mode::None);
+        self.dir.join(format!("index.{}", mode.on_disk()))
     }
 
     pub fn fixup_dir(&self) -> PathBuf {
@@ -155,15 +201,15 @@ impl Session {
 
     /// Whichever file currently holds the approved set, or None if it's only in the ref. Index
     /// files are a cache, and the ref is the record.
-    pub fn approved_index(&self, repo: &Repo, mode: &str) -> Option<PathBuf> {
-        if mode == "review" {
+    pub fn approved_index(&self, repo: &Repo, mode: Mode) -> Option<PathBuf> {
+        if mode == Mode::Read {
             return Some(repo.gitdir.join("index"));
         }
-        let parked = self.index("review");
+        let parked = self.index(Mode::Read);
         parked.exists().then_some(parked)
     }
 
-    pub fn approved_tree(&self, repo: &Repo, mode: &str) -> Option<String> {
+    pub fn approved_tree(&self, repo: &Repo, mode: Mode) -> Option<String> {
         if let Some(index) = self.approved_index(repo, mode) {
             let written = Git::new(["write-tree"]).index(index).run();
             if written.ok() {
@@ -179,7 +225,7 @@ impl Session {
     ///
     /// Only when it has actually changed. Rewriting it with an identical tree would move a ref
     /// for no reason, and callers watch for that.
-    pub fn record(&self, repo: &Repo, mode: &str) -> Result<()> {
+    pub fn record(&self, repo: &Repo, mode: Mode) -> Result<()> {
         let Some(tree) = self.approved_tree(repo, mode) else {
             return Ok(());
         };
@@ -193,11 +239,11 @@ impl Session {
     }
 
     /// Rebuild a lost index file from the ref. Costs one re-stat.
-    pub fn rebuild(&self, repo: &Repo, mode: &str) -> Result<()> {
+    pub fn rebuild(&self, repo: &Repo, mode: Mode) -> Result<()> {
         let path = self.index(mode);
-        let source = if mode == "review" && repo.objects.rev(&self.reference()).is_some() {
+        let source = if mode == Mode::Read && repo.objects.rev(&self.reference()).is_some() {
             self.reference()
-        } else if mode == "review" {
+        } else if mode == Mode::Read {
             self.clean.clone()
         } else {
             self.working.clone()
@@ -310,7 +356,7 @@ impl Repo {
     /// Bring an older layout forward by throwing the caches away.
     fn migrate(&self, found: u64) -> Result<()> {
         for session in self.sessions() {
-            for mode in ["write", "review"] {
+            for mode in [Mode::Write, Mode::Read] {
                 let _ = fs::remove_file(session.index(mode));
             }
         }
@@ -323,9 +369,8 @@ impl Repo {
 
     // -- global state
 
-    pub fn mode(&self) -> String {
-        let mode = read(&self.state.join("mode"));
-        if mode.is_empty() { "none".into() } else { mode }
+    pub fn mode(&self) -> Mode {
+        Mode::from_disk(&read(&self.state.join("mode")))
     }
 
     pub fn head(&self) -> String {
@@ -383,7 +428,7 @@ impl Repo {
     /// No review is the one you're in, and so there's no mode.
     pub fn leave(&self) -> Result<()> {
         write(&self.state.join("version"), &STATE_VERSION.to_string())?;
-        write(&self.state.join("mode"), "none")?;
+        write(&self.state.join("mode"), Mode::None.on_disk())?;
         write(&self.state.join("active"), "")
     }
 
@@ -399,17 +444,17 @@ impl Repo {
     /// exist anyway, since git moves HEAD out from under a review and no amount of atomicity here
     /// changes that. Worth revisiting the moment anything goes under .git/curate that can't be
     /// re-derived from HEAD or rebuilt from a ref. Until then there's nothing for it to protect.
-    pub fn set_state(&self, mode: &str, session: &Session) -> Result<()> {
+    pub fn set_state(&self, mode: Mode, session: &Session) -> Result<()> {
         write(&self.state.join("version"), &STATE_VERSION.to_string())?;
-        write(&self.state.join("mode"), mode)?;
+        write(&self.state.join("mode"), mode.on_disk())?;
         write(&self.state.join("active"), &session.slug)
     }
 
     // -- the invariant
 
-    pub fn expected_head(&self, session: Option<&Session>, mode: &str) -> Option<String> {
+    pub fn expected_head(&self, session: Option<&Session>, mode: Mode) -> Option<String> {
         let session = session?;
-        Some(if mode == "review" {
+        Some(if mode == Mode::Read {
             session.clean.clone()
         } else {
             session.working.clone()
@@ -422,7 +467,7 @@ impl Repo {
     /// symbolic-ref.
     pub fn consistent(&self) -> bool {
         let session = self.session();
-        match self.expected_head(session.as_ref(), &self.mode()) {
+        match self.expected_head(session.as_ref(), self.mode()) {
             None => true,
             Some(expected) => self.head() == expected,
         }
@@ -435,9 +480,7 @@ impl Repo {
             return Ok(());
         };
         let mode = self.mode();
-        let expected = self
-            .expected_head(Some(&session), &mode)
-            .unwrap_or_default();
+        let expected = self.expected_head(Some(&session), mode).unwrap_or_default();
         let head = self.head();
         if head == expected {
             return Ok(());
@@ -447,7 +490,7 @@ impl Repo {
              Something moved it out from under the review. Nothing has been touched, and your \
              approvals are safe in {}.\n\
              To get back:  git switch {} && curate read",
-            shown(&mode),
+            mode,
             named(&expected),
             named(&head),
             session.reference(),
@@ -466,7 +509,7 @@ impl Repo {
     pub fn recover(&self) -> Result<()> {
         let active = self.session();
         let mode = self.mode();
-        let expected = self.expected_head(active.as_ref(), &mode);
+        let expected = self.expected_head(active.as_ref(), mode);
         if active.is_some()
             && expected
                 .as_ref()
@@ -477,13 +520,13 @@ impl Repo {
         let head = self.head();
         for session in self.sessions() {
             let mode = if head == session.clean {
-                "review"
+                Mode::Read
             } else if head == session.working {
-                "write"
+                Mode::Write
             } else {
                 continue;
             };
-            let other = if mode == "write" { "review" } else { "write" };
+            let other = mode.other();
             // The live index belongs to HEAD's branch now. The parked file for that same mode is a
             // leftover from before the yank.
             let _ = fs::remove_file(session.index(mode));
@@ -499,9 +542,9 @@ impl Repo {
             // the approved set stayed parked in index.review and in the ref. In read mode, git
             // has already rewritten the live index for HEAD's branch, but what it held is in the
             // ref, so park a copy of that. Either way, stand down.
-            if mode == "review" {
-                let _ = fs::remove_file(active.index("review"));
-                active.rebuild(self, "review")?;
+            if mode == Mode::Read {
+                let _ = fs::remove_file(active.index(Mode::Read));
+                active.rebuild(self, Mode::Read)?;
             }
             self.leave()?;
         }

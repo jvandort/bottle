@@ -5,13 +5,13 @@ use std::io::ErrorKind;
 
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, git};
-use crate::state::{Repo, named, shown};
+use crate::state::{Mode, Repo, named};
 
 /// What `switch_mode` says when there's no review here to switch into. The caller can offer to
 /// start one.
 pub const NO_REVIEW: &str = "no review here. Start one with `curate start --from <base>`.";
 
-pub fn switch_mode(repo: &Repo, to: &str) -> Result<i32> {
+pub fn switch_mode(repo: &Repo, to: Mode) -> Result<i32> {
     // The one place this is checked. Every command starts consistent, since cli re-anchors on
     // HEAD first. This is for the switches commands make part way through, after git has run,
     // right before the indexes move.
@@ -21,11 +21,11 @@ pub fn switch_mode(repo: &Repo, to: &str) -> Result<i32> {
     };
     let from = repo.mode();
     if from == to {
-        session.record(repo, &from)?;
+        session.record(repo, from)?;
         return Ok(0);
     }
 
-    let target = if to == "review" {
+    let target = if to == Mode::Read {
         &session.clean
     } else {
         &session.working
@@ -35,8 +35,8 @@ pub fn switch_mode(repo: &Repo, to: &str) -> Result<i32> {
     }
     // The approved set, before it moves. Only reading can have changed it since it was last
     // recorded. In write mode it sits parked, untouched.
-    if from == "review" {
-        session.record(repo, &from)?;
+    if from == Mode::Read {
+        session.record(repo, from)?;
     }
     if !session.index(to).exists() {
         session.rebuild(repo, to)?;
@@ -54,10 +54,10 @@ pub fn switch_mode(repo: &Repo, to: &str) -> Result<i32> {
         }
         Err(error) => return Err(error.into()),
     }
-    let parked = session.index(if from == "write" || from == "review" {
-        &from
+    let parked = session.index(if from == Mode::None {
+        Mode::Write
     } else {
-        "write"
+        from
     });
     let moved = (|| -> Result<()> {
         if live.exists() {
@@ -65,7 +65,7 @@ pub fn switch_mode(repo: &Repo, to: &str) -> Result<i32> {
         }
         // Renames, which are atomic, and free.
         fs::rename(session.index(to), &live)?;
-        let message = format!("curate: {} mode", shown(to));
+        let message = format!("curate: {to} mode");
         if let Err(error) = git(["symbolic-ref", "-m", &message, "HEAD", target]) {
             // Every other failure here leaves HEAD and the recorded mode disagreeing, which the
             // invariant catches. This one wouldn't, since the live index would already be the

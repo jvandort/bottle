@@ -14,7 +14,7 @@ use std::fs;
 
 use crate::error::Result;
 use crate::gitcmd::Git;
-use crate::state::{Repo, abbrev, named, short};
+use crate::state::{Mode, Repo, abbrev, named, short};
 
 const ZERO: &str = "0000000000000000000000000000000000000000";
 
@@ -27,7 +27,7 @@ pub fn follow(repo: &Repo, moved: &[(String, String, String)]) -> Result<()> {
     let Some(session) = repo.session() else {
         return Ok(());
     };
-    if repo.mode() != "review" || !repo.consistent() {
+    if repo.mode() != Mode::Read || !repo.consistent() {
         return Ok(());
     }
     let upstream = Git::new([
@@ -92,7 +92,7 @@ pub fn follow(repo: &Repo, moved: &[(String, String, String)]) -> Result<()> {
         ));
         return Ok(());
     }
-    let _ = fs::remove_file(session.index("write"));
+    let _ = fs::remove_file(session.index(Mode::Write));
     say(&format!(
         "{} followed {} to {}, files and all; what's new is unread.",
         named(&session.working),

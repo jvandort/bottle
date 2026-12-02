@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, Objects, Refs, commit_tree, git, merge_tree, metadata};
-use crate::state::{Repo, Session, abbrev, named, short};
+use crate::state::{Mode, Repo, Session, abbrev, named, short};
 use crate::ui::{default_base, interactive, pick_base};
 
 /// Where a base is usually found, in the order a person would name it.
@@ -300,9 +300,9 @@ fn approved_tree(repo: &Repo, source: &Session) -> Result<String> {
     let mode = if active.is_some_and(|a| a.slug == source.slug) {
         repo.mode()
     } else {
-        "write".into()
+        Mode::Write
     };
-    source.approved_tree(repo, &mode).ok_or_else(|| {
+    source.approved_tree(repo, mode).ok_or_else(|| {
         Refused(format!(
             "cannot read the approvals of {}",
             named(&source.working)

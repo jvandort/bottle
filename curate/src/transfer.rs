@@ -11,7 +11,7 @@ use crate::gitcmd::Refs;
 use crate::modes::switch_mode;
 use crate::pick::{Row, choose};
 use crate::start::{begin, prepare};
-use crate::state::{Repo, Session, named, short};
+use crate::state::{Mode, Repo, Session, named, short};
 use crate::ui::{interactive, uninterrupted};
 
 /// The working line's remote, and the old base's. None means all of them: with no remote to go
@@ -155,19 +155,19 @@ pub fn transfer(repo: &Repo, args: &[String]) -> Result<i32> {
     // and the copy would leave the same, so nothing stops it.
     uninterrupted(|| -> Result<i32> {
         let mode = repo.mode();
-        if mode == "review" {
-            switch_mode(repo, "write")?;
+        if mode == Mode::Read {
+            switch_mode(repo, Mode::Write)?;
         }
         if let Err(error) = switch_to(&local, &chosen, &tip, &repo.objects) {
             // The branch is back as it was. Put the review back with it.
-            if mode == "review" {
-                switch_mode(repo, "review")?;
+            if mode == Mode::Read {
+                switch_mode(repo, Mode::Read)?;
             }
             return Err(error);
         }
         begin(repo, beginning, false)?;
-        if mode == "review" {
-            switch_mode(repo, "review")?;
+        if mode == Mode::Read {
+            switch_mode(repo, Mode::Read)?;
         }
         Ok(0)
     })

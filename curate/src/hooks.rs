@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::error::Result;
 use crate::executable;
 use crate::gitcmd::HOOK_GUARD;
-use crate::state::{Repo, read};
+use crate::state::{Mode, Repo, read};
 use crate::upstream::follow;
 
 pub const HOOKS: [&str; 4] = [
@@ -151,8 +151,8 @@ pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
             {
                 return Ok(0);
             }
-            if repo.mode() == "review" && repo.head() == session.clean {
-                session.record(repo, "review")?;
+            if repo.mode() == Mode::Read && repo.head() == session.clean {
+                session.record(repo, Mode::Read)?;
             }
         }
         "post-checkout" => {
@@ -162,15 +162,15 @@ pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
             if flag != "1" || repo.consistent() {
                 return Ok(0);
             }
-            if repo.mode() == "review" {
+            if repo.mode() == Mode::Read {
                 // Standing down here rather than at the next command is what makes the next
                 // `git switch` back to the working line ordinary.
                 repo.recover()?;
             }
         }
         "post-commit" => {
-            if repo.mode() == "review" && repo.head() == session.clean {
-                session.record(repo, "review")?;
+            if repo.mode() == Mode::Read && repo.head() == session.clean {
+                session.record(repo, Mode::Read)?;
             }
         }
         "reference-transaction" => {

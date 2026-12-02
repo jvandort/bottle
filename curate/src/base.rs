@@ -14,7 +14,7 @@ use crate::carry::{Tips, carry, guess, names_for, what_carried};
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, Refs, git};
 use crate::modes::switch_mode;
-use crate::state::{Repo, Session, abbrev, named, write};
+use crate::state::{Mode, Repo, Session, abbrev, named, write};
 use crate::ui::{interactive, pick_base, uninterrupted};
 
 fn ask(repo: &Repo, session: &Session) -> Result<String> {
@@ -101,9 +101,9 @@ pub fn update_base(repo: &Repo, args: &[String]) -> Result<i32> {
     // Every question is answered. From here on, things change, together.
     uninterrupted(|| -> Result<()> {
         let mode = repo.mode();
-        if mode == "review" {
+        if mode == Mode::Read {
             // The approvals parked, out of HEAD's way.
-            switch_mode(repo, "write")?;
+            switch_mode(repo, Mode::Write)?;
         }
         let message = format!("curate update-base: onto {}", abbrev(&base, 8));
         git([
@@ -116,7 +116,7 @@ pub fn update_base(repo: &Repo, args: &[String]) -> Result<i32> {
         ])?;
         session.base = base.clone();
         write(&session.dir.join("base"), &base)?;
-        let index = session.index("review");
+        let index = session.index(Mode::Read);
         let tmp = index.with_extension("rebasing");
         repo.index_of(&carried.approved, &tmp)?;
         // Non-zero is normal.
@@ -124,9 +124,9 @@ pub fn update_base(repo: &Repo, args: &[String]) -> Result<i32> {
             .index(&tmp)
             .run();
         fs::rename(&tmp, &index)?;
-        session.record(repo, "write")?;
-        if mode == "review" {
-            switch_mode(repo, "review")?;
+        session.record(repo, Mode::Write)?;
+        if mode == Mode::Read {
+            switch_mode(repo, Mode::Read)?;
         }
         Ok(())
     })?;

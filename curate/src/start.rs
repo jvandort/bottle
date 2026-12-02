@@ -9,7 +9,7 @@ use crate::gitcmd::{Git, Objects, git};
 use crate::hooks::install;
 use crate::pick::choose;
 use crate::state::{
-    CLEAN_PREFIX, Repo, STATE_VERSION, Session, abbrev, encode, named, short, write,
+    CLEAN_PREFIX, Mode, Repo, STATE_VERSION, Session, abbrev, encode, named, short, write,
 };
 use crate::ui::{ask_for_base, interactive, uninterrupted};
 
@@ -38,7 +38,7 @@ pub fn branch_conflict(name: &str, objects: &Objects) -> Option<String> {
 }
 
 pub fn start(repo: &Repo, args: &[String]) -> Result<i32> {
-    if repo.session().is_some() && repo.mode() == "review" && repo.consistent() {
+    if repo.session().is_some() && repo.mode() == Mode::Read && repo.consistent() {
         return Err(Refused(
             "finish the current review first: `curate write`".into(),
         ));
@@ -307,12 +307,12 @@ pub fn begin(repo: &Repo, b: Beginning, opening: bool) -> Result<()> {
             write(&session.dir.join("copied-from"), &source.id)?;
         }
 
-        let index = session.index("review");
+        let index = session.index(Mode::Read);
         repo.index_of(&carried.approved, &index)?;
         // Non-zero means work to review.
         Git::new(["update-index", "--refresh"]).index(&index).run();
-        repo.set_state("write", &session)?;
-        session.record(repo, "write")
+        repo.set_state(Mode::Write, &session)?;
+        session.record(repo, Mode::Write)
     })?;
     install(repo, false)?;
 

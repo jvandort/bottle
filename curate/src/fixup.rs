@@ -9,7 +9,7 @@ use std::process::Command;
 
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Conflicts, Git, commit_tree, git, merge_tree, metadata, parents_of};
-use crate::state::{Repo, Session, abbrev, named, read, short, write};
+use crate::state::{Mode, Repo, Session, abbrev, named, read, short, write};
 use crate::timing;
 
 /// A fixup paused on a conflict, as it sits on disk.
@@ -285,7 +285,7 @@ fn finish(repo: &Repo, session: &Session, new: &str) -> Result<i32> {
     // Only matters when a conflict was resolved, since then the rebuilt tip's tree is no longer
     // the approved tree. Cheap, and always correct.
     git(["reset", "--mixed", "-q", &session.clean])?;
-    session.record(repo, &repo.mode())?;
+    session.record(repo, repo.mode())?;
     say!("fixup: {} is now {}", named(&session.clean), abbrev(new, 8));
     Ok(0)
 }
@@ -306,7 +306,7 @@ pub fn fixup(repo: &Repo, args: &[String]) -> Result<i32> {
         return Ok(0);
     }
 
-    if repo.mode() != "review" {
+    if repo.mode() != Mode::Read {
         return Err(Refused(
             "fixup folds in what you have approved, so it needs review mode: `curate read`".into(),
         ));

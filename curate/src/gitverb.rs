@@ -19,7 +19,7 @@ use std::sync::atomic::AtomicBool;
 use crate::error::{Refused, Result};
 use crate::gitcmd::{self, HOOK_GUARD};
 use crate::modes::switch_mode;
-use crate::state::{Repo, Session, named, short};
+use crate::state::{Mode, Repo, Session, named, short};
 use crate::timing;
 
 /// Hand the command to git, with curate's stdio, and say how it went.
@@ -68,7 +68,7 @@ fn run_git(args: &[String]) -> i32 {
 fn restore(repo: &Repo, session: &Session) -> Result<()> {
     let head = repo.head();
     if head == session.working {
-        switch_mode(repo, "review")?;
+        switch_mode(repo, Mode::Read)?;
         return Ok(());
     }
     eprintln!(
@@ -87,13 +87,13 @@ pub fn git(repo: &Repo, args: &[String]) -> Result<i32> {
         return Err(Refused("usage: curate git <command> [args...]".into()));
     }
     let session = repo.session();
-    let Some(session) = session.filter(|_| repo.mode() == "review") else {
+    let Some(session) = session.filter(|_| repo.mode() == Mode::Read) else {
         // Already an ordinary repository, write mode or no review at all, so `curate git x` is
         // `git x`. The point of it working here too is that you never have to know which mode
         // you were in to type it.
         return Ok(run_git(args));
     };
-    switch_mode(repo, "write")?;
+    switch_mode(repo, Mode::Write)?;
     let code = run_git(args);
     // However it went, Ctrl-C included: leaving you on the clean line with the working line's
     // index would be the one state curate exists to prevent.

@@ -18,7 +18,7 @@ use crate::gitcmd::{Git, Objects};
 use crate::modes::switch_mode;
 use crate::pick::choose;
 use crate::start::{begin, clean_line_for, prepare};
-use crate::state::{Repo, named, short};
+use crate::state::{Mode, Repo, named, short};
 use crate::ui::{ask_for_base, interactive, uninterrupted};
 
 pub fn review(repo: &Repo, args: &[String]) -> Result<i32> {
@@ -124,16 +124,16 @@ pub fn review(repo: &Repo, args: &[String]) -> Result<i32> {
     }
 
     let leaving = repo.session();
-    let was_reading = leaving.is_some() && repo.mode() == "review";
+    let was_reading = leaving.is_some() && repo.mode() == Mode::Read;
     uninterrupted(|| -> Result<()> {
         if moving {
             if was_reading {
                 // Parks the approvals: the review is paused.
-                switch_mode(repo, "write")?;
+                switch_mode(repo, Mode::Write)?;
             }
             if let Err(error) = switch_to(&local, &chosen, &tip, &repo.objects) {
                 if was_reading {
-                    switch_mode(repo, "review")?;
+                    switch_mode(repo, Mode::Read)?;
                 }
                 return Err(error);
             }
@@ -143,7 +143,7 @@ pub fn review(repo: &Repo, args: &[String]) -> Result<i32> {
         if let Some(beginning) = beginning {
             begin(repo, beginning, true)?;
         }
-        switch_mode(repo, "review")?;
+        switch_mode(repo, Mode::Read)?;
         Ok(())
     })?;
     let paused = match &leaving {
@@ -189,7 +189,7 @@ fn resolve(name: &str, objects: &Objects) -> Result<String> {
 /// approved set, so the working line is read into an index of its own to compare against.
 fn unwritten(repo: &Repo) -> Result<Vec<String>> {
     let session = repo.session();
-    let Some(session) = session.filter(|_| repo.mode() == "review") else {
+    let Some(session) = session.filter(|_| repo.mode() == Mode::Read) else {
         let out = Git::new(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
             .run()
             .text();

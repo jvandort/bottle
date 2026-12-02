@@ -5,7 +5,7 @@ use crate::error::{Refused, Result};
 use crate::gitcmd::{git, only_on};
 use crate::hooks::{foreign, me};
 use crate::modes::switch_mode;
-use crate::state::{Repo, Session, abbrev, named, short, shown};
+use crate::state::{Mode, Repo, Session, abbrev, named, short};
 
 /// What's wrong that curate can't put right by itself.
 ///
@@ -95,7 +95,7 @@ pub fn status(repo: &Repo, args: &[String]) -> Result<i32> {
     let session = repo.session();
     let consistent = repo.consistent();
     let mode = if consistent {
-        shown(&repo.mode()).to_string()
+        repo.mode().to_string()
     } else {
         "away".into()
     };
@@ -147,7 +147,7 @@ pub fn status(repo: &Repo, args: &[String]) -> Result<i32> {
             }
             if !consistent {
                 let expected = repo
-                    .expected_head(Some(session), &repo.mode())
+                    .expected_head(Some(session), repo.mode())
                     .unwrap_or_default();
                 say!(
                     "\nHEAD is {}, not {}: something moved it out from under the review.\n\
@@ -233,12 +233,12 @@ pub fn drop(repo: &Repo, args: &[String]) -> Result<i32> {
             continue;
         }
         if repo.session().is_some_and(|active| active.slug == s.slug)
-            && repo.mode() == "review"
+            && repo.mode() == Mode::Read
             && repo.consistent()
         {
             // You can't drop the review you're standing in, since the index being dropped is the
             // live one. Do it rather than refuse.
-            switch_mode(repo, "write")?;
+            switch_mode(repo, Mode::Write)?;
             say!(
                 "curate: left read mode; HEAD is {} again.",
                 named(&s.working)

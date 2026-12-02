@@ -4,7 +4,7 @@ use crate::error::{Refused, Result};
 use crate::hooks;
 use crate::modes::{NO_REVIEW, switch_mode};
 use crate::start;
-use crate::state::named;
+use crate::state::{Mode, named};
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
 use crate::ui::interactive;
@@ -112,12 +112,11 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
             {
                 return Err(Refused(format!("unexpected argument: {extra}")));
             }
-            // `curate read` is the mode the code calls "review" (state::shown).
             let to = match verb.as_str() {
-                "write" => "write",
-                "read" => "review",
-                _ if repo.mode() == "review" => "write",
-                _ => "review",
+                "write" => Mode::Write,
+                "read" => Mode::Read,
+                _ if repo.mode() == Mode::Read => Mode::Write,
+                _ => Mode::Read,
             };
             if let Some(first) = rest.first() {
                 // `read --copy <branch>` says how to begin a review, so it only makes sense
