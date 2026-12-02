@@ -15,6 +15,7 @@ macro_rules! say {
     }};
 }
 
+mod base;
 mod branches;
 mod carry;
 mod cli;
@@ -22,13 +23,16 @@ mod commands;
 mod error;
 mod executable;
 mod gitcmd;
+mod gitverb;
 mod hooks;
 mod legacy;
 mod modes;
 mod pick;
+mod review;
 mod start;
 mod state;
 mod timing;
+mod transfer;
 mod ui;
 mod upstream;
 

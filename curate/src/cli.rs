@@ -1,6 +1,5 @@
 //! What you can type, and what happens when you do.
 
-use crate::commands;
 use crate::error::{Refused, Result};
 use crate::hooks;
 use crate::modes::{NO_REVIEW, switch_mode};
@@ -9,26 +8,36 @@ use crate::state::named;
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
 use crate::ui::interactive;
+use crate::{base, commands, gitverb, review, transfer};
 
 pub const HELP: &str = include_str!("help.txt");
 
+/// The verbs this curate runs itself, rather than handing them to the Python.
+const PORTED: &[&str] = &[
+    "-h",
+    "--help",
+    "help",
+    "-V",
+    "--version",
+    "version",
+    "status",
+    "list",
+    "drop",
+    "write",
+    "read",
+    "switch",
+    "hook",
+    "start",
+    "review",
+    "transfer",
+    "update-base",
+    "git",
+];
+
 /// Whether this curate runs the command itself, rather than handing it to the Python.
 pub fn ported(args: &[String]) -> bool {
-    matches!(
-        args.first().map(String::as_str),
-        None | Some(
-            "-h" | "--help"
-                | "help"
-                | "-V"
-                | "--version"
-                | "version"
-                | "status"
-                | "list"
-                | "drop"
-                | "write"
-                | "switch"
-        )
-    ) || args == ["read"]
+    args.first()
+        .is_none_or(|verb| PORTED.contains(&verb.as_str()))
 }
 
 /// Run one command, and say what its exit code is.
@@ -142,6 +151,10 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
         "list" => commands::list(repo, rest),
         "drop" => commands::drop(repo, rest),
         "start" => start::start(repo, rest),
+        "review" => review::review(repo, rest),
+        "transfer" => transfer::transfer(repo, rest),
+        "update-base" => base::update_base(repo, rest),
+        "git" => gitverb::git(repo, rest),
         other => unreachable!("{other} isn't ported, so it goes to the Python"),
     }
 }

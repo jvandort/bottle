@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
@@ -589,6 +590,10 @@ impl Objects {
             let mut command = Command::new(git_path());
             command.args(["cat-file", "--batch-command"]);
             environment(&mut command, None);
+            // A process group of its own, so a Ctrl-C at the terminal, meant for a git the person
+            // is running through `curate git`, doesn't end it. The Python curate's did, and the
+            // lookups after it found nothing, so the review couldn't come back.
+            command.process_group(0);
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
