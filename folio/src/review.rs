@@ -243,14 +243,13 @@ fn fetched(p: &Proposal) -> Result<(String, String), String> {
     Ok((tracking, base))
 }
 
-/// Start curate's review of the proposal, from where it left main, for you to carry on with.
+/// Start (or go back to) curate's review of the proposal, for you to carry on with. Where it
+/// starts is curate's to ask, where it left main the best guess.
 pub fn begin_review(p: &Proposal) -> Result<(), String> {
-    let (tracking, base) = fetched(p)?;
-    run(
-        &p.store.path,
-        &curate(),
-        &["review", &tracking, "--from", &base],
-    )
+    let path = &p.store.path;
+    git(&["fetch", "-q", &p.remote], Some(path))?;
+    let tracking = format!("{}/{}", p.remote, p.branch);
+    run(path, &curate(), &["review", &tracking])
 }
 
 /// Start (or go back to) curate's review of `thread`'s branch `branch`, in `repo`: its lane fetched

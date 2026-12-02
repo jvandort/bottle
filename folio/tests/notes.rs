@@ -954,10 +954,12 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
 fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
     let mut f = proposing();
     f.set("SHELL", "/bin/sh");
+    // curate asks where it starts, where it left main the best guess.
     let (code, out) = f.on_terminal(
         &[],
         &[
             (b"Shared notes", b"jc"),
+            (b"starts at", b"\r"),
             (b"to go back to the menu", b"pwd; exit\r"),
             (b"Back", b"q"),
         ],
@@ -982,4 +984,15 @@ fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
     );
     assert_eq!(code, 0, "{out}");
     assert!(git_in(&store, &["show", "main:Test.md"]).contains("Test.md"));
+    // c again goes back to the review begun, nothing asked.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Shared notes", b"jc"),
+            (b"to go back to the menu", b"pwd; exit\r"),
+            (b"Back", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("starts at"), "{out}");
 }
