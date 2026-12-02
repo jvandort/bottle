@@ -1291,6 +1291,241 @@ fn a_change_to_a_feature_rebuilds_its_images() {
     assert_eq!(tags[2..], [json!("localhost/bottle/base:with-tools")]);
 }
 
+/// The test repo's own feature, `definition` with an install.sh, committed on its branch.
+fn repo_feature(f: &Folio, definition: Value) {
+    let dir = f.repo.join(".folio/feature");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("devcontainer-feature.json"),
+        definition.to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("install.sh"), "#!/bin/sh\necho the repo's\n").unwrap();
+    let repo = f.repo.display().to_string();
+    f.git(&["-C", &repo, "add", "-A"]);
+    f.git(&["-C", &repo, "commit", "-q", "-m", "its feature"]);
+}
+
+#[test]
+fn a_repos_own_feature_is_in_its_bottles_image_with_what_it_needs() {
+    let f = Folio::new();
+    repo_feature(
+        &f,
+        json!({"dependsOn": {"rust": {"targets": "x86_64-unknown-linux-musl"}},
+               "customizations": {"bottle": {"apt": {
+                   "architectures": ["amd64"], "packages": ["musl-dev:amd64"]}}}}),
+    );
+    f.ok(&["new", "t"]);
+    let built = builds(&f).last().unwrap().clone();
+    let tag = built["tag"].as_str().unwrap();
+    assert!(tag.ends_with(&format!("repo-{}", f.key())), "{tag}");
+    let recipe = &built["recipe"];
+    assert_eq!(recipe["labels"]["bottle.repo"], f.key());
+    let tree = f.git(&[
+        "-C",
+        &f.repo.display().to_string(),
+        "rev-parse",
+        "HEAD:.folio/feature",
+    ]);
+    assert_eq!(recipe["labels"]["bottle.repo-feature"], tree);
+    // What it depends on is the bottle's, as if the spec had asked; it isn't.
+    let features = recipe["labels"]["bottle.features"].as_str().unwrap();
+    assert!(
+        features.contains("rust:targets=x86_64-unknown-linux-musl"),
+        "{features}"
+    );
+    assert!(!features.contains("repo"), "{features}");
+    let recorded = f.record("t")["features"].clone();
+    assert!(
+        recorded
+            .as_array()
+            .unwrap()
+            .contains(&json!("rust:targets=x86_64-unknown-linux-musl")),
+        "{recorded}"
+    );
+    let steps = recipe["steps"].as_array().unwrap();
+    assert!(
+        steps[0]["run"][2]
+            .as_str()
+            .unwrap()
+            .contains("dpkg --add-architecture amd64"),
+        "{recipe}"
+    );
+    assert_eq!(steps.last().unwrap()["cwd"], "/run/bottle-build/repo");
+    // Built from the features folio ships and the repo's, together, in a directory that's gone.
+    let source = PathBuf::from(recipe["mount"]["source"].as_str().unwrap());
+    assert!(!source.exists(), "{}", source.display());
+    // Kept, by the cleanup after it.
+    assert!(
+        f.cli()["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["tag"] == tag),
+        "{:?}",
+        f.cli()["images"]
+    );
+}
+
+#[test]
+fn a_repos_feature_is_rebuilt_when_it_changes_and_not_when_the_repo_does() {
+    let f = Folio::new();
+    repo_feature(
+        &f,
+        json!({"customizations": {"bottle": {"apt": {"packages": ["jq"]}}}}),
+    );
+    f.ok(&["new", "t"]);
+    let before = builds(&f).len();
+    f.commit(&f.repo, "unrelated");
+    f.ok(&["new", "u"]);
+    assert_eq!(builds(&f).len(), before);
+    repo_feature(
+        &f,
+        json!({"customizations": {"bottle": {"apt": {"packages": ["curl"]}}}}),
+    );
+    f.ok(&["new", "v"]);
+    let after = builds(&f);
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(after.last().unwrap()["tag"], builds(&f)[before - 1]["tag"]);
+}
+
+#[test]
+fn a_repos_feature_cant_take_credentials_or_options_the_spec_contradicts() {
+    let f = Folio::new();
+    repo_feature(&f, json!({"dependsOn": {"github": {}}}));
+    let out = f.folio(&["new", "t"]);
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("has credentials"), "{}", out.stderr);
+    assert!(f.calls("create").is_empty());
+
+    let f = Folio::new();
+    f.ok(&[
+        "configure",
+        "--feature",
+        "rust:targets=wasm32-unknown-unknown",
+    ]);
+    repo_feature(
+        &f,
+        json!({"dependsOn": {"rust": {"targets": "x86_64-unknown-linux-musl"}}}),
+    );
+    let out = f.folio(&["new", "t"]);
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("targets=wasm32-unknown-unknown"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// The tags of the images here.
+fn image_tags(f: &Folio) -> Vec<String> {
+    f.cli()["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["tag"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The tag of the test repo's bottles' image, with folio's `tools` and its own feature.
+fn repo_tag(f: &Folio) -> String {
+    format!("localhost/bottle/base:with-tools.repo-{}", f.key())
+}
+
+#[test]
+fn a_repos_image_outlives_its_bottles_and_cleanup_after_others() {
+    let f = Folio::new();
+    repo_feature(
+        &f,
+        json!({"customizations": {"bottle": {"apt": {"packages": ["jq"]}}}}),
+    );
+    f.ok(&["new", "t"]);
+    // Cleaned up after on delete, and after another repo's build: neither is its concern.
+    f.ok(&["delete", "t", "--yes"]);
+    let other = f.make_repo("other");
+    f.ok_in(&other, &["new", "u"]);
+    f.ok_in(&other, &["delete", "u", "--yes"]);
+    assert!(
+        image_tags(&f).contains(&repo_tag(&f)),
+        "{:?}",
+        image_tags(&f)
+    );
+    // Its next bottle uses it as it is.
+    let before = builds(&f).len();
+    f.ok(&["new", "v"]);
+    assert_eq!(builds(&f).len(), before);
+}
+
+#[test]
+fn a_repos_image_goes_with_the_repo() {
+    let f = Folio::new();
+    repo_feature(
+        &f,
+        json!({"customizations": {"bottle": {"apt": {"packages": ["jq"]}}}}),
+    );
+    f.ok(&["new", "t"]);
+    f.ok(&["delete", "t", "--yes"]);
+    // folio forgets the repo: its directory, and the record in it, gone.
+    fs::remove_dir_all(f.home.join(f.key())).unwrap();
+    let other = f.make_repo("other");
+    f.ok_in(&other, &["new", "u"]);
+    f.ok_in(&other, &["delete", "u", "--yes"]);
+    assert!(
+        !image_tags(&f).contains(&repo_tag(&f)),
+        "{:?}",
+        image_tags(&f)
+    );
+}
+
+#[test]
+fn a_repos_image_is_stale_when_a_feature_folio_ships_changes_under_it() {
+    let mut f = Folio::new();
+    let features = f.tmp.join("features");
+    copy_tree(
+        &PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/features")),
+        &features,
+    );
+    f.set("FOLIO_FEATURES", features.display().to_string());
+    repo_feature(
+        &f,
+        json!({"customizations": {"bottle": {"apt": {"packages": ["jq"]}}}}),
+    );
+    f.ok(&["new", "t"]);
+    let install = features.join("tools/install.sh");
+    let mut script = fs::read_to_string(&install).unwrap();
+    script.push_str("\necho changed\n");
+    fs::write(&install, script).unwrap();
+    f.ok(&["delete", "t", "--yes"]);
+    assert!(
+        !image_tags(&f).contains(&repo_tag(&f)),
+        "{:?}",
+        image_tags(&f)
+    );
+    // And the next bottle builds it again, from both.
+    f.ok(&["new", "u"]);
+    assert_eq!(builds(&f).last().unwrap()["tag"], repo_tag(&f));
+}
+
+#[test]
+fn a_feature_folio_ships_named_repo_is_refused() {
+    let mut f = Folio::new();
+    let features = f.tmp.join("features");
+    copy_tree(
+        &PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/features")),
+        &features,
+    );
+    copy_tree(&features.join("tools"), &features.join("repo"));
+    f.set("FOLIO_FEATURES", features.display().to_string());
+    repo_feature(&f, json!({}));
+    let out = f.folio(&["new", "t"]);
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("no feature folio ships may have"),
+        "{}",
+        out.stderr
+    );
+}
+
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {

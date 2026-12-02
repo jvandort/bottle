@@ -177,6 +177,7 @@ use serde_json::json;
 mod feature;
 mod load;
 mod names;
+pub mod repo;
 mod resolve;
 mod sections;
 

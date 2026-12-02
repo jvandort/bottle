@@ -559,11 +559,27 @@ subset of the format: `id`, `version`, metadata, `options` (string and boolean),
 `customizations.bottle` (the credentials a feature needs, the hosts each one is
 attached to, the stand-in it wants and the routes it's refused, allowed or
 rewritten on, `cache`, the hosts whose downloads are
-kept, `apt`, the repositories and packages it installs, all features' together
+kept, `apt`, the repositories, architectures, and packages it installs, all features' together
 in one step before their `install.sh`, `requiredOptions`, the options a user
 has to set, and `context`, a sentence or two for the agent about what the
 feature gives it, added to `~/BOTTLE.md` with `${option}` filled in).
 Anything else in a definition is an error. Remote features aren't supported.
+
+A repo can have one feature of its own, in `.folio/feature/`
+(`devcontainer-feature.json`, and an `install.sh` if apt can't do all it
+needs), for what that repo alone needs,
+such as the cross compilers its build uses. Every bottle made for the repo
+gets it, without its spec saying so, read from the commit the bottle's
+`/workspace` starts at, so an uncommitted change doesn't reach an image. It
+supports less of the format: `name` and `description`; `dependsOn`, which
+names features folio ships, with options (`{"rust": {"targets": "..."}}`),
+merged into the spec's own option by option, an option both set differently
+being an error; and `customizations.bottle.apt`'s `packages` and
+`architectures`, from Debian's repositories. Its dependencies can't have
+credentials, or depend on a feature that has: those are the spec's to grant. No
+feature folio ships may be called `repo`, the id a repo's own feature has.
+A repo's bottles have an image of their own, rebuilt in place when the feature
+changes.
 
 ## Bottles
 

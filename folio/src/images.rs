@@ -18,6 +18,7 @@ use bottle_formats::recipe::{Recipe, Step};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::features::repo::RepoFeature;
 use crate::features::{self, BASE, Feature, Repository};
 
 /// Debian 13 by name: a build takes trixie's latest point release and security fixes.
@@ -36,8 +37,12 @@ pub const REPOSITORY: &str = "localhost/bottle";
 pub const MOUNT: &str = "/run/bottle-build";
 /// A step with this in its environment gets the certificate of the caching CA builds share.
 pub const BUILD_CA: &str = "BOTTLE_BUILD_CA";
-/// The label an image with features records them in.
+/// The label an image with features records them in: the ones folio ships.
 pub const FEATURES_LABEL: &str = "bottle.features";
+/// The label an image with a repo's feature records the repo's key in.
+pub const REPO_LABEL: &str = "bottle.repo";
+/// The label an image with a repo's feature records it in: git's id for its directory.
+pub const REPO_FEATURE_LABEL: &str = "bottle.repo-feature";
 /// Who the container's user is, as a feature's install.sh is told.
 const REMOTE_USER: &str = "genie";
 
@@ -100,9 +105,11 @@ fn interpreter(script: &Path) -> Result<Vec<String>> {
 }
 
 /// The tag of the base image with `features`: the same features and options always get the same
-/// tag, a feature with options set its id and a short hash of its spec.
-pub fn image_tag(features: &[Feature]) -> String {
-    if features.is_empty() {
+/// tag, a feature with options set its id and a short hash of its spec. With `repo`, the key of a
+/// repo whose feature it has as well, one image for each repo with these features, which a change
+/// to the repo's feature rebuilds in place.
+pub fn image_tag(features: &[Feature], repo: Option<&str>) -> String {
+    if features.is_empty() && repo.is_none() {
         return tag(BASE);
     }
     let mut parts: Vec<String> = features
@@ -120,6 +127,19 @@ pub fn image_tag(features: &[Feature]) -> String {
         })
         .collect();
     parts.sort();
+    if let Some(repo) = repo {
+        let name: String = repo
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        parts.push(format!("{}-{name}", features::repo::ID));
+    }
     format!("{REPOSITORY}/{BASE}:with-{}", parts.join("."))
 }
 
@@ -201,11 +221,15 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
             format!("/home/{REMOTE_USER}"),
         );
         env.extend(f.option_env());
-        steps.push(Step::Run {
-            run: interpreter(&f.path.join("install.sh"))?,
-            env,
-            cwd: Some(format!("{MOUNT}/{}", f.id)),
-        });
+        // Every feature folio ships has one; a repo's needn't, when apt does all it needs.
+        let script = f.path.join("install.sh");
+        if script.exists() {
+            steps.push(Step::Run {
+                run: interpreter(&script)?,
+                env,
+                cwd: Some(format!("{MOUNT}/{}", f.id)),
+            });
+        }
         if !f.container_env.is_empty() {
             steps.push(Step::Env {
                 env: f.container_env.clone(),
@@ -242,12 +266,26 @@ pub fn base() -> Result<Recipe> {
 /// What builds the base image with `features` (tagged `image_tag(features)`, built from
 /// `inputs_hash(features)`).
 pub fn image(features: &[Feature]) -> Result<Recipe> {
+    image_with(features, None)
+}
+
+/// image, with a repo's feature (`repo`, extracted, as `found` says it) installed after the rest.
+/// Its labels say which repo's, and its tree, apart from the features folio ships, which the
+/// features label lists alone (see builds::remove_stale).
+pub fn image_with(features: &[Feature], repo: Option<(&Feature, &RepoFeature)>) -> Result<Recipe> {
     let mut specs: Vec<String> = features.iter().map(Feature::spec).collect();
     specs.sort();
+    let mut labels = BTreeMap::from([(FEATURES_LABEL.into(), specs.join(" "))]);
+    let mut all = features.to_vec();
+    if let Some((feature, found)) = repo {
+        all.push(feature.clone());
+        labels.insert(REPO_LABEL.into(), found.repo.clone());
+        labels.insert(REPO_FEATURE_LABEL.into(), found.tree.clone());
+    }
     Ok(Recipe {
         from: Some(tag(BASE)),
-        steps: steps(features)?,
-        labels: BTreeMap::from([(FEATURES_LABEL.into(), specs.join(" "))]),
+        steps: steps(&all)?,
+        labels,
         ..Recipe::default()
     })
 }

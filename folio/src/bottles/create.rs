@@ -80,10 +80,6 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         format!("runner {runner}")
     };
     let spec = spec.canonical(Some(on.memory_mib()?), &place)?;
-    let installed: Vec<String> = features::resolve(&spec.features)?
-        .iter()
-        .map(|f| f.spec())
-        .collect();
     let existing = load()?;
     if existing.contains_key(name) {
         return Err(format!(
@@ -93,7 +89,17 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     }
     let grants = plan_sidecar(sidecar, &existing)?;
     let planned = plan_mounts(mounts)?;
-    let tag = builds::ensure_built(&installed, &on)?;
+    // The repo's own feature, if it has one, and the features it needs with the spec's.
+    let repo_feature = repo_feature(&planned)?;
+    let wanted = match &repo_feature {
+        Some(found) => features::repo::merge(&spec.features, &found.requires)?,
+        None => spec.features.clone(),
+    };
+    let installed: Vec<String> = features::resolve(&wanted)?
+        .iter()
+        .map(|f| f.spec())
+        .collect();
+    let tag = builds::ensure_built(&installed, repo_feature.as_ref(), &on)?;
     auth::warn_unset(&installed)?;
 
     let now = now();
@@ -143,6 +149,17 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         }
     );
     Ok(bottle)
+}
+
+/// The feature of the repo the bottle is for, its /workspace's, at the commit it starts at.
+fn repo_feature(planned: &[(Mount, Repo)]) -> Result<Option<features::repo::RepoFeature>, String> {
+    let Some((mount, repo)) = planned
+        .iter()
+        .find(|(m, _)| m.path == crate::threads::WORKSPACE)
+    else {
+        return Ok(None);
+    };
+    features::repo::find(&repo.key(), &repo.path, &mount.commit)
 }
 
 pub(super) fn uuid() -> String {

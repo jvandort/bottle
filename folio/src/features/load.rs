@@ -29,6 +29,13 @@ pub fn available() -> Vec<String> {
 }
 
 pub fn load(id: &str) -> Result<Feature> {
+    if id == super::repo::ID {
+        super::repo::free(&dir())?;
+        return Err(format!(
+            "{} is a repo's own feature, which comes with the repo (.folio/feature), not one to ask for",
+            quoted(id)
+        ));
+    }
     let path = dir().join(id);
     if !is_id(id) || !path.join("devcontainer-feature.json").is_file() {
         let available = available();
