@@ -27,6 +27,7 @@ mod modes;
 mod state;
 mod timing;
 mod ui;
+mod upstream;
 
 use std::process::ExitCode;
 
@@ -37,7 +38,11 @@ fn main() -> ExitCode {
     match strings {
         Some(strings) if cli::ported(&strings) => {
             let code = cli::run(&strings);
-            timing::flush(&strings, &code.to_string());
+            // A hook git fires under curate's own git returns before doing anything, and the call
+            // that fired it already carries its cost.
+            if !(strings.first().is_some_and(|verb| verb == "hook") && hooks::under_curate()) {
+                timing::flush(&strings, &code.to_string());
+            }
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
         _ => {

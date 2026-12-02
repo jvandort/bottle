@@ -1,4 +1,4 @@
-//! The four hooks, and installing them.
+//! The four hooks, installing them, and what they do when git fires them.
 //!
 //! `post-index-change` is what makes an approval durable the instant it's made. `post-commit`
 //! does the same for a commit, and `post-checkout` stands a review down when HEAD leaves it, so
@@ -8,10 +8,14 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
+use std::io::Read;
+use std::path::Path;
+
 use crate::error::Result;
 use crate::executable;
 use crate::gitcmd::HOOK_GUARD;
 use crate::state::{Repo, read};
+use crate::upstream::follow;
 
 pub const HOOKS: [&str; 4] = [
     "post-index-change",
@@ -109,6 +113,85 @@ pub fn install(repo: &Repo, quiet: bool) -> Result<Vec<&'static str>> {
         written.push(name);
     }
     Ok(written)
+}
+
+/// Whether git ran this hook under curate's own git, which a hook answers by doing nothing.
+pub fn under_curate() -> bool {
+    std::env::var_os(HOOK_GUARD).is_some_and(|guard| guard == "1")
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| {
+        std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or(p.into()))
+    };
+    real(a) == real(b)
+}
+
+pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
+    if under_curate() {
+        return Ok(0);
+    }
+    let Some((name, args)) = args.split_first() else {
+        return Ok(0);
+    };
+    let Some(session) = repo.session() else {
+        return Ok(0);
+    };
+    match name.as_str() {
+        "post-index-change" => {
+            // args are <updated_workdir> <updated_skipworktree>. A checkout updates the working
+            // directory too, and fires this hook before HEAD has necessarily moved, so that flag
+            // is the only thing that tells an approval apart from being yanked out. Recording
+            // then would overwrite the approved set with whatever was just checked out.
+            if args.first().is_some_and(|a| a == "1") {
+                return Ok(0);
+            }
+            if let Some(live) = std::env::var_os("GIT_INDEX_FILE").filter(|live| !live.is_empty())
+                && !same_file(Path::new(&live), &repo.gitdir.join("index"))
+            {
+                return Ok(0);
+            }
+            if repo.mode() == "review" && repo.head() == session.clean {
+                session.record(repo, "review")?;
+            }
+        }
+        "post-checkout" => {
+            // Runs afterwards, so it can't prevent anything, and needn't. git has already
+            // rewritten the live index, and the ref holds the rest.
+            let flag = args.get(2).map_or("1", String::as_str);
+            if flag != "1" || repo.consistent() {
+                return Ok(0);
+            }
+            if repo.mode() == "review" {
+                // Standing down here rather than at the next command is what makes the next
+                // `git switch` back to the working line ordinary.
+                repo.recover()?;
+            }
+        }
+        "post-commit" => {
+            if repo.mode() == "review" && repo.head() == session.clean {
+                session.record(repo, "review")?;
+            }
+        }
+        "reference-transaction" => {
+            if args.first().is_none_or(|a| a != "committed") {
+                return Ok(0);
+            }
+            let mut input = String::new();
+            let _ = std::io::stdin().read_to_string(&mut input);
+            let moved: Vec<(String, String, String)> = input
+                .lines()
+                .filter_map(|line| {
+                    let (old, rest) = line.split_once(' ').unwrap_or((line, ""));
+                    let (new, reference) = rest.split_once(' ').unwrap_or((rest, ""));
+                    (!reference.is_empty()).then(|| (old.into(), new.into(), reference.into()))
+                })
+                .collect();
+            follow(repo, &moved)?;
+        }
+        _ => {}
+    }
+    Ok(0)
 }
 
 #[cfg(test)]

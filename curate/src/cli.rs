@@ -54,6 +54,17 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     timing::log_into(repo.state.clone());
+    // Hooks run on every `git add`, and have one job each. They stay quiet rather than print, and
+    // don't re-anchor.
+    if verb == Some("hook") {
+        return match hooks::hook(&repo, &args[1..]) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("curate: {error}");
+                1
+            }
+        };
+    }
     match prepare(&repo).and_then(|()| dispatch(&repo, args)) {
         Ok(code) => code,
         Err(error) => {
