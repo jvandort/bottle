@@ -238,22 +238,38 @@ pub fn diff(p: &Proposal) -> Result<String, String> {
     Ok(shown)
 }
 
-/// The proposal fetched, and where it left main: the remote branch curate reviews, and its base.
-fn fetched(p: &Proposal) -> Result<(String, String), String> {
-    let path = &p.store.path;
-    git(&["fetch", "-q", &p.remote], Some(path))?;
-    let tracking = format!("{}/{}", p.remote, p.branch);
-    let base = git(&["merge-base", "main", &tracking], Some(path))?;
-    Ok((tracking, base))
+/// The proposal fetched: the remote branch curate reviews.
+fn fetched(p: &Proposal) -> Result<String, String> {
+    git(&["fetch", "-q", &p.remote], Some(&p.store.path))?;
+    Ok(format!("{}/{}", p.remote, p.branch))
+}
+
+/// Where curate's review of `branch` in `dir` starts, if it has one: `curate status --porcelain
+/// <branch>`, which says nothing for a branch with none.
+fn review_base(dir: &Path, branch: &str) -> Result<Option<String>, String> {
+    let out = Command::new(curate())
+        .args(["status", "--porcelain", branch])
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("{}: {e}", curate()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`{} status --porcelain {branch}` failed: {}",
+            curate(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("base="))
+        .map(String::from))
 }
 
 /// Start (or go back to) curate's review of the proposal, for you to carry on with. Where it
 /// starts is curate's to ask, where it left main the best guess.
 pub fn begin_review(p: &Proposal) -> Result<(), String> {
-    let path = &p.store.path;
-    git(&["fetch", "-q", &p.remote], Some(path))?;
-    let tracking = format!("{}/{}", p.remote, p.branch);
-    run(path, &curate(), &["review", &tracking])
+    let tracking = fetched(p)?;
+    run(&p.store.path, &curate(), &["review", &tracking])
 }
 
 /// Start (or go back to) curate's review of `thread`'s branch `branch`, in `repo`: its lane fetched
@@ -269,18 +285,29 @@ pub fn begin_branch_review(repo: &Repo, thread: &str, branch: &str) -> Result<()
 
 /// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the
 /// agent's, and curate deletes the branch from the lane. Replayed onto main if main has moved on
-/// since it left. `shown` is the commit you read: if the thread has pushed since, nothing is
-/// accepted, as what you'd accept isn't what you read.
+/// since its review's base. `shown` is the commit you read: if the thread has pushed since,
+/// nothing is accepted, as what you'd accept isn't what you read. A review of it begun already
+/// (with `c`) is gone back to and finished; else one is begun where it left main, nothing asked.
 pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     let path = &p.store.path;
-    let (tracking, base) = fetched(p)?;
+    let tracking = fetched(p)?;
     if git(&["rev-parse", &tracking], Some(path))? != shown {
         return Err(format!(
             "{} from {} has changed since you read it, so nothing was accepted. Read it again",
             p.branch, p.thread
         ));
     }
-    run(path, &curate(), &["review", &tracking, "--from", &base])?;
+    let base = match review_base(path, &tracking)? {
+        Some(base) => {
+            run(path, &curate(), &["review", &tracking])?;
+            base
+        }
+        None => {
+            let base = git(&["merge-base", "main", &tracking], Some(path))?;
+            run(path, &curate(), &["review", &tracking, "--from", &base])?;
+            base
+        }
+    };
     git(&["add", "-A"], Some(path))?;
     let mut args = vec!["integrate", "--into", "main", "--no-adopt", AGENT];
     if git(&["rev-parse", "main"], Some(path))? != base {
@@ -525,7 +552,8 @@ mod tests {
         lane.proposes(&main, "Voice.md", "genie/notes-2");
         let found = pending(&lane.store).unwrap();
         // Begun in curate, as c begins it, the base given: no terminal here for curate to ask on.
-        let (tracking, base) = fetched(&found[0]).unwrap();
+        let tracking = fetched(&found[0]).unwrap();
+        let base = lane.git(&["merge-base", "main", &tracking]);
         run(
             &lane.store.path,
             &curate(),
@@ -542,5 +570,15 @@ mod tests {
             .unwrap();
         let listed = String::from_utf8_lossy(&listed.stdout);
         assert!(listed.contains("genie/notes-1"), "{listed}");
+        // And accepting it goes back to it and finishes it, main having moved on since its base.
+        let first = &found[0];
+        assert!(
+            accept(first, &tip(first).unwrap())
+                .unwrap()
+                .starts_with("Accepted")
+        );
+        assert!(lane.git(&["show", "main:Groovy.md"]).contains("Groovy.md"));
+        assert!(pending(&lane.store).unwrap().is_empty());
+        assert_eq!(lane.git(&["symbolic-ref", "--short", "HEAD"]), "main");
     }
 }

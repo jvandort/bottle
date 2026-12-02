@@ -995,4 +995,16 @@ fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
     );
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
+    // And it's accepted from there: the review gone back to, and finished.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Shared notes", b"jd"),
+            (b"Accept genie/notes-1", b"y\r"),
+            (b"Accepted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("starts at"), "{out}");
+    assert_eq!(git_in(&store, &["symbolic-ref", "--short", "HEAD"]), "main");
 }
