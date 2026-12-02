@@ -23,6 +23,7 @@
 //!     commands  status, list, drop
 //!     pick      choosing from a list: the keys, and drawing it with crossterm
 //!     ui        asking, when there is a terminal to ask at
+//!     args      a command's flags and other arguments, parsed
 //!     cli       the verbs, HELP, and dispatching to the modules above
 //! ```
 //!
@@ -39,6 +40,7 @@ macro_rules! say {
     }};
 }
 
+mod args;
 mod base;
 mod branches;
 mod carry;

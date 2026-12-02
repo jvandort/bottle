@@ -2,6 +2,7 @@
 
 use std::io::Read;
 
+use crate::args::Args;
 use crate::branches::{fetch, local_for, switch_to, to_review};
 use crate::carry::{Carried, carry, choose_base, find, report};
 use crate::error::{Refused, Result};
@@ -37,7 +38,7 @@ pub fn branch_conflict(name: &str, objects: &Objects) -> Option<String> {
     (!under.is_empty()).then_some(under)
 }
 
-pub fn start(repo: &Repo, args: &[String]) -> Result<i32> {
+pub fn start(repo: &Repo, args: &Args) -> Result<i32> {
     if repo.session().is_some() && repo.mode() == Mode::Read && repo.consistent() {
         return Err(Refused(
             "finish the current review first: `curate write`".into(),
@@ -47,35 +48,7 @@ pub fn start(repo: &Repo, args: &[String]) -> Result<i32> {
         return start_chosen(repo);
     }
 
-    let (mut base_arg, mut clean_arg, mut copy_arg) = (None, None, None);
-    let mut rest = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--from" => {
-                i += 1;
-                base_arg = args.get(i).cloned();
-            }
-            "--clean" => {
-                i += 1;
-                clean_arg = args.get(i).cloned();
-            }
-            "--copy" => {
-                i += 1;
-                copy_arg = args.get(i).cloned();
-                if copy_arg.is_none() {
-                    return Err(Refused(
-                        "--copy needs the review to copy: its branch".into(),
-                    ));
-                }
-            }
-            other => rest.push(other.to_string()),
-        }
-        i += 1;
-    }
-    if let Some(extra) = rest.first() {
-        return Err(Refused(format!("unexpected argument: {extra}")));
-    }
+    let (base_arg, clean_arg) = (args.value("--from"), args.value("--clean"));
 
     let head = repo.head();
     if head.is_empty() {
@@ -83,12 +56,15 @@ pub fn start(repo: &Repo, args: &[String]) -> Result<i32> {
             "HEAD is detached. The working line has to be a branch.".into(),
         ));
     }
-    let source = copy_arg.map(|name| find(repo, &name)).transpose()?;
+    let source = args
+        .value("--copy")
+        .map(|name| find(repo, name))
+        .transpose()?;
     let beginning = prepare(
         repo,
         &head,
-        base_arg.as_deref().filter(|b| !b.is_empty()),
-        clean_arg.as_deref(),
+        base_arg.filter(|b| !b.is_empty()),
+        clean_arg,
         source,
     )?;
     begin(repo, beginning, false)?;

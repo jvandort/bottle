@@ -4,6 +4,7 @@
 //! line, choose its base, check nothing is in the way, and only then switch to it and copy the
 //! review, coming back in the mode you left. Cancelling either list leaves everything as it was.
 
+use crate::args::Args;
 use crate::branches::{branches, fetch, local_for, remote_of, remotes, switch_to};
 use crate::carry::{choose_base, names_for};
 use crate::error::{Refused, Result};
@@ -91,10 +92,7 @@ fn choose_line(
     choose(&header, rows, 0, None, "cancelled; nothing was created")
 }
 
-pub fn transfer(repo: &Repo, args: &[String]) -> Result<i32> {
-    if args.len() > 1 {
-        return Err(Refused("usage: curate transfer [<branch>]".into()));
-    }
+pub fn transfer(repo: &Repo, args: &Args) -> Result<i32> {
     let Some(source) = repo.session() else {
         return Err(Refused(
             "no review here to transfer. `curate list` shows them.".into(),

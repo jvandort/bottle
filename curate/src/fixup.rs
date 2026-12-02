@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::args::Args;
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Conflicts, Git, commit_tree, git, merge_tree, metadata, parents_of};
 use crate::state::{Mode, Repo, Session, abbrev, named, read, short, write};
@@ -290,11 +291,11 @@ fn finish(repo: &Repo, session: &Session, new: &str) -> Result<i32> {
     Ok(0)
 }
 
-pub fn fixup(repo: &Repo, args: &[String]) -> Result<i32> {
+pub fn fixup(repo: &Repo, args: &Args) -> Result<i32> {
     let Some(session) = repo.session() else {
         return Err(Refused("no review here.".into()));
     };
-    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let has = |flag: &str| args.has(flag);
 
     if has("--abort") {
         if !session.fixup_pending() {
@@ -326,8 +327,7 @@ pub fn fixup(repo: &Repo, args: &[String]) -> Result<i32> {
         ));
     }
 
-    let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    let [named_target] = targets[..] else {
+    let Some(named_target) = args.first() else {
         return Err(Refused("usage: curate fixup <commit>".into()));
     };
 
@@ -488,7 +488,7 @@ fn continue_fixup(repo: &Repo, session: &Session) -> Result<i32> {
     }
 }
 
-pub fn resolve(repo: &Repo, _args: &[String]) -> Result<i32> {
+pub fn resolve(repo: &Repo) -> Result<i32> {
     let Some(session) = repo.session().filter(Session::fixup_pending) else {
         return Err(Refused("no conflict to resolve".into()));
     };

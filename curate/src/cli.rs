@@ -1,5 +1,6 @@
 //! What you can type, and what happens when you do.
 
+use crate::args::{Args, Flag};
 use crate::error::{Refused, Result};
 use crate::hooks;
 use crate::modes::{NO_REVIEW, switch_mode};
@@ -12,24 +13,103 @@ use crate::{base, commands, fixup, gitverb, integrate, review, transfer};
 
 pub const HELP: &str = include_str!("help.txt");
 
-/// Every verb you can type. dispatch refuses anything else, so a verb has to be here, and so in
-/// HELP (see the tests), before it can be typed.
-const VERBS: &[&str] = &[
-    "start",
-    "read",
-    "review",
-    "write",
-    "git",
-    "switch",
-    "status",
-    "fixup",
-    "resolve",
-    "transfer",
-    "update-base",
-    "integrate",
-    "list",
-    "drop",
+/// The verbs you can type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verb {
+    Start,
+    Read,
+    Review,
+    Write,
+    Git,
+    Switch,
+    Status,
+    Fixup,
+    Resolve,
+    Transfer,
+    UpdateBase,
+    Integrate,
+    List,
+    Drop,
+}
+
+/// What `start` takes, and `read`, which can begin a review as `start` does.
+const STARTING: &[Flag] = &[
+    Flag::Value("--from", "the base the clean line starts at"),
+    Flag::Value("--clean", "the clean line's name"),
+    Flag::Value("--copy", "the review to copy: its branch"),
 ];
+
+impl Verb {
+    const ALL: [Verb; 14] = [
+        Verb::Start,
+        Verb::Read,
+        Verb::Review,
+        Verb::Write,
+        Verb::Git,
+        Verb::Switch,
+        Verb::Status,
+        Verb::Fixup,
+        Verb::Resolve,
+        Verb::Transfer,
+        Verb::UpdateBase,
+        Verb::Integrate,
+        Verb::List,
+        Verb::Drop,
+    ];
+
+    fn named(name: &str) -> Option<Verb> {
+        Verb::ALL.into_iter().find(|verb| verb.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        self.usage().split(' ').next().unwrap_or_default()
+    }
+
+    /// How you type it, as HELP shows it.
+    fn usage(self) -> &'static str {
+        match self {
+            Verb::Start => "start --from <base>",
+            Verb::Read => "read",
+            Verb::Review => "review <branch>",
+            Verb::Write => "write",
+            Verb::Git => "git <command>",
+            Verb::Switch => "switch",
+            Verb::Status => "status",
+            Verb::Fixup => "fixup <commit>",
+            Verb::Resolve => "resolve",
+            Verb::Transfer => "transfer [<branch>]",
+            Verb::UpdateBase => "update-base [<base>]",
+            Verb::Integrate => "integrate",
+            Verb::List => "list",
+            Verb::Drop => "drop [<branch>]",
+        }
+    }
+
+    /// Its flags, and how many other arguments it takes.
+    fn takes(self) -> (&'static [Flag], usize) {
+        match self {
+            Verb::Start | Verb::Read => (STARTING, 0),
+            Verb::Review => (
+                &[Flag::Value("--from", "the base the clean line starts at")],
+                1,
+            ),
+            Verb::Status => (&[Flag::Switch("--porcelain")], 0),
+            Verb::Fixup => (&[Flag::Switch("--continue"), Flag::Switch("--abort")], 1),
+            Verb::Transfer | Verb::UpdateBase | Verb::Drop => (&[], 1),
+            Verb::Integrate => (
+                &[
+                    Flag::Value("--into", "the branch to ship to"),
+                    Flag::Switch("--replay"),
+                    Flag::Value("--adopt", "an author whose commits to adopt"),
+                    Flag::Value("--no-adopt", "an author whose commits to leave"),
+                ],
+                0,
+            ),
+            // git's arguments are git's, and never parsed here.
+            Verb::Git | Verb::Write | Verb::Switch | Verb::Resolve | Verb::List => (&[], 0),
+        }
+    }
+}
 
 /// Verbs for git to call, not you, and so not in HELP. There's one, `hook`.
 const INTERNAL: &[&str] = &["hook"];
@@ -93,28 +173,26 @@ fn prepare(repo: &Repo) -> Result<()> {
 }
 
 fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
-    let Some((verb, rest)) = args.split_first() else {
+    let Some((name, rest)) = args.split_first() else {
         // Bare `curate` answers "where am I?" if there's an answer, and explains itself if not.
         if repo.session().is_none() {
             say!("{HELP}");
             say!("\nNo review in this repository yet. `curate start --from <base>` begins one.");
             return Ok(0);
         }
-        return commands::status(repo, &[]);
+        return commands::status(repo, &Args::default());
     };
-    if !VERBS.contains(&verb.as_str()) {
-        return Err(no_such_command(verb));
+    let verb = Verb::named(name).ok_or_else(|| no_such_command(name))?;
+    if verb == Verb::Git {
+        return gitverb::git(repo, rest);
     }
-    match verb.as_str() {
-        "write" | "read" | "switch" => {
-            if let Some(extra) = rest.first()
-                && verb != "read"
-            {
-                return Err(Refused(format!("unexpected argument: {extra}")));
-            }
-            let to = match verb.as_str() {
-                "write" => Mode::Write,
-                "read" => Mode::Read,
+    let (flags, most) = verb.takes();
+    let args = Args::parse(rest, flags, most, verb.usage())?;
+    match verb {
+        Verb::Write | Verb::Read | Verb::Switch => {
+            let to = match verb {
+                Verb::Write => Mode::Write,
+                Verb::Read => Mode::Read,
                 _ if repo.mode() == Mode::Read => Mode::Write,
                 _ => Mode::Read,
             };
@@ -126,7 +204,7 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
                         "{first} begins a review, and this branch already has one"
                     )));
                 }
-                start::start(repo, rest)?;
+                start::start(repo, &args)?;
                 return switch_mode(repo, to);
             }
             if repo.session().is_none() {
@@ -139,22 +217,21 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
                     "No review on {}; choose a branch to start one.",
                     named(&repo.head())
                 );
-                start::start(repo, &[])?;
+                start::start(repo, &Args::default())?;
             }
             switch_mode(repo, to)
         }
-        "status" => commands::status(repo, rest),
-        "list" => commands::list(repo, rest),
-        "drop" => commands::drop(repo, rest),
-        "start" => start::start(repo, rest),
-        "review" => review::review(repo, rest),
-        "transfer" => transfer::transfer(repo, rest),
-        "update-base" => base::update_base(repo, rest),
-        "git" => gitverb::git(repo, rest),
-        "fixup" => fixup::fixup(repo, rest),
-        "resolve" => fixup::resolve(repo, rest),
-        "integrate" => integrate::integrate(repo, rest),
-        other => Err(no_such_command(other)),
+        Verb::Status => commands::status(repo, &args),
+        Verb::List => commands::list(repo),
+        Verb::Drop => commands::drop(repo, &args),
+        Verb::Start => start::start(repo, &args),
+        Verb::Review => review::review(repo, &args),
+        Verb::Transfer => transfer::transfer(repo, &args),
+        Verb::UpdateBase => base::update_base(repo, &args),
+        Verb::Fixup => fixup::fixup(repo, &args),
+        Verb::Resolve => fixup::resolve(repo),
+        Verb::Integrate => integrate::integrate(repo, &args),
+        Verb::Git => unreachable!("handed to git above"),
     }
 }
 
@@ -168,7 +245,7 @@ fn no_such_command(verb: &str) -> Refused {
 mod tests {
     //! That `curate --help` and the verbs dispatch takes still agree.
 
-    use super::{HELP, INTERNAL, VERBS};
+    use super::{HELP, INTERNAL, Verb};
 
     /// The verbs HELP lists, as `  curate VERB` at the start of a line.
     fn listed() -> Vec<&'static str> {
@@ -179,10 +256,10 @@ mod tests {
     }
 
     #[test]
-    fn every_verb_you_can_type_is_documented() {
-        let listed = listed();
-        for verb in VERBS {
-            assert!(listed.contains(verb), "{verb} isn't in HELP");
+    fn every_verb_you_can_type_is_documented_as_you_type_it() {
+        for verb in Verb::ALL {
+            let line = format!("  curate {}  ", verb.usage());
+            assert!(HELP.contains(&line), "{line:?} isn't in HELP");
         }
     }
 
@@ -190,7 +267,7 @@ mod tests {
     fn and_nothing_is_documented_that_does_not_exist() {
         let extra: Vec<_> = listed()
             .into_iter()
-            .filter(|verb| !VERBS.contains(verb))
+            .filter(|name| Verb::named(name).is_none())
             .collect();
         assert!(extra.is_empty(), "{extra:?}");
     }
@@ -200,6 +277,7 @@ mod tests {
     fn internal_verbs_are_not_advertised() {
         for verb in INTERNAL {
             assert!(!HELP.contains(&format!("curate {verb}")), "{verb}");
+            assert!(Verb::named(verb).is_none(), "{verb}");
         }
     }
 }

@@ -23,6 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::process::Command;
 
+use crate::args::Args;
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, commit_tree, environment, git, merge_tree, metadata};
@@ -728,30 +729,19 @@ fn delete_upstreams(found: &[(String, String)]) {
     }
 }
 
-pub fn integrate(repo: &Repo, args: &[String]) -> Result<i32> {
-    let mut into: Option<String> = None;
-    let (mut adopt, mut keep) = (Vec::new(), Vec::new());
-    let mut said_replay = false;
-    let mut i = 0;
-    while i < args.len() {
-        let flag = args[i].as_str();
-        if flag == "--replay" {
-            said_replay = true;
-            i += 1;
-            continue;
-        }
-        let value = args.get(i + 1).cloned();
-        if matches!(flag, "--into" | "--adopt" | "--no-adopt") && value.is_none() {
-            return Err(Refused(format!("{flag} needs a value")));
-        }
-        match flag {
-            "--into" => into = value,
-            "--adopt" => adopt.push(value.unwrap_or_default()),
-            "--no-adopt" => keep.push(value.unwrap_or_default()),
-            _ => return Err(Refused(format!("unexpected argument: {flag}"))),
-        }
-        i += 2;
-    }
+pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
+    let into = args.value("--into");
+    let adopt: Vec<String> = args
+        .values("--adopt")
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let keep: Vec<String> = args
+        .values("--no-adopt")
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let said_replay = args.has("--replay");
 
     let Some(session) = repo.session() else {
         return Err(Refused(
@@ -767,12 +757,7 @@ pub fn integrate(repo: &Repo, args: &[String]) -> Result<i32> {
     let tip = line_to_ship(repo, &session)?;
     let not_base = format!("^{}", session.base);
     let adopted = to_adopt(&others(&[tip.clone(), not_base.clone()])?, &adopt, &keep)?;
-    let chosen = destination(
-        repo,
-        &session,
-        &tip,
-        into.as_deref().filter(|i| !i.is_empty()),
-    )?;
+    let chosen = destination(repo, &session, &tip, into.filter(|i| !i.is_empty()))?;
     let target = chosen.reference.clone();
     let old_target = repo.objects.rev(&target);
     if chosen.replay {

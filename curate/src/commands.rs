@@ -1,5 +1,6 @@
 //! Reporting on reviews, and forgetting them.
 
+use crate::args::Args;
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
 use crate::gitcmd::{git, only_on};
@@ -89,8 +90,8 @@ fn based_on(repo: &Repo, session: &Session) -> Result<String> {
     Ok(format!("{}{called} {subject}", abbrev(&session.base, 8)))
 }
 
-pub fn status(repo: &Repo, args: &[String]) -> Result<i32> {
-    let porcelain = args.iter().any(|a| a == "--porcelain");
+pub fn status(repo: &Repo, args: &Args) -> Result<i32> {
+    let porcelain = args.has("--porcelain");
     let wrong = problems(repo);
     let session = repo.session();
     let consistent = repo.consistent();
@@ -171,7 +172,7 @@ pub fn status(repo: &Repo, args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-pub fn list(repo: &Repo, _args: &[String]) -> Result<i32> {
+pub fn list(repo: &Repo) -> Result<i32> {
     let sessions = repo.sessions();
     if sessions.is_empty() {
         say!("no reviews");
@@ -198,12 +199,9 @@ pub fn list(repo: &Repo, _args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-pub fn drop(repo: &Repo, args: &[String]) -> Result<i32> {
-    if args.len() > 1 {
-        return Err(Refused("usage: curate drop [<branch>]".into()));
-    }
+pub fn drop(repo: &Repo, args: &Args) -> Result<i32> {
     let name = match args.first() {
-        Some(name) => name.clone(),
+        Some(name) => name.to_string(),
         // No name means the review you're standing in: the one HEAD names, since every command
         // re-anchors on HEAD before it runs.
         None => match repo.session() {

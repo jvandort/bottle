@@ -424,7 +424,7 @@ mod refusals {
         let i = Integrating::new();
         i.review_all();
         let err = i.refused(&["--into"]);
-        assert!(err.contains("--into needs a value"), "{err}");
+        assert!(err.contains("--into needs the branch to ship to"), "{err}");
     }
 
     /// Moving it would leave that worktree's index and files behind.

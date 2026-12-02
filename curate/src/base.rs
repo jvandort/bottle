@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use crate::args::Args;
 use crate::carry::{Tips, carry, guess, names_for, what_carried};
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, Refs, git};
@@ -61,10 +62,7 @@ fn ask(repo: &Repo, session: &Session) -> Result<String> {
     )
 }
 
-pub fn update_base(repo: &Repo, args: &[String]) -> Result<i32> {
-    if args.len() > 1 {
-        return Err(Refused("usage: curate update-base [<base>]".into()));
-    }
+pub fn update_base(repo: &Repo, args: &Args) -> Result<i32> {
     let Some(mut session) = repo.session() else {
         return Err(Refused("no review here. `curate list` shows them.".into()));
     };

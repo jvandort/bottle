@@ -12,6 +12,7 @@
 
 use std::fs;
 
+use crate::args::Args;
 use crate::branches::{branch_name, fetch, local_for, remotes, switch_to, to_review};
 use crate::error::{Refused, Result};
 use crate::gitcmd::{Git, Objects};
@@ -21,27 +22,9 @@ use crate::start::{begin, clean_line_for, prepare};
 use crate::state::{Mode, Repo, named, short};
 use crate::ui::{ask_for_base, interactive, uninterrupted};
 
-pub fn review(repo: &Repo, args: &[String]) -> Result<i32> {
-    let mut from_arg = None;
-    let mut names = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--from" {
-            i += 1;
-            from_arg =
-                Some(args.get(i).cloned().ok_or_else(|| {
-                    Refused("--from needs the base the clean line starts at".into())
-                })?);
-        } else {
-            names.push(args[i].clone());
-        }
-        i += 1;
-    }
-    if let Some(extra) = names.get(1) {
-        return Err(Refused(format!("unexpected argument: {extra}")));
-    }
-
-    let chosen = if let Some(name) = names.first() {
+pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
+    let from_arg = args.value("--from").map(String::from);
+    let chosen = if let Some(name) = args.first() {
         resolve(name, &repo.objects)?
     } else if interactive() {
         fetch(None);
