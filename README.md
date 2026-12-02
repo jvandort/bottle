@@ -26,7 +26,7 @@ over ssh. Let the agent run with full permissions inside. Take back only the com
   [Dev Container feature](https://containers.dev/implementors/features/) format, chosen in a spec
   file. Images are prebuilt, and rebuilt when they go stale.
 - **No setup.** Installs what it needs on first use, and asks first. No Docker, no sudo, just
-  Python and Homebrew.
+  Rust and Xcode's command line tools.
 
 ## What a bottle is for
 
