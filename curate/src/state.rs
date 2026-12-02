@@ -31,6 +31,9 @@ pub const VERSION: &str = "0.1";
 /// If you ever change something the caches don't cover, such as the session layout or the shape
 /// of a paused fixup, deleting them is no longer enough. The bump has to arrive with code in the
 /// migration that understands the older shape.
+///
+/// TODO: The next bump, when there's a real reason for one, should also rename the mode
+/// "review" on disk to "read", which is its name everywhere else. Not worth a bump on its own.
 pub const STATE_VERSION: u32 = 1;
 
 /// Clean lines live in their own namespace.

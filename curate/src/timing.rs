@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 /// Past this, the log becomes log.1 and starts over.
@@ -119,39 +120,18 @@ fn slow() -> f64 {
         .unwrap_or(1.0)
 }
 
-/// An argument as a shell would need it quoted, as Python's shlex.quote does.
-pub fn quote(arg: &str) -> String {
-    let safe = |c: char| c.is_ascii_alphanumeric() || "@%+=:,./_-".contains(c);
-    if arg.is_empty() {
-        "''".into()
-    } else if arg.chars().all(safe) {
+/// An argument as the log shows it: bare when it's plain, in Rust's quotes when a space or
+/// anything else unprintable could make the line ambiguous.
+fn quote(arg: &str) -> String {
+    if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_graphic()) {
         arg.into()
     } else {
-        format!("'{}'", arg.replace('\'', "'\"'\"'"))
+        format!("{arg:?}")
     }
 }
 
 fn quoted(argv: &[String]) -> String {
     argv.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
-}
-
-/// An ISO 8601 time with milliseconds and the offset, as Python's isoformat gives it.
-fn iso(when: OffsetDateTime) -> String {
-    let offset = when.offset();
-    let (hours, minutes, _) = offset.as_hms();
-    let sign = if offset.is_negative() { '-' } else { '+' };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{sign}{:02}:{:02}",
-        when.year(),
-        u8::from(when.month()),
-        when.day(),
-        when.hour(),
-        when.minute(),
-        when.second(),
-        when.millisecond(),
-        hours.unsigned_abs(),
-        minutes.unsigned_abs(),
-    )
 }
 
 fn entry(log: &Log, argv: &[String], code: &str) -> String {
@@ -190,7 +170,7 @@ fn entry(log: &Log, argv: &[String], code: &str) -> String {
     };
     let mut text = format!(
         "{} pid {} {total:.3}s ({asked}subprocesses {:.3}s in {}{looked}) exit {code}: curate {}\n",
-        iso(log.when),
+        log.when.format(&Rfc3339).unwrap_or_default(),
         std::process::id(),
         ran.iter().sum::<f64>(),
         ran.len(),
@@ -240,14 +220,11 @@ mod tests {
     use super::quote;
 
     #[test]
-    fn quotes_as_python_does() {
-        assert_eq!(quote(""), "''");
+    fn plain_arguments_are_bare_and_others_quoted() {
         assert_eq!(quote("--from"), "--from");
-        assert_eq!(quote("a b"), "'a b'");
-        assert_eq!(quote("it's"), "'it'\"'\"'s'");
-        assert_eq!(
-            quote("refs/heads/x@{upstream}"),
-            "'refs/heads/x@{upstream}'"
-        );
+        assert_eq!(quote("refs/heads/x@{upstream}"), "refs/heads/x@{upstream}");
+        assert_eq!(quote(""), "\"\"");
+        assert_eq!(quote("a b"), "\"a b\"");
+        assert_eq!(quote("tab\there"), "\"tab\\there\"");
     }
 }
