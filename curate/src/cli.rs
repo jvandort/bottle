@@ -11,7 +11,60 @@ use crate::timing;
 use crate::ui::interactive;
 use crate::{base, commands, fixup, gitverb, integrate, review, transfer};
 
-pub const HELP: &str = include_str!("help.txt");
+/// What `curate --help` says. Each verb's line starts with its usage, which a test checks
+/// against `Verb::usage`.
+pub const HELP: &str = "  curate start --from <base>   begin. The clean line starts at <base>; the
+                               branch you are on is the working line.
+                               --copy <branch> copies that branch's review.
+                               With no arguments, on a terminal, it fetches
+                               and asks which branch, then where it starts.
+  curate read                  read your files against the clean line. Stage a
+                               hunk to approve it, commit to ship it. With no
+                               review here, it asks which branch, as `start`.
+                               --copy <branch> begins this branch's review as
+                               a copy of that one's, for a rebased branch.
+  curate review <branch>       pause the review you are in and read <branch>'s,
+                               beginning one if it has none (--from <base>,
+                               or it asks). Refused, with nothing moved, while
+                               your files have changes the working line
+                               doesn't. With no branch, it asks which.
+  curate write                 back to an ordinary repository, to write code.
+  curate git <command>         run a git command as if you were in write mode,
+                               whatever mode you are in, then come back. So
+                               `curate git pull` without leaving the review.
+  curate switch                toggle between the two.
+  curate status                which mode you are in, the two branches, the
+                               base the clean line starts at, and anything
+                               wrong that curate cannot put right.
+                               For what is unreviewed, use `git status`.
+  curate fixup <commit>        fold what you have approved into an existing
+                               clean commit, instead of appending a fix to it.
+                               --continue / --abort when it conflicts.
+  curate resolve               open the current fixup conflict in git's merge tool.
+  curate transfer [<branch>]   copy this review onto the branch that replaced
+                               its working line, as a rebase pushed under a new
+                               name does. Fetches, then asks which branch, and
+                               its base if that moved. The old review is
+                               untouched.
+  curate update-base [<base>]  move this review onto a new base, for a working
+                               line rebased in place: the clean line replayed
+                               onto it and your approvals carried, so what
+                               upstream did is not yours to review.
+  curate integrate             ship a finished review: fast-forward a branch,
+                               or make a new one, with the clean line if you
+                               curated one and the working line if not. Asks
+                               whether to adopt others' commits as yours, then
+                               where to: one that has moved on since the base
+                               is replayed onto first. Drops the review and
+                               both its lines. --into <branch>, --replay,
+                               --adopt / --no-adopt <author>.
+  curate list                  every review in this repository.
+  curate drop [<branch>]       forget a review started by `start`: the one
+                               you are in, or the one <branch> names.
+
+In read mode your editor does the work: staging is approving, and committing
+extends the clean line. Unstaged is your review to-do list, so the review
+is finished when `git status` is empty.";
 
 /// The verbs you can type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -28,7 +28,7 @@ use crate::error::{Refused, Result};
 use crate::gitcmd::{commit_tree, merge_tree, metadata};
 use crate::modes::switch_mode;
 use crate::pick::{Row, choose, choose_many};
-use crate::state::{Mode, Repo, Session, abbrev, named, python_repr, short};
+use crate::state::{Mode, Repo, Session, abbrev, named, short};
 use crate::ui::{interactive, uninterrupted};
 
 #[derive(Clone)]
@@ -247,13 +247,11 @@ fn matching<'a>(authors: &'a [Author], said: &str) -> Result<&'a Author> {
     match hits[..] {
         [one] => Ok(one),
         [] => Err(Refused(format!(
-            "none of these commits is by {}. Their authors: {}",
-            python_repr(said),
+            "none of these commits is by {said:?}. Their authors: {}",
             joined(&authors.iter().collect::<Vec<_>>())
         ))),
         _ => Err(Refused(format!(
-            "{} could be any of {}; use the email",
-            python_repr(said),
+            "{said:?} could be any of {}; use the email",
             joined(&hits)
         ))),
     }
@@ -386,7 +384,7 @@ fn destination(
     let check = |name: &str| -> (Option<String>, String) {
         let reference = format!("refs/heads/{name}");
         if !repo.git(["check-ref-format", "--branch", name]).ok() {
-            return (None, format!("{} is not a branch name", python_repr(name)));
+            return (None, format!("{name:?} is not a branch name"));
         }
         if taken.contains(&reference) {
             return (None, format!("{name} belongs to a review"));

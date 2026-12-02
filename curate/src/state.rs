@@ -350,7 +350,7 @@ impl Repo {
             let saw = if found.is_empty() {
                 "is missing".to_string()
             } else {
-                format!("reads {}", python_repr(&found))
+                format!("reads {found:?}")
             };
             return Err(Refused(format!(
                 "this repository's curate state is malformed: .git/curate/version {saw}.\n\
@@ -569,14 +569,5 @@ impl Repo {
             self.leave()?;
         }
         Ok(())
-    }
-}
-
-/// A string as Python's repr shows it, for messages the Python curate wrote that way.
-pub fn python_repr(text: &str) -> String {
-    if text.contains('\'') && !text.contains('"') {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
     }
 }

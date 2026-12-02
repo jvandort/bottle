@@ -193,36 +193,3 @@ pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
     }
     Ok(0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::script;
-
-    /// What the Python curate writes, so the two never rewrite each other's hooks.
-    #[test]
-    fn the_scripts_are_the_pythons() {
-        assert_eq!(
-            script("post-commit", "/X/curate"),
-            "#!/bin/sh\n\
-             # installed by curate; safe to delete\n\
-             [ \"$CURATE_IN_HOOK\" = 1 ] && exit 0  # curate's own git\n\
-             CURATE=\"/X/curate\"\n\
-             [ -f \"$CURATE\" ] || exit 0        # curate moved or went away\n\
-             \"$CURATE\" hook post-commit \"$@\" || true\n\
-             exit 0\n"
-        );
-        assert_eq!(
-            script("reference-transaction", "/X/curate"),
-            "#!/bin/sh\n\
-             # installed by curate; safe to delete\n\
-             [ \"$CURATE_IN_HOOK\" = 1 ] && exit 0  # curate's own git\n\
-             [ \"$1\" = committed ] || exit 0\n\
-             MOVED=$(cat)\n\
-             case \"$MOVED\" in *\" refs/remotes/\"*) ;; *) exit 0 ;; esac\n\
-             CURATE=\"/X/curate\"\n\
-             [ -f \"$CURATE\" ] || exit 0        # curate moved or went away\n\
-             printf \"%s\\n\" \"$MOVED\" | \"$CURATE\" hook reference-transaction \"$@\" || true\n\
-             exit 0\n"
-        );
-    }
-}

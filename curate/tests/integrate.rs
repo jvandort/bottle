@@ -188,7 +188,7 @@ mod adopting {
     fn an_author_nobody_is_is_refused() {
         let f = set_up();
         let err = f.i.refused(&["--into", "main", "--adopt", "bob"]);
-        assert!(err.contains("none of these commits is by 'bob'"), "{err}");
+        assert!(err.contains("none of these commits is by \"bob\""), "{err}");
     }
 
     #[test]
