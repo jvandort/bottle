@@ -17,6 +17,9 @@ pub const VERSION: &str = "0.1";
 /// a curate does with a higher or lower one.
 pub const STATE_VERSION: u32 = 1;
 
+/// Clean lines live in their own namespace.
+pub const CLEAN_PREFIX: &str = "curate";
+
 /// A mode as you see it. The one you read in is "review" on disk and in the code, its name until
 /// it became `curate read`, kept so state stays the same for every curate. It's "read" everywhere
 /// it reaches you.
@@ -95,7 +98,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn new(repo: &Repo, slug: &str) -> Session {
+    pub fn new(repo: &Repo, slug: &str) -> Session {
         let dir = repo.state.join("sessions").join(slug);
         let id = read(&dir.join("id"));
         Session {

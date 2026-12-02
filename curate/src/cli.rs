@@ -3,8 +3,9 @@
 use crate::commands;
 use crate::error::{Refused, Result};
 use crate::hooks;
-use crate::legacy;
-use crate::modes::switch_mode;
+use crate::modes::{NO_REVIEW, switch_mode};
+use crate::start;
+use crate::state::named;
 use crate::state::{Repo, STATE_VERSION, VERSION};
 use crate::timing;
 use crate::ui::interactive;
@@ -100,7 +101,9 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
     };
     match verb.as_str() {
         "write" | "read" | "switch" => {
-            if let Some(extra) = rest.first() {
+            if let Some(extra) = rest.first()
+                && verb != "read"
+            {
                 return Err(Refused(format!("unexpected argument: {extra}")));
             }
             // `curate read` is the mode the code calls "review" (state::shown).
@@ -110,19 +113,35 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
                 _ if repo.mode() == "review" => "write",
                 _ => "review",
             };
-            if repo.session().is_none() && interactive() {
-                // Nothing to switch into, but something to offer: starting one, which is the
-                // Python's still. Nothing has changed yet but what every command does first,
-                // which the Python does again, harmlessly.
-                return Err(legacy::run(
-                    &args.iter().map(Into::into).collect::<Vec<_>>(),
-                ));
+            if let Some(first) = rest.first() {
+                // `read --copy <branch>` says how to begin a review, so it only makes sense
+                // where there's none to switch into.
+                if repo.session().is_some() {
+                    return Err(Refused(format!(
+                        "{first} begins a review, and this branch already has one"
+                    )));
+                }
+                start::start(repo, rest)?;
+                return switch_mode(repo, to);
+            }
+            if repo.session().is_none() {
+                // Nothing to switch into, but something to offer.
+                repo.require_consistent()?;
+                if !interactive() {
+                    return Err(Refused(NO_REVIEW.into()));
+                }
+                say!(
+                    "No review on {}; choose a branch to start one.",
+                    named(&repo.head())
+                );
+                start::start(repo, &[])?;
             }
             switch_mode(repo, to)
         }
         "status" => commands::status(repo, rest),
         "list" => commands::list(repo, rest),
         "drop" => commands::drop(repo, rest),
+        "start" => start::start(repo, rest),
         other => unreachable!("{other} isn't ported, so it goes to the Python"),
     }
 }

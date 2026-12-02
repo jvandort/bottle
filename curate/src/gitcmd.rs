@@ -57,7 +57,7 @@ pub fn which_git(
     if executable(&real) { real } else { found }
 }
 
-fn git_path() -> &'static Path {
+pub fn git_path() -> &'static Path {
     static GIT: OnceLock<PathBuf> = OnceLock::new();
     GIT.get_or_init(|| {
         which_git(
@@ -236,6 +236,189 @@ pub fn only_on(reference: &str, ignoring: &[&str]) -> Result<Vec<String>> {
     );
     args.push("--all".into());
     Ok(git(&args)?.split_whitespace().map(String::from).collect())
+}
+
+/// What merge-tree hands back for a conflicted path: stage to (mode, oid), where stage 1 is the
+/// merge base, 2 is ours, and 3 is theirs.
+pub type Stages = std::collections::BTreeMap<u32, (String, String)>;
+pub type Conflicts = std::collections::BTreeMap<String, Stages>;
+
+pub fn parents_of(commit: &str) -> Result<Vec<String>> {
+    Ok(git(["rev-list", "--parents", "-n", "1", commit])?
+        .split_whitespace()
+        .skip(1)
+        .map(String::from)
+        .collect())
+}
+
+/// Author identity and message of a commit, for rebuilding it faithfully.
+///
+/// Forgetting this silently rewrites authorship, which nobody notices for a month. The committer
+/// is deliberately whoever ran the fixup.
+pub fn metadata(commit: &str) -> Result<(Vec<(String, String)>, String)> {
+    let out = git(["log", "-1", "--format=%an%n%ae%n%aI%n%B", commit])?;
+    let mut parts = out.splitn(4, '\n').map(String::from);
+    let mut next = || parts.next().unwrap_or_default();
+    let (name, email, date, message) = (next(), next(), next(), next());
+    let env = vec![
+        ("GIT_AUTHOR_NAME".to_string(), name),
+        ("GIT_AUTHOR_EMAIL".to_string(), email),
+        ("GIT_AUTHOR_DATE".to_string(), date),
+    ];
+    Ok((env, message))
+}
+
+/// A three-way merge in the object database: the tree, and None on success, or the paths that
+/// conflicted, with the tree that has ordinary conflict markers in it.
+pub fn merge_tree(base: &str, ours: &str, theirs: &str) -> Result<(String, Option<Conflicts>)> {
+    let ran = Git::new([
+        "merge-tree",
+        "--write-tree",
+        &format!("--merge-base={base}"),
+        ours,
+        theirs,
+    ])
+    .run();
+    let text = ran.text();
+    let mut lines = text.lines();
+    let tree = lines.next().unwrap_or("").to_string();
+    if ran.code == 0 {
+        return Ok((tree, None));
+    }
+    if ran.code != 1 {
+        let why = if ran.stderr.trim().is_empty() {
+            text.trim().to_string()
+        } else {
+            ran.stderr.trim().to_string()
+        };
+        return Err(Refused(format!("merge-tree failed: {why}")));
+    }
+    let mut conflicts = Conflicts::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            break;
+        }
+        let (info, path) = line.split_once('\t').unwrap_or((line, ""));
+        let fields: Vec<&str> = info.split_whitespace().collect();
+        if let [mode, oid, stage] = fields[..] {
+            let stage: u32 = stage.parse().unwrap_or(0);
+            conflicts
+                .entry(path.to_string())
+                .or_default()
+                .insert(stage, (mode.to_string(), oid.to_string()));
+        }
+    }
+    Ok((tree, Some(conflicts)))
+}
+
+/// The branches, remote branches, and tags as they stood, read with one git.
+///
+/// For working out what to do before anything is written, such as a command's questions and its
+/// lists, where git would otherwise be asked about one name at a time. Never kept past a write,
+/// since it's a snapshot and curate's own writes would make it wrong.
+///
+/// It answers only what it's sure of. A name that's ambiguous (a tag and a branch, say), or not a
+/// branch, remote branch, or tag at all, goes to git as it always did. So an answer from here is
+/// the one git would give.
+pub struct Refs {
+    short: std::collections::HashMap<String, String>,
+    upstream: std::collections::HashMap<String, String>,
+    symref: std::collections::HashMap<String, String>,
+}
+
+impl Refs {
+    const UPSTREAM: &str = "@{upstream}";
+
+    pub fn new() -> Refs {
+        let out = Git::new([
+            "for-each-ref",
+            "--format=%(refname)%1f%(refname:short)%1f%(upstream)%1f%(symref)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])
+        .run()
+        .text();
+        let mut refs = Refs {
+            short: Default::default(),
+            upstream: Default::default(),
+            symref: Default::default(),
+        };
+        for line in out.lines() {
+            let fields: Vec<&str> = line.split('\x1f').collect();
+            let [reference, short, upstream, symref] = fields[..] else {
+                continue;
+            };
+            refs.short.insert(reference.into(), short.into());
+            refs.upstream.insert(reference.into(), upstream.into());
+            if !symref.is_empty() {
+                refs.symref.insert(reference.into(), symref.into());
+            }
+        }
+        refs
+    }
+
+    /// What `git rev-parse --symbolic-full-name <name>` says, or "" if nothing.
+    ///
+    /// `name` may end in @{upstream}. A symbolic ref (origin/HEAD) is the ref it points at, as
+    /// git has it.
+    pub fn full(&self, name: &str) -> String {
+        let (bare, upstream) = match name.strip_suffix(Self::UPSTREAM) {
+            Some(bare) => (bare, true),
+            None => (name, false),
+        };
+        let Some(reference) = self.reference(bare) else {
+            return Git::new(["rev-parse", "--symbolic-full-name", name]).out_anyway();
+        };
+        if upstream {
+            self.upstream.get(&reference).cloned().unwrap_or_default()
+        } else {
+            reference
+        }
+    }
+
+    /// What `git rev-parse --abbrev-ref <name>` says, or "" if nothing.
+    pub fn abbrev(&self, name: &str) -> String {
+        let full = self.full(name);
+        if let Some(short) = self.short.get(&full) {
+            return short.clone();
+        }
+        if full.is_empty() {
+            String::new()
+        } else {
+            Git::new(["rev-parse", "--abbrev-ref", name]).out_anyway()
+        }
+    }
+
+    /// The ref `name` means, symbolic refs followed, or None when only git can say.
+    fn reference(&self, name: &str) -> Option<String> {
+        let found: Vec<String> = if name.starts_with("refs/") {
+            self.short
+                .contains_key(name)
+                .then(|| name.to_string())
+                .into_iter()
+                .collect()
+        } else {
+            // git's order, from `git help revisions`. More than one is ambiguous.
+            [
+                format!("refs/{name}"),
+                format!("refs/tags/{name}"),
+                format!("refs/heads/{name}"),
+                format!("refs/remotes/{name}"),
+                format!("refs/remotes/{name}/HEAD"),
+            ]
+            .into_iter()
+            .filter(|c| self.short.contains_key(c))
+            .collect()
+        };
+        let [found] = &found[..] else { return None };
+        Some(
+            self.symref
+                .get(found)
+                .cloned()
+                .unwrap_or_else(|| found.clone()),
+        )
+    }
 }
 
 /// Whether commits should be signed: `commit.gpgSign`, which `git commit` reads and `git

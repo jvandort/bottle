@@ -72,7 +72,14 @@ fn problems(repo: &Repo) -> Vec<String> {
 /// The base as a person would recognise it: what it's called, if anything calls it anything,
 /// and what it says.
 fn based_on(repo: &Repo, session: &Session) -> Result<String> {
-    let names = names_for(repo, &session.base, session, &session.working)?;
+    let names = names_for(
+        repo,
+        &session.base,
+        session,
+        &session.working,
+        &mut Default::default(),
+        None,
+    )?;
     let called = if names.is_empty() {
         String::new()
     } else {

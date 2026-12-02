@@ -15,6 +15,7 @@ macro_rules! say {
     }};
 }
 
+mod branches;
 mod carry;
 mod cli;
 mod commands;
@@ -24,6 +25,8 @@ mod gitcmd;
 mod hooks;
 mod legacy;
 mod modes;
+mod pick;
+mod start;
 mod state;
 mod timing;
 mod ui;

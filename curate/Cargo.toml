@@ -6,4 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+libc.workspace = true
+crossterm = { version = "=0.29.0", default-features = false, features = ["events"] }
 time = { workspace = true, features = ["local-offset"] }
