@@ -118,6 +118,10 @@
 //!                         "components": ["main"], "key": "example.asc"}],
 //!       "packages": ["example-cli", "jq"]}}}
 //!
+//! architectures are Debian's names for more architectures to install packages for, such as
+//! amd64 for `musl-dev:amd64` on an arm64 machine. Each is added with `dpkg --add-architecture`
+//! before apt reads its lists. The machine's own is fine to name: dpkg changes nothing for it.
+//!
 //! requiredOptions names options a user has to set, for the ones with no sensible
 //! default (the teamcity feature's server). The format has no way to say this --
 //! an option must declare a default, of its own type, so there is no null to mean
@@ -204,7 +208,7 @@ const SUPPORTED_KEYS: [&str; 7] = [
 ];
 const BOTTLE_KEYS: [&str; 5] = ["credentials", "cache", "requiredOptions", "context", "apt"];
 const CACHE_KEYS: [&str; 2] = ["hosts", "exclude"];
-const APT_KEYS: [&str; 2] = ["repositories", "packages"];
+const APT_KEYS: [&str; 3] = ["architectures", "repositories", "packages"];
 const REPOSITORY_KEYS: [&str; 4] = ["uri", "suite", "components", "key"];
 const CREDENTIAL_KEYS: [&str; 3] = ["description", "inject", "properties"];
 const INJECT_KEYS: [&str; 7] = [

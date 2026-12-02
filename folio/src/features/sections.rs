@@ -429,6 +429,27 @@ pub(super) fn apt(spec: &Value, options: &BTreeMap<String, FeatureOption>) -> Re
             ));
         }
     };
+    let architectures: Vec<String> = match spec.get("architectures") {
+        None => vec![],
+        Some(Value::Array(a))
+            if a.iter().all(|a| {
+                a.as_str().is_some_and(|a| {
+                    !a.is_empty()
+                        && a.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                })
+            }) =>
+        {
+            a.iter()
+                .filter_map(|a| a.as_str().map(String::from))
+                .collect()
+        }
+        Some(_) => {
+            return Err(format!(
+                "{place}.architectures must be a list of Debian's architecture names, e.g. [\"amd64\"]"
+            ));
+        }
+    };
     let known: Vec<String> = options.keys().cloned().collect();
     for package in &packages {
         for name in references(package) {
@@ -441,6 +462,7 @@ pub(super) fn apt(spec: &Value, options: &BTreeMap<String, FeatureOption>) -> Re
         }
     }
     Ok(Apt {
+        architectures,
         repositories: parsed,
         packages,
     })

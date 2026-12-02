@@ -164,6 +164,12 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
                 .map(move |r| (format!("{MOUNT}/{}/{}", f.id, r.key), r))
         })
         .collect();
+    let mut architectures: Vec<String> = Vec::new();
+    for a in features.iter().flat_map(|f| &f.apt.architectures) {
+        if !architectures.contains(a) {
+            architectures.push(a.clone());
+        }
+    }
     let mut packages: Vec<String> = Vec::new();
     for f in features {
         for p in f.apt_packages()? {
@@ -179,7 +185,7 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
             run: vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                install_script(&repositories, &packages),
+                install_script(&repositories, &architectures, &packages),
             ],
             env,
             cwd: None,
@@ -274,12 +280,19 @@ fn split(uri: &str) -> (&str, String, &str) {
     (scheme, host, path)
 }
 
-/// The shell that installs `repositories` (each with where its key is in the build), then
-/// `packages`: each repository's key in /etc/apt/keyrings and its sources signed by it; a build's
+/// The shell that installs `repositories` (each with where its key is in the build), adds
+/// `architectures`, then installs `packages`: each repository's key in /etc/apt/keyrings and its sources signed by it; a build's
 /// https repositories answered from bottle-cli's cache, behind the CA in $BOTTLE_BUILD_CA, which
 /// apt trusts for their hosts alone, from a file in /run that doesn't stay in the image.
-fn install_script(repositories: &[(String, &Repository)], packages: &[String]) -> String {
+fn install_script(
+    repositories: &[(String, &Repository)],
+    architectures: &[String],
+    packages: &[String],
+) -> String {
     let mut lines = vec!["set -eu".to_string()];
+    for architecture in architectures {
+        lines.push(format!("dpkg --add-architecture {architecture}"));
+    }
     for (at, r) in repositories {
         let file = Path::new(at).file_name().unwrap().to_string_lossy();
         let keyring = format!("/etc/apt/keyrings/{file}");

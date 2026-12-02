@@ -105,6 +105,8 @@ pub struct Repository {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Apt {
+    /// Debian's names for architectures to add, for packages like `musl-dev:amd64`.
+    pub architectures: Vec<String>,
     pub repositories: Vec<Repository>,
     /// Names, with ${option} where an option's value goes.
     pub packages: Vec<String>,

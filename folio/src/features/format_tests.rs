@@ -1515,6 +1515,35 @@ fn one_step_first_every_repository_then_every_package_once() {
 }
 
 #[test]
+fn another_architecture_is_added_before_apt_reads_its_lists() {
+    let f = Features::empty();
+    apt_feature(
+        &f,
+        "cross",
+        json!({"architectures": ["amd64", "arm64"], "packages": ["musl-dev:amd64"]}),
+        json!({}),
+    );
+    apt_feature(
+        &f,
+        "more",
+        json!({"architectures": ["amd64"], "packages": ["jq"]}),
+        json!({}),
+    );
+    let recipe = image(&["cross", "more"])["recipe"].clone();
+    let script = recipe["steps"][0]["run"][2].as_str().unwrap().to_string();
+    let at = |said: &str| {
+        script
+            .find(said)
+            .unwrap_or_else(|| panic!("{said} in {script}"))
+    };
+    assert!(at("dpkg --add-architecture amd64") < at("apt-get $options update"));
+    assert!(at("dpkg --add-architecture arm64") < at("apt-get $options update"));
+    // Once, however many features name it.
+    assert_eq!(script.matches("dpkg --add-architecture amd64").count(), 1);
+    assert!(script.contains("musl-dev:amd64"), "{script}");
+}
+
+#[test]
 fn without_any_theres_no_apt_step() {
     let f = Features::empty();
     f.feature("tools", json!({}));
@@ -1577,6 +1606,18 @@ fn a_feature_says_its_apt_as_folio_takes_it() {
             "the name of a file",
         ),
         (json!({"sources": []}), "unsupported: sources"),
+        (
+            json!({"architectures": "amd64"}),
+            "architectures must be a list",
+        ),
+        (
+            json!({"architectures": ["AMD64"]}),
+            "architectures must be a list",
+        ),
+        (
+            json!({"architectures": ["amd64; rm"]}),
+            "architectures must be a list",
+        ),
     ] {
         let f = Features::empty();
         f.feature("bad", json!({"customizations": {"bottle": {"apt": apt}}}));
