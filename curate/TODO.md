@@ -2,19 +2,6 @@
 
 Things noticed while using it, not built yet. Not in priority order.
 
-## Living alongside git
-
-The rule this section keeps coming back to: **round one is IDE-first, and the
-git tools you already use should be convenient from inside a review.** Not new
-tools that duplicate them.
-
-- **Say why git refused, when the reason is curate.** `git pull` in read mode
-  gives you `There is no tracking information for the current branch`, which is
-  true, useless, and says nothing about read mode -- HEAD is the clean line,
-  which has no upstream and never will. A `post-checkout`-style hook cannot
-  intercept this, but `curate status` could notice the clean line has no
-  upstream and say so.
-
 ## Packaging
 
 - **`git curate`.** Git turns any `git-<name>` on `PATH` into a subcommand, and
@@ -41,22 +28,6 @@ tools that duplicate them.
   where, and `--continue` now reads a hand edit back out of them. Opening
   `$EDITOR` on the marked-up file would still save a step.
 
-- **Binary files in a fixup conflict.** `merge-tree` reports them as conflicts
-  with no useful markers. The three stages are written as bytes, so a merge
-  tool that handles binaries works; a text one will not. `--continue` asks
-  only that you changed the file, since there are no markers to remove, which
-  catches walking away but not resolving it badly.
-
-## Rough edges
-
-Known, and mostly deliberate. Here rather than in the README because they are
-things to fix or decide, not things to learn.
-
-- **Files the working line added show as unversioned** in read mode, since
-  the clean line does not know them. Staging fixes the display.
-- **Updating a working line someone else writes does move files.** Unavoidable,
-  because the working line moved, and the only operation that does.
-
 ## Resuming
 
 - **A review cannot be restarted onto a clean line that already exists.**
@@ -66,10 +37,3 @@ things to fix or decide, not things to learn.
   commits on it, which is exactly the one worth keeping. `--clean` naming an
   existing branch, with the base read from it rather than asked for, is
   probably the shape.
-
-## Smaller
-
-- **Migrations, once `STATE_VERSION` ever moves.** A curate that finds a higher
-  state version refuses, which is the safe half. Nothing upgrades a lower one
-  yet, and the answer may simply be to rebuild: the index files are a cache and
-  the approved set is in a ref, so a migration would have very little to carry.
