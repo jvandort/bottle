@@ -445,7 +445,8 @@ and after any build bottle deletes its stale images that no bottle uses. Each
 runner keeps its own images, built for its own CPU.
 
 Features, in the [Dev Container feature](https://containers.dev/implementors/features/)
-format (a `devcontainer-feature.json` and an `install.sh` per directory):
+format (a `devcontainer-feature.json` per directory, and an `install.sh` for
+what it needs beyond what it declares):
 
 - `tools`: a minimal working environment (ripgrep, fd, jq, curl, vim, tmux, shpool, ...).
 - `jvm`: Eclipse Temurin JDKs, from Adoptium's signed apt repository. Options:

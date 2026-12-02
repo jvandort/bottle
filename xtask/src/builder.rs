@@ -238,8 +238,10 @@ fn recipe(debian: &str) -> Result<Recipe> {
         cwd: None,
     }];
     for (feature, options) in [("cc", BTreeMap::new()), ("rust", rust)] {
-        let script =
-            fs::read(features.join(feature).join("install.sh")).map_err(|e| e.to_string())?;
+        // A feature needn't have one, as bottle has it.
+        let Ok(script) = fs::read(features.join(feature).join("install.sh")) else {
+            continue;
+        };
         inputs.update(&script);
         let env = user.clone().into_iter().chain(options).collect();
         steps.push(Step::Run {

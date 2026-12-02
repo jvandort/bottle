@@ -13,7 +13,7 @@
 //!   customizations.bottle.apt     packages and architectures, from Debian's repositories
 //!   name, description             metadata
 //!
-//! and, if it has anything apt can't do, an install.sh. A dependency can't be a feature with
+//! and, as any feature, an install.sh if it needs one. A dependency can't be a feature with
 //! credentials, or depend on one: a repo doesn't get to send someone's tokens to its bottles. Those
 //! are the spec's to grant.
 //!

@@ -575,12 +575,8 @@ fn python_options() {
 
 /// Feature a, as `spec` defines it, refused for saying what `said` says.
 fn invalid(said: &str, spec: Value) {
-    invalid_with(said, spec, true);
-}
-
-fn invalid_with(said: &str, spec: Value, install: bool) {
     let f = Features::empty();
-    f.feature_with("a", spec, install);
+    f.feature("a", spec);
     fails(load_json("a"), said);
 }
 
@@ -657,8 +653,17 @@ fn a_version_is_required() {
 }
 
 #[test]
-fn an_install_sh_is_required() {
-    invalid_with("install.sh is missing", json!({}), false);
+fn an_install_sh_is_only_for_what_needs_one() {
+    let f = Features::empty();
+    f.feature_with(
+        "a",
+        json!({"customizations": {"bottle": {"apt": {"packages": ["jq"]}}}}),
+        false,
+    );
+    assert!(load_json("a").is_ok());
+    let steps = image(&["a"])["recipe"]["steps"].clone();
+    // The apt step, and nothing run in its directory.
+    assert_eq!(steps.as_array().unwrap().len(), 1, "{steps}");
 }
 
 #[test]

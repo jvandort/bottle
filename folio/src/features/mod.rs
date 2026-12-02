@@ -1,8 +1,8 @@
 //! Features: installable additions to an image, in the Dev Container feature format.
 //!
 //! Each feature is a directory, folio/features/<id>/ ($FOLIO_FEATURES, else the checkout's),
-//! holding a devcontainer-feature.json and an install.sh
-//! (https://containers.dev/implementors/features/).
+//! holding a devcontainer-feature.json and, unless what it declares (its apt packages, say) is all
+//! it needs, an install.sh (https://containers.dev/implementors/features/).
 //! bottle composes an image from features with builds that run each feature's
 //! install.sh in turn, the way the Dev Container tooling does, but without it: no
 //! Node, no Docker, local features only. The base feature, the bottle contract,

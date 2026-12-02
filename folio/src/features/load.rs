@@ -83,9 +83,6 @@ pub fn load(id: &str) -> Result<Feature> {
         Some(v) if !v.is_empty() => v.to_string(),
         _ => return Err(fail("version is required".into())),
     };
-    if !path.join("install.sh").is_file() {
-        return Err(fail("install.sh is missing".into()));
-    }
     let empty = Value::Object(Map::new());
     let options = options(spec.get("options").unwrap_or(&empty)).map_err(fail)?;
     let mut feature = Feature {

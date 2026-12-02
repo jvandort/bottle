@@ -221,7 +221,7 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
             format!("/home/{REMOTE_USER}"),
         );
         env.extend(f.option_env());
-        // Every feature folio ships has one; a repo's needn't, when apt does all it needs.
+        // A feature needn't have one, when what it declares is all it needs.
         let script = f.path.join("install.sh");
         if script.exists() {
             steps.push(Step::Run {
