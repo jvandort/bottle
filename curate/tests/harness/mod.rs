@@ -5,11 +5,12 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,6 +32,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(60);
 /// would make the recording it meant to check.
 pub const LOOKING: &[(&str, &str)] = &[("CURATE_IN_HOOK", "1")];
 
+/// Stands in for gpg, with what git needs back to call a commit signed.
+const FAKE_GPG: &str = r#"#!/bin/sh
+cat >/dev/null
+echo "[GNUPG:] SIG_CREATED " >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\nfake\n-----END PGP SIGNATURE-----\n'
+"#;
+
 /// What a program run to the end did.
 #[derive(Debug)]
 pub struct Ran {
@@ -38,6 +46,71 @@ pub struct Ran {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// A command for `program`, apart from the person running the tests.
+///
+/// Git's global and system config are left out, so a `commit.gpgSign` or a hook path of yours
+/// can't change what a test sees, and so is anything a git or a curate around the test run set,
+/// such as GIT_DIR when the tests run from a hook.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    for inherited in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_CEILING_DIRECTORIES",
+        "CURATE_EXECUTABLE",
+        "CURATE_IN_HOOK",
+        "CURATE_SLOW",
+    ] {
+        command.env_remove(inherited);
+    }
+    command
+}
+
+impl Ran {
+    /// This, having checked it succeeded, with what it said on stderr if it didn't.
+    #[track_caller]
+    pub fn ok(self) -> Ran {
+        assert_eq!(self.code, 0, "{}", self.stderr);
+        self
+    }
+}
+
+/// `v`, sorted.
+pub fn sorted<T: Ord>(mut v: Vec<T>) -> Vec<T> {
+    v.sort();
+    v
+}
+
+/// Every file under `dir`, at any depth, as Python's `rglob("*")` finds them.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            } else {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The files under `dir` whose names `wanted` takes.
+pub fn files_named(dir: &Path, wanted: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    files_under(dir)
+        .into_iter()
+        .filter(|path| wanted(&path.file_name().unwrap().to_string_lossy()))
+        .collect()
 }
 
 /// `command` run to the end, with `input` on its stdin, or panicking after [`TIMEOUT`].
@@ -94,7 +167,7 @@ pub fn run(command: &mut Command, input: Option<&[u8]>) -> Ran {
 /// `git args...` in `dir`, with `env` added.
 pub fn git_in(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Ran {
     run(
-        Command::new("git")
+        command("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -172,9 +245,9 @@ impl Repo {
 
     /// curate, ready to run here.
     pub fn curate_command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(CURATE);
-        command.args(args).current_dir(&self.path);
-        command
+        let mut curate = command(CURATE);
+        curate.args(args).current_dir(&self.path);
+        curate
     }
 
     /// The layout version this curate writes, from curate rather than from a constant here, so
@@ -208,7 +281,7 @@ impl Repo {
 
     pub fn blob(&self, text: &str) -> String {
         let ran = run(
-            Command::new("git")
+            command("git")
                 .arg("-C")
                 .arg(&self.path)
                 .args(["hash-object", "-w", "--stdin"]),
@@ -257,6 +330,21 @@ impl Repo {
             .join(slug)
             .join("fixup/stages")
             .join(path)
+    }
+
+    /// Signing that works without a key, for curate to be asked to do. The stand-in for gpg
+    /// goes beside the repository.
+    pub fn fake_gpg(&self) {
+        let gpg = self.path.parent().unwrap().join("fake-gpg");
+        fs::write(&gpg, FAKE_GPG).unwrap();
+        fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
+        self.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+        self.git(&["config", "user.signingkey", "test"]);
+    }
+
+    /// Whether the commit `rev` is signed.
+    pub fn signed(&self, rev: &str) -> bool {
+        self.git(&["cat-file", "commit", rev]).contains("gpgsig ")
     }
 
     // Inspecting.
@@ -370,7 +458,8 @@ impl Case {
 
     /// curate run on a real terminal with `keys` typed into it, and everything it printed.
     ///
-    /// A pipe is not enough, since the whole behaviour under test is gated on isatty.
+    /// A pipe is not enough, since the whole behaviour under test is gated on isatty. Each key
+    /// is typed once a list is waiting for it (see [`When::Picking`]).
     pub fn on_a_terminal(&self, args: &[&str], keys: &[&str]) -> String {
         self.on_a_terminal_with(args, keys, "xterm-256color", &[])
     }
@@ -382,15 +471,17 @@ impl Case {
         term: &str,
         env: &[(&str, &str)],
     ) -> String {
-        self.on_a_terminal_ran(args, keys, term, env).1
+        self.on_a_terminal_ran(args, keys, When::Picking, term, env)
+            .1
     }
 
-    /// [`Case::on_a_terminal_with`], and how curate exited, if it had by the time the terminal
-    /// closed.
+    /// [`Case::on_a_terminal_with`], typing each key `when` says, and how curate exited, if it
+    /// had by the time the terminal closed.
     pub fn on_a_terminal_ran(
         &self,
         args: &[&str],
         keys: &[&str],
+        when: When,
         term: &str,
         env: &[(&str, &str)],
     ) -> (Option<i32>, String) {
@@ -408,19 +499,26 @@ impl Case {
         drop(slave);
         let mut terminal = fs::File::from(master);
         let mut output = Vec::new();
+        let mut keys = keys.iter();
+        let mut key = keys.next();
+        let mut heard = Instant::now();
         let deadline = Instant::now() + Duration::from_secs(20);
-        for key in keys {
-            std::thread::sleep(Duration::from_millis(300));
-            terminal.write_all(key.as_bytes()).unwrap();
-        }
         while Instant::now() < deadline {
-            if !readable(&terminal, 300) {
+            if readable(&terminal, 10) {
+                let mut chunk = [0u8; 4096];
+                match terminal.read(&mut chunk) {
+                    Ok(0) | Err(_) => break, // EIO, the child closed the terminal
+                    Ok(n) => output.extend_from_slice(&chunk[..n]),
+                }
+                heard = Instant::now();
                 continue;
             }
-            let mut chunk = [0u8; 4096];
-            match terminal.read(&mut chunk) {
-                Ok(0) | Err(_) => break, // EIO, the child closed the terminal
-                Ok(n) => output.extend_from_slice(&chunk[..n]),
+            if let Some(typed) = key
+                && when.ready(&terminal, heard.elapsed())
+            {
+                terminal.write_all(typed.as_bytes()).unwrap();
+                key = keys.next();
+                heard = Instant::now();
             }
         }
         drop(terminal);
@@ -439,6 +537,39 @@ impl Case {
         });
         (code, String::from_utf8_lossy(&output).into_owned())
     }
+}
+
+/// When a terminal test types its next key.
+#[derive(Clone, Copy)]
+pub enum When {
+    /// When a list is waiting for one. curate reads keys only in its lists, in raw mode, so
+    /// this is the terminal in raw mode with nothing drawn on it for a moment. Anything typed
+    /// sooner could reach the terminal in line mode, which turns a typed Enter into a newline.
+    Picking,
+    /// As [`When::Picking`], after a pause as long as a person's, for what has to tell a
+    /// person's wait from curate's own.
+    Pausing(Duration),
+    /// When curate has been quiet for a while, for a key meant for something other than a
+    /// list, such as a Ctrl-C at git reading a line.
+    Quiet,
+}
+
+impl When {
+    fn ready(self, master: &fs::File, quiet: Duration) -> bool {
+        match self {
+            When::Picking => quiet >= Duration::from_millis(50) && raw(master),
+            When::Pausing(pause) => quiet >= pause && raw(master),
+            When::Quiet => quiet >= Duration::from_millis(300),
+        }
+    }
+}
+
+/// Whether the terminal whose master side this is reads keys as they're typed, not by line.
+fn raw(master: &fs::File) -> bool {
+    let modes = rustix::termios::tcgetattr(master).unwrap();
+    !modes
+        .local_modes
+        .contains(rustix::termios::LocalModes::ICANON)
 }
 
 impl Drop for Case {

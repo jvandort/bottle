@@ -755,8 +755,18 @@ mod tests {
         }
     }
 
+    /// A command for `program`, without the git config of whoever runs the tests, as the
+    /// integration tests' harness has it.
+    fn isolated(program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        command
+    }
+
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = isolated("git")
             .arg("-C")
             .arg(dir)
             .args(args)
@@ -826,7 +836,7 @@ mod tests {
             "HEAD",
             "origin",
         ];
-        let out = Command::new(std::env::current_exe().unwrap())
+        let out = isolated(std::env::current_exe().unwrap())
             .args([
                 "gitcmd::tests::refs_answer_where_they_are_run",
                 "--exact",
@@ -855,7 +865,7 @@ mod tests {
                 .iter()
                 .zip(&answer[1..])
             {
-                let theirs = Command::new("git")
+                let theirs = isolated("git")
                     .args(["rev-parse", flag, name])
                     .current_dir(&repo)
                     .output()

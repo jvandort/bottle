@@ -3,7 +3,7 @@
 mod harness;
 
 mod git_verb {
-    use super::harness::Case;
+    use super::harness::{Case, When};
 
     fn set_up() -> Case {
         let t = Case::new();
@@ -126,6 +126,7 @@ mod git_verb {
         let (code, out) = t.on_a_terminal_ran(
             &["git", "hash-object", "--stdin"],
             &["\x03"],
+            When::Quiet,
             "xterm-256color",
             &[],
         );

@@ -6,11 +6,12 @@
 mod harness;
 
 mod timing {
-    use super::harness::{Case, run};
+    use super::harness::{Case, When, run};
     use regex::Regex;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::time::Duration;
 
     const ENTRY: &str = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\S* pid \d+ \d+\.\d{3}s \((?:waited for you \d+\.\d{3}s; )?subprocesses \d+\.\d{3}s in \d+(?:; lookups \d+\.\d{3}s in \d+)?\) exit (\S+): curate (.*)$";
 
@@ -161,7 +162,10 @@ mod timing {
     #[test]
     fn waiting_for_an_answer_is_not_counted_as_slow() {
         let f = set_up();
-        f.t.on_a_terminal(&["start"], &["\r", "\r"]);
+        // Longer together than the 1s CURATE_SLOW that makes a command slow. So the log saying it
+        // wasn't slow is the waits left out.
+        let pause = When::Pausing(Duration::from_millis(600));
+        f.t.on_a_terminal_ran(&["start"], &["\r", "\r"], pause, "xterm-256color", &[]);
         let text = f.text();
         let line = text.lines().last().unwrap();
         let found = Regex::new(r"\(waited for you (\d+\.\d{3})s; subprocesses \S+ in (\d+)[;)]")
@@ -170,7 +174,7 @@ mod timing {
             .unwrap_or_else(|| panic!("{line}"));
         let waited: f64 = found[1].parse().unwrap();
         let ran: u32 = found[2].parse().unwrap();
-        assert!(waited >= 0.25, "the pause before the key");
+        assert!(waited >= 1.2, "the pauses before the keys");
         assert!(ran > 5, "the git it ran, not the two waits");
         assert_eq!(
             text.lines().count(),
