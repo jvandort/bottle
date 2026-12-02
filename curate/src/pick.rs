@@ -101,17 +101,49 @@ pub struct Picker<'a> {
     pub checkboxes: bool,
 }
 
-fn printable(k: &str) -> bool {
-    let mut chars = k.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control())
+/// A key the picker acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// A character to type, never a control character.
+    Char(char),
+    Enter,
+    Escape,
+    Backspace,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    /// Ctrl-C, which the terminal in raw mode hands over as a key.
+    Interrupt,
+    /// Ctrl-D.
+    EndOfFile,
 }
 
-fn is_enter(k: &str) -> bool {
-    matches!(k, "\n" | "\r" | "KEY_ENTER")
-}
-
-fn is_backspace(k: &str) -> bool {
-    matches!(k, "KEY_BACKSPACE" | "\x7f" | "\x08")
+impl Key {
+    /// The key crossterm read, or None for one the picker has no use for.
+    fn from_event(key: KeyEvent) -> Option<Key> {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        Some(match key.code {
+            KeyCode::Char('c') if control => Key::Interrupt,
+            KeyCode::Char('d') if control => Key::EndOfFile,
+            KeyCode::Char('h') if control => Key::Backspace,
+            KeyCode::Char('j' | 'm') if control => Key::Enter,
+            KeyCode::Char(_) if control => return None,
+            KeyCode::Char(c) if !c.is_control() => Key::Char(c),
+            KeyCode::Enter => Key::Enter,
+            KeyCode::Esc => Key::Escape,
+            KeyCode::Backspace => Key::Backspace,
+            KeyCode::Up => Key::Up,
+            KeyCode::Down => Key::Down,
+            KeyCode::PageUp => Key::PageUp,
+            KeyCode::PageDown => Key::PageDown,
+            KeyCode::Home => Key::Home,
+            KeyCode::End => Key::End,
+            _ => return None,
+        })
+    }
 }
 
 impl<'a> Picker<'a> {
@@ -211,71 +243,63 @@ impl<'a> Picker<'a> {
         }
     }
 
-    /// One key: a character, or a curses name such as KEY_UP.
-    pub fn key(&mut self, k: &str) {
+    /// One key.
+    pub fn key(&mut self, key: Key) {
         let height = self.height as isize;
         if self.searching.is_some() {
-            self.search_key(k);
-        } else if self.typing.is_some() {
-            self.type_key(k);
-        } else if matches!(k, "j" | "KEY_DOWN") {
-            self.move_by(1);
-        } else if matches!(k, "k" | "KEY_UP") {
-            self.move_by(-1);
-        } else if k == " " && self.checkboxes {
-            if let Some(row) = self.rows.get_mut(self.cursor) {
-                row.checked = !row.checked;
+            return self.search_key(key);
+        }
+        if self.typing.is_some() {
+            return self.type_key(key);
+        }
+        match key {
+            Key::Char('j') | Key::Down => self.move_by(1),
+            Key::Char('k') | Key::Up => self.move_by(-1),
+            Key::Char(' ') if self.checkboxes => {
+                if let Some(row) = self.rows.get_mut(self.cursor) {
+                    row.checked = !row.checked;
+                }
             }
-        } else if matches!(k, "KEY_NPAGE" | " ") {
-            self.move_by(height);
-        } else if k == "KEY_PPAGE" {
-            self.move_by(-height);
-        } else if matches!(k, "g" | "KEY_HOME") {
-            self.move_by(-(self.rows.len() as isize));
-        } else if matches!(k, "G" | "KEY_END") {
-            self.move_by(self.rows.len() as isize);
-        } else if is_enter(k) {
-            self.enter();
-        } else if k == "\x1b" && self.everything.is_some() {
-            self.end_search();
-        } else if matches!(k, "q" | "\x1b" | "\x03" | "\x04") {
-            self.cancelled = true;
-        } else if k == "/" && !self.checkboxes {
-            if self.everything.is_none() {
-                self.everything = Some(self.rows.clone());
+            Key::Char(' ') | Key::PageDown => self.move_by(height),
+            Key::PageUp => self.move_by(-height),
+            Key::Char('g') | Key::Home => self.move_by(-(self.rows.len() as isize)),
+            Key::Char('G') | Key::End => self.move_by(self.rows.len() as isize),
+            Key::Enter => self.enter(),
+            Key::Escape if self.everything.is_some() => self.end_search(),
+            Key::Char('q') | Key::Escape | Key::Interrupt | Key::EndOfFile => {
+                self.cancelled = true;
             }
-            self.searching = Some(self.query.clone());
-            self.message.clear();
+            Key::Char('/') if !self.checkboxes => {
+                if self.everything.is_none() {
+                    self.everything = Some(self.rows.clone());
+                }
+                self.searching = Some(self.query.clone());
+                self.message.clear();
+            }
+            _ => {}
         }
     }
 
     // -- searching
 
-    fn search_key(&mut self, k: &str) {
+    fn search_key(&mut self, key: Key) {
         let searching = self.searching.clone().unwrap_or_default();
         let height = self.height as isize;
-        if is_enter(k) {
-            self.search_enter();
-        } else if matches!(k, "\x1b" | "\x03") {
-            self.end_search();
-        } else if is_backspace(k) {
-            if searching.is_empty() {
-                self.end_search();
-            } else {
+        match key {
+            Key::Enter => self.search_enter(),
+            Key::Escape | Key::Interrupt => self.end_search(),
+            Key::Backspace if searching.is_empty() => self.end_search(),
+            Key::Backspace => {
                 let mut shorter = searching;
                 shorter.pop();
                 self.narrow(&shorter);
             }
-        } else if k == "KEY_DOWN" {
-            self.move_by(1);
-        } else if k == "KEY_UP" {
-            self.move_by(-1);
-        } else if k == "KEY_NPAGE" {
-            self.move_by(height);
-        } else if k == "KEY_PPAGE" {
-            self.move_by(-height);
-        } else if printable(k) {
-            self.narrow(&format!("{searching}{k}"));
+            Key::Down => self.move_by(1),
+            Key::Up => self.move_by(-1),
+            Key::PageDown => self.move_by(height),
+            Key::PageUp => self.move_by(-height),
+            Key::Char(c) => self.narrow(&format!("{searching}{c}")),
+            _ => {}
         }
     }
 
@@ -340,32 +364,33 @@ impl<'a> Picker<'a> {
         }
     }
 
-    fn type_key(&mut self, k: &str) {
+    fn type_key(&mut self, key: Key) {
         let Some(mut typing) = self.typing.clone() else {
             return;
         };
-        if is_enter(k) {
-            if typing.is_empty() {
-                self.typing = None;
-                return;
-            }
-            let Some(typed) = self.typed else { return };
-            let (value, why) = typed(&typing);
-            match value {
-                Some(value) => self.chosen = Some(value),
-                None => {
-                    self.message = why;
-                    self.typing = None;
+        match key {
+            Key::Enter if typing.is_empty() => self.typing = None,
+            Key::Enter => {
+                let Some(typed) = self.typed else { return };
+                let (value, why) = typed(&typing);
+                match value {
+                    Some(value) => self.chosen = Some(value),
+                    None => {
+                        self.message = why;
+                        self.typing = None;
+                    }
                 }
             }
-        } else if matches!(k, "\x1b" | "\x03") {
-            self.typing = None;
-        } else if is_backspace(k) {
-            typing.pop();
-            self.typing = Some(typing);
-        } else if printable(k) {
-            typing.push_str(k);
-            self.typing = Some(typing);
+            Key::Escape | Key::Interrupt => self.typing = None,
+            Key::Backspace => {
+                typing.pop();
+                self.typing = Some(typing);
+            }
+            Key::Char(c) => {
+                typing.push(c);
+                self.typing = Some(typing);
+            }
+            _ => {}
         }
     }
 
@@ -468,33 +493,8 @@ pub fn choose_many(header: &[String], rows: Vec<Row>, cancelled: &str) -> Result
     Ok(picker.checked())
 }
 
-/// A key as curses named it, which is what `Picker::key` takes.
-fn key_name(key: KeyEvent) -> Option<String> {
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    Some(match key.code {
-        KeyCode::Char('c') if control => "\x03".into(),
-        KeyCode::Char('d') if control => "\x04".into(),
-        KeyCode::Char('h') if control => "\x08".into(),
-        KeyCode::Char('j' | 'm') if control => "\n".into(),
-        KeyCode::Char(c) => c.to_string(),
-        KeyCode::Enter => "\n".into(),
-        KeyCode::Esc => "\x1b".into(),
-        KeyCode::Backspace => "KEY_BACKSPACE".into(),
-        KeyCode::Up => "KEY_UP".into(),
-        KeyCode::Down => "KEY_DOWN".into(),
-        KeyCode::PageUp => "KEY_PPAGE".into(),
-        KeyCode::PageDown => "KEY_NPAGE".into(),
-        KeyCode::Home => "KEY_HOME".into(),
-        KeyCode::End => "KEY_END".into(),
-        KeyCode::Left => "KEY_LEFT".into(),
-        KeyCode::Right => "KEY_RIGHT".into(),
-        KeyCode::Tab => "\t".into(),
-        _ => return None,
-    })
-}
-
-/// The terminal's size, as curses had it: $COLUMNS and $LINES if they're set, else the
-/// terminal's own, else 80 by 24.
+/// The terminal's size: $COLUMNS and $LINES if they're set, else the terminal's own, else 80 by
+/// 24. The variables first, as curses had it, so a size can be forced.
 fn size() -> (usize, usize) {
     let env = |name: &str| {
         std::env::var(name)
@@ -562,9 +562,9 @@ fn show<'a>(mut picker: Picker<'a>, header: &[String]) -> Result<Picker<'a>> {
                 draw(&mut out, &mut picker, header)?;
                 if let Event::Key(key) = event::read()?
                     && key.kind != KeyEventKind::Release
-                    && let Some(name) = key_name(key)
+                    && let Some(key) = Key::from_event(key)
                 {
-                    picker.key(&name);
+                    picker.key(key);
                 }
             }
             Ok(())
@@ -579,7 +579,25 @@ fn show<'a>(mut picker: Picker<'a>, header: &[String]) -> Result<Picker<'a>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Picker, Row};
+    use super::{Key, Picker, Row};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn keys_from_the_terminal_are_what_the_picker_acts_on() {
+        let key = |code, modifiers| Key::from_event(KeyEvent::new(code, modifiers));
+        let (none, control) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
+        assert_eq!(key(KeyCode::Char('x'), none), Some(Key::Char('x')));
+        assert_eq!(key(KeyCode::Char('c'), control), Some(Key::Interrupt));
+        assert_eq!(key(KeyCode::Char('d'), control), Some(Key::EndOfFile));
+        assert_eq!(key(KeyCode::Char('h'), control), Some(Key::Backspace));
+        assert_eq!(key(KeyCode::Char('m'), control), Some(Key::Enter));
+        assert_eq!(key(KeyCode::Enter, none), Some(Key::Enter));
+        assert_eq!(key(KeyCode::PageDown, none), Some(Key::PageDown));
+        // Not typed as the letter it's on, as it used to be.
+        assert_eq!(key(KeyCode::Char('a'), control), None);
+        assert_eq!(key(KeyCode::Tab, none), None);
+        assert_eq!(key(KeyCode::Left, none), None);
+    }
 
     fn rows(n: usize) -> Vec<Row> {
         (0..n)
@@ -594,15 +612,27 @@ mod tests {
         )
     }
 
-    fn keys(p: &mut Picker, keys: &[&str]) {
+    fn keys(p: &mut Picker, keys: &[Key]) {
         for k in keys {
-            p.key(k);
+            p.key(*k);
+        }
+    }
+
+    /// The key a character stands for in these tests, as a terminal in raw mode sends it.
+    fn typed(c: char) -> Key {
+        match c {
+            '\n' | '\r' => Key::Enter,
+            '\x1b' => Key::Escape,
+            '\x7f' => Key::Backspace,
+            '\x03' => Key::Interrupt,
+            '\x04' => Key::EndOfFile,
+            c => Key::Char(c),
         }
     }
 
     fn chars(p: &mut Picker, text: &str) {
         for c in text.chars() {
-            p.key(&c.to_string());
+            p.key(typed(c));
         }
     }
 
@@ -632,7 +662,7 @@ mod tests {
         let mut p = Picker::new(rows(2), 0, Some(&no), false);
         chars(&mut p, "/x\n");
         assert_eq!(p.footer(), "no");
-        p.key("j");
+        p.key(Key::Char('j'));
         assert_ne!(p.footer(), "no");
     }
 
@@ -640,16 +670,25 @@ mod tests {
     fn a_row_that_expands_to_nothing_leaves_the_cursor_on_the_list() {
         let more = Row::new(vec!["more".into()], None).expand(Vec::new);
         let mut p = Picker::new(vec![row(&["a"], "a"), more], 1, None, false);
-        p.key("\n");
+        p.key(Key::Enter);
         assert_eq!(p.cursor, 0);
-        p.key("\n");
+        p.key(Key::Enter);
         assert_eq!(p.chosen.as_deref(), Some("a"));
     }
 
     #[test]
     fn typing_ignores_keys_that_are_not_characters() {
         let mut p = Picker::new(rows(2), 0, Some(&itself), false);
-        keys(&mut p, &["/", "a", "KEY_LEFT", "\t", "b"]);
+        keys(
+            &mut p,
+            &[
+                Key::Char('/'),
+                Key::Char('a'),
+                Key::Home,
+                Key::End,
+                Key::Char('b'),
+            ],
+        );
         assert_eq!(p.footer(), "/ab   no match; enter takes it as typed");
     }
 
@@ -685,7 +724,7 @@ mod tests {
     #[test]
     fn moving_stops_at_the_ends() {
         let mut p = Picker::new(rows(3), 0, None, false);
-        p.key("k");
+        p.key(Key::Char('k'));
         assert_eq!(p.cursor, 0);
         chars(&mut p, "jjjjj");
         assert_eq!(p.cursor, 2);
@@ -694,11 +733,11 @@ mod tests {
     #[test]
     fn a_page_at_a_time_and_straight_to_the_end() {
         let mut p = Picker::sized(rows(20), 0, None, false, 5);
-        p.key("KEY_NPAGE");
+        p.key(Key::PageDown);
         assert_eq!(p.cursor, 5);
-        p.key("KEY_PPAGE");
+        p.key(Key::PageUp);
         assert_eq!(p.cursor, 0);
-        p.key("G");
+        p.key(Key::Char('G'));
         assert_eq!((p.cursor, p.top), (19, 15));
     }
 
@@ -706,7 +745,7 @@ mod tests {
     fn the_list_scrolls_to_keep_the_cursor_on_screen() {
         let mut p = Picker::sized(rows(20), 15, None, false, 5);
         assert_eq!(p.top, 11);
-        p.key("g");
+        p.key(Key::Char('g'));
         assert_eq!((p.cursor, p.top), (0, 0));
     }
 
@@ -714,10 +753,10 @@ mod tests {
     fn enter_on_an_expanding_row_puts_its_rows_in_its_place() {
         let more = Row::new(vec!["<show local>".into()], None).expand(|| rows(2));
         let mut p = Picker::new(vec![row(&["a"], "a"), more], 1, None, false);
-        p.key("\n");
+        p.key(Key::Enter);
         assert_eq!(p.chosen, None);
         assert_eq!(values(&p), ["a", "0", "1"]);
-        p.key("\n");
+        p.key(Key::Enter);
         assert_eq!(p.chosen.as_deref(), Some("0"));
     }
 
@@ -726,7 +765,7 @@ mod tests {
         let mut p = Picker::new(rows(2), 0, Some(&cannot), false);
         chars(&mut p, "/xy\x7f");
         assert_eq!(p.footer(), "/x   no match; enter takes it as typed");
-        p.key("\n");
+        p.key(Key::Enter);
         assert!(!p.done());
         assert_eq!(p.footer(), "cannot resolve x");
     }
@@ -739,8 +778,8 @@ mod tests {
             (None, "no".to_string())
         };
         let mut p = Picker::new(rows(2), 0, Some(&typed), false);
-        p.key("/");
-        p.key("\n");
+        p.key(Key::Char('/'));
+        p.key(Key::Enter);
         assert_eq!(p.searching, None);
         assert!(asked.borrow().is_empty());
         assert_eq!(
@@ -764,9 +803,9 @@ mod tests {
             p.footer(),
             "/Y   j/k move   enter choose   / edit   esc all rows"
         );
-        p.key("j");
+        p.key(Key::Char('j'));
         assert!(!p.done());
-        p.key("\n");
+        p.key(Key::Enter);
         assert_eq!(p.chosen.as_deref(), Some("o"));
     }
 
@@ -810,14 +849,22 @@ mod tests {
     #[test]
     fn escape_with_every_row_shown_cancels_as_ever() {
         let mut p = Picker::new(rows(2), 0, None, false);
-        p.key("\x1b");
+        p.key(Key::Escape);
         assert!(p.cancelled);
     }
 
     #[test]
     fn backspace_past_the_start_ends_the_search() {
         let mut p = Picker::new(rows(3), 0, None, false);
-        keys(&mut p, &["/", "1", "KEY_BACKSPACE", "KEY_BACKSPACE"]);
+        keys(
+            &mut p,
+            &[
+                Key::Char('/'),
+                Key::Char('1'),
+                Key::Backspace,
+                Key::Backspace,
+            ],
+        );
         assert_eq!(p.searching, None);
         assert_eq!(p.rows.len(), 3);
     }
@@ -827,7 +874,7 @@ mod tests {
         let mut p = Picker::new(rows(2), 0, None, false);
         chars(&mut p, "/zz");
         assert_eq!(p.footer(), "/zz   no match");
-        p.key("\n");
+        p.key(Key::Enter);
         assert!(!p.done());
     }
 
@@ -868,7 +915,7 @@ mod tests {
     #[test]
     fn checkboxes_have_no_search() {
         let mut p = Picker::new(rows(2), 0, None, true);
-        p.key("/");
+        p.key(Key::Char('/'));
         assert_eq!(p.searching, None);
     }
 
@@ -879,7 +926,7 @@ mod tests {
         list.extend(rows(2));
         let typed = |text: &str| (Some(format!("new:{text}")), String::new());
         let mut p = Picker::new(list, 0, Some(&typed), false);
-        p.key("\n");
+        p.key(Key::Enter);
         assert_eq!(p.footer(), "new branch: ");
         chars(&mut p, "x\n");
         assert_eq!(p.chosen.as_deref(), Some("new:x"));

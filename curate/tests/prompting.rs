@@ -117,7 +117,7 @@ mod prompting {
 
     /// One way of asking, not a second one kept alive for dumb terminals.
     #[test]
-    fn a_terminal_curses_cannot_drive_is_no_terminal_at_all() {
+    fn a_dumb_terminal_is_no_terminal_at_all() {
         let (t, _) = set_up();
         let out = t.on_a_terminal_with(&["read"], &[], "dumb", &[]);
         assert!(out.contains("curate start --from"), "{out}");
@@ -125,7 +125,7 @@ mod prompting {
     }
 }
 
-/// The base as a list to move through, on a terminal curses can drive.
+/// The base as a list to move through, on a terminal that can show one.
 mod picking {
     use super::harness::Case;
 
