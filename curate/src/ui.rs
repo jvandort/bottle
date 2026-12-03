@@ -37,14 +37,20 @@ pub fn uninterrupted<T>(f: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Where this branch left the line it came from, if that can be worked out: (base, the name of
-/// the line, its tip).
+/// Where this branch left the line it came from, if that can be worked out: (base, the line, its
+/// tip).
+///
+/// The merge base nearest the branch's tip wins, so a main that's ahead of origin/main, with the
+/// branch on top of it, is the guess rather than the older origin/main. On a tie the earlier
+/// candidate wins: the upstream, then origin's, then the local mainlines.
 ///
 /// Only ever a suggestion, offered as the default answer and never taken silently, since where
 /// the clean line starts decides what there is to review.
 pub fn default_base(repo: &Repo, head: &str) -> Option<(String, String, String)> {
     let mine = repo.objects.rev(head);
     let upstream = format!("{}@{{upstream}}", short(head));
+    let mut best: Option<(u64, String, &str, String)> = None;
+    let mut seen = BTreeSet::new();
     for candidate in [
         upstream.as_str(),
         "origin/HEAD",
@@ -56,25 +62,35 @@ pub fn default_base(repo: &Repo, head: &str) -> Option<(String, String, String)>
         let Some(other) = repo.objects.rev(candidate) else {
             continue;
         };
-        if Some(&other) == mine.as_ref() {
+        // Several names for one commit (origin/HEAD and origin/main, say) are one candidate.
+        if Some(&other) == mine.as_ref() || !seen.insert(other.clone()) {
             continue;
         }
         let found = repo.git(["merge-base", head, candidate]).run();
         if !found.ok() {
             continue;
         }
-        // The name a person would recognise, which `wip@{upstream}` isn't.
-        let name = repo
-            .git(["rev-parse", "--abbrev-ref", candidate])
-            .out_anyway();
-        let name = if name.is_empty() {
-            candidate.to_string()
-        } else {
-            name
-        };
-        return Some((found.trimmed(), name, other));
+        let base = found.trimmed();
+        let distance: u64 = repo
+            .git(["rev-list", "--count", &format!("{base}..{head}")])
+            .out_anyway()
+            .parse()
+            .unwrap_or(u64::MAX);
+        if best.as_ref().is_none_or(|(d, ..)| distance < *d) {
+            best = Some((distance, base, candidate, other));
+        }
     }
-    None
+    let (_, base, candidate, other) = best?;
+    // The name a person would recognise, which `wip@{upstream}` isn't.
+    let name = repo
+        .git(["rev-parse", "--abbrev-ref", candidate])
+        .out_anyway();
+    let name = if name.is_empty() {
+        candidate.to_string()
+    } else {
+        name
+    };
+    Some((base, name, other))
 }
 
 /// The best guess in words.

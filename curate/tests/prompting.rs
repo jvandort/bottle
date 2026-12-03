@@ -52,6 +52,23 @@ mod prompting {
         assert_eq!(t.repo.git(&["rev-parse", "curate/wip"]), base);
     }
 
+    /// origin/main is tried first, but main is ahead of it and the branch is on main, so main's
+    /// merge base is the nearer one and the better guess.
+    #[test]
+    fn a_main_ahead_of_origin_main_is_the_guess() {
+        let t = Case::new();
+        let base = t.make_base();
+        t.repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+        t.repo.write("f.txt", "ONE\ntwo\nthree\n");
+        let mine = t.repo.commit_all("on main, not pushed");
+        t.repo.git(&["branch", "main", &mine]);
+        t.repo.write("f.txt", "ONE\nTWO\nthree\n");
+        t.repo.commit_all("their work");
+        let out = t.on_a_terminal(&["start"], &["\r", "\r"]);
+        assert!(out.contains("Suggested: 'main'"), "{out}");
+        assert_eq!(t.repo.git(&["rev-parse", "curate/wip"]), mine);
+    }
+
     /// Not on the first-parent line, so it goes at the end of the list, with its own subject,
     /// not the last one the list happened to read.
     #[test]
