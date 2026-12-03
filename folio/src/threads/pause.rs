@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::bottles::State;
@@ -94,7 +95,8 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
 /// it to (folio serve's, when the agent's been quiet a while: serve/idle.rs): whether it was
 /// taken, or put off (the agent didn't say it was ready in time, or said something else). One with
 /// no session to ask is taken. Claude goes on running: its archive is taken last, so whatever it
-/// writes as it finishes its answer has the most time to be written.
+/// writes as it finishes its answer has the most time to be written, and tried again if tar saw it
+/// change (archive_claude).
 pub fn snapshot_idle(
     engine: &Engine,
     repo: &Repo,
@@ -143,7 +145,7 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
             &sh(work_script(&workdir(engine, thread)?)),
             &work,
         )?;
-        engine.run_to_file(&thread.bottle, &sh(snapshots::claude_out()), &claude)?;
+        archive_claude(engine, thread, &claude)?;
         snapshots::check(&claude)?;
         archived.push((snapshots::CLAUDE_ARCHIVE, Content::Move(claude)));
         archived.push((snapshots::WORK, Content::Move(work)));
@@ -151,6 +153,31 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     })();
     let _ = fs::remove_dir_all(&staging);
     saved
+}
+
+/// How many times Claude's archive is tried, and how long apart.
+const CLAUDE_TRIES: u32 = 4;
+const CLAUDE_RETRY: Duration = Duration::from_secs(2);
+
+/// Claude's archive, in `path`. Claude may still be finishing the turn that answered the ask, and
+/// writing its transcript as tar reads it. tar then exits 1 ("file changed as we read it"), so
+/// that's tried again a little later, a few times. Any other failure isn't.
+fn archive_claude(engine: &Engine, thread: &Thread, path: &Path) -> Result<(), String> {
+    let mut tried = 1;
+    loop {
+        match engine.run_to_file(&thread.bottle, &sh(snapshots::claude_out()), path) {
+            Err(e) if e.code == Some(1) && tried < CLAUDE_TRIES => {
+                crate::log::log!(
+                    "threads",
+                    "{}: Claude's archive failed, trying again: {e}",
+                    thread.name
+                );
+                std::thread::sleep(CLAUDE_RETRY);
+                tried += 1;
+            }
+            done => return done.map_err(String::from),
+        }
+    }
 }
 
 /// Why the agent's asked to get ready: a pause the user asked for, which waits as long as it

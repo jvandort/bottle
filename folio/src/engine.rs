@@ -172,19 +172,29 @@ impl Engine {
         Ok(ran)
     }
 
-    /// Run a command in the bottle with its stdout, bytes and all, going to `path`.
-    pub fn run_to_file(&self, name: &str, argv: &[String], path: &Path) -> Result<(), String> {
-        let command = self.command(name, argv, false)?;
+    /// Run a command in the bottle with its stdout, bytes and all, going to `path`. Its stderr is
+    /// kept until it ends: a failure says the last of it, and a success shows it as it was said.
+    pub fn run_to_file(&self, name: &str, argv: &[String], path: &Path) -> Result<(), Failed> {
+        let line = self.command(name, argv, false)?;
         let out = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let status = status_of(
-            Command::new(&command[0])
-                .args(&command[1..])
-                .stdin(Stdio::null())
-                .stdout(out),
-        )?;
-        if !status.success() {
-            return Err(failed(name, argv, status.code().unwrap_or(-1)));
+        let mut command = Command::new(&line[0]);
+        command
+            .args(&line[1..])
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(Stdio::piped());
+        crate::interrupt::guard(&mut command)?;
+        let output = command.output().map_err(|e| format!("{}: {e}", line[0]))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            crate::interrupt::check()?;
+            let code = output.status.code().unwrap_or(-1);
+            return Err(Failed {
+                code: Some(code),
+                message: saying(failed(name, argv, code), &stderr),
+            });
         }
+        eprint!("{stderr}");
         Ok(())
     }
 
@@ -312,6 +322,51 @@ impl Engine {
 /// That a command in a bottle failed; what it said, it said on stderr.
 fn failed(name: &str, argv: &[String], code: i32) -> String {
     format!("`{}` in {name} failed (exit {code})", argv[0])
+}
+
+/// `message`, and the last lines `stderr` said, if it said any, on the same line.
+fn saying(message: String, stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return message;
+    }
+    format!(
+        "{message}: {}",
+        lines[lines.len().saturating_sub(3)..].join(" / ")
+    )
+}
+
+/// A command in a bottle that didn't succeed: its exit code, if it ran to one, and what to say.
+#[derive(Debug)]
+pub struct Failed {
+    pub code: Option<i32>,
+    message: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// It never ran to an exit: it couldn't start, or folio was interrupted.
+impl From<String> for Failed {
+    fn from(message: String) -> Self {
+        Failed {
+            code: None,
+            message,
+        }
+    }
+}
+
+impl From<Failed> for String {
+    fn from(failed: Failed) -> Self {
+        failed.message
+    }
 }
 
 /// A path here, as bottle-cli's cp takes it: a colon in a relative path would name a machine.

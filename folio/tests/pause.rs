@@ -740,6 +740,42 @@ fn a_snapshot_that_doesnt_read_back_whole_deletes_nothing() {
 }
 
 #[test]
+fn claudes_archive_is_tried_again_while_tar_sees_it_change() {
+    let f = started();
+    let out = f.with(
+        &["pause", "fix-it"],
+        &[
+            ("FAKE_CLI_CHANGED", "cd \"$HOME/.claude\" && tar -czf"),
+            ("FAKE_CLI_CHANGED_TIMES", "2"),
+        ],
+    );
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(fs::metadata(slot(&f).join(CLAUDE_ARCHIVE)).is_ok());
+}
+
+#[test]
+fn claudes_archive_gives_up_saying_what_tar_said() {
+    let f = started();
+    let out = f.with(
+        &["pause", "fix-it"],
+        &[
+            ("FAKE_CLI_CHANGED", "cd \"$HOME/.claude\" && tar -czf"),
+            ("FAKE_CLI_CHANGED_TIMES", "4"),
+        ],
+    );
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains(&format!(
+            "`sh` in {} failed (exit 1): tar: ./projects/x.jsonl: file changed as we read it",
+            f.bottle("fix-it")
+        )),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(state(&f), "running");
+}
+
+#[test]
 fn a_resume_that_fails_leaves_it_paused() {
     let f = started();
     f.ok(&["pause", "fix-it"]);

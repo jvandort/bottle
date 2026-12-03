@@ -23,7 +23,8 @@
 //! look like bottle-cli's, `bottle-cli: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
 //! $FAKE_CLI_SLOW_SECONDS (default 30), to be interrupted. An exec whose command has
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
-//! 3.
+//! 3. One with $FAKE_CLI_CHANGED in it fails as tar does on a file that changes as it reads it,
+//! the first $FAKE_CLI_CHANGED_TIMES times (1 unless set), then runs.
 
 use std::env;
 use std::fs;
@@ -661,6 +662,20 @@ fn exec(name: &str, rest: &[String]) -> ExitCode {
     }
     if has("FAKE_CLI_FAIL_EXEC") {
         return ExitCode::from(3);
+    }
+    if has("FAKE_CLI_CHANGED") {
+        let times: u64 = env::var("FAKE_CLI_CHANGED_TIMES")
+            .ok()
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(1);
+        let mut state = State::open();
+        let changed = state.value["changed"].as_u64().unwrap_or(0);
+        if changed < times {
+            state.value["changed"] = json!(changed + 1);
+            state.save();
+            eprintln!("tar: ./projects/x.jsonl: file changed as we read it");
+            return ExitCode::from(1);
+        }
     }
     let paths = Paths::of(name, &machine);
     match step {
