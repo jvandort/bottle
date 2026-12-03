@@ -535,13 +535,17 @@ impl Repo {
         let active = self.session();
         let mode = self.mode();
         let expected = self.expected_head(active.as_ref(), mode);
-        if active.is_some() && expected.as_ref().is_none_or(|expected| self.on(expected)) {
+        // Read once. Nothing here moves HEAD, and asking git again for every session made a
+        // process per branch, about 0.4s with a couple of dozen reviews on record.
+        let head = self.head();
+        let on = |branch: &str| head.as_deref() == Some(branch);
+        if active.is_some() && expected.as_deref().is_none_or(on) {
             return Ok(());
         }
         for session in self.sessions() {
-            let mode = if self.on(&session.clean) {
+            let mode = if on(&session.clean) {
                 Mode::Read
-            } else if self.on(&session.working) {
+            } else if on(&session.working) {
                 Mode::Write
             } else {
                 continue;
