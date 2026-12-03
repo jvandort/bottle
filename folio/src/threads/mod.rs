@@ -18,6 +18,9 @@
 //! the next snapshot, made whole, takes its place (store.rs's slots). With a bottle, it's what the
 //! thread was when it was taken, and the bottle has what's happened since.
 //!
+//! A thread can be archived (archive.rs), paused or missing: kept as it is, but out of reach by name
+//! until it's unarchived. Only creating one of its name says it's there.
+//!
 //! A thread can have a sidecar (`folio sidecar configure`): a bottle of a spec of its own, on a
 //! runner of its own, `<thread's bottle>-sidecar`, with the thread's repos, fetch-only, which the
 //! thread's bottle reaches as `ssh sidecar`. It's scratch: made just before the thread's bottle is,
@@ -32,6 +35,7 @@
 use crate::notes;
 use crate::repos::Repo;
 
+mod archive;
 mod lifecycle;
 mod pause;
 mod record;
@@ -40,15 +44,16 @@ mod sidecar;
 mod state;
 mod takeover;
 
+pub use archive::{archive, unarchive};
 pub use lifecycle::{
     create, delete, delete_branch, delete_left_notes, left_notes, rename, set_settings, unmerged,
 };
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
-    Settings, Thread, all, exists, is_name, load, notes_dir, sidecar_base, snapshot_size,
+    Settings, Thread, all, archived, exists, is_name, load, notes_dir, sidecar_base, snapshot_size,
     snapshot_taken,
 };
-use record::{directory, save, snapshot};
+use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, copy, exec};
 pub use sidecar::{set_sidecar, sidecar_shell};
 pub use state::{last_active, recent, states};

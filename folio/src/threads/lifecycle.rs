@@ -17,7 +17,7 @@ use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
 use super::{
     Settings, Thread, WORKSPACE, directory, exists, is_name, mounts, notes_dir, runner_of, save,
-    sidecar_base,
+    sidecar_base, taken,
 };
 
 /// The paths of the mounts the thread's bottle has, as bottle has them -- a bottle made before this
@@ -64,10 +64,12 @@ pub fn create(
             notes::REPO_STORE
         ));
     }
-    if store::current_slot(&directory(repo, name)).is_some() {
-        return Err(format!(
-            "thread {name} already exists; attach with `folio claude {name}`"
-        ));
+    if let Some(taken) = taken(repo, name) {
+        return Err(if exists(repo, name) {
+            format!("{taken}; attach with `folio claude {name}`")
+        } else {
+            taken
+        });
     }
     let thread = Thread {
         name: name.into(),
@@ -84,6 +86,7 @@ pub fn create(
             ..Settings::default()
         },
         sidecar: None,
+        archived: None,
     };
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
@@ -343,8 +346,8 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
             notes::REPO_STORE
         ));
     }
-    if store::current_slot(&directory(repo, new)).is_some() {
-        return Err(format!("thread {new} already exists"));
+    if let Some(taken) = taken(repo, new) {
+        return Err(taken);
     }
     if thread.broker {
         return Err("the broker is called the broker".into());
@@ -503,8 +506,11 @@ pub fn left_notes(repo: &Repo) -> Vec<(String, PathBuf)> {
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = notes_dir(repo, &name);
-            (is_name(&name) && path.join(".git").exists() && !exists(repo, &name))
-                .then_some((name, path))
+            // An archived thread's are its own, still.
+            (is_name(&name)
+                && path.join(".git").exists()
+                && store::current_slot(&directory(repo, &name)).is_none())
+            .then_some((name, path))
         })
         .collect();
     found.sort();
@@ -514,7 +520,7 @@ pub fn left_notes(repo: &Repo) -> Vec<(String, PathBuf)> {
 /// Delete the notes deleted thread `name` left in `repo`, and its directory with them. Refused if
 /// there's a thread of the name again: they're its.
 pub fn delete_left_notes(repo: &Repo, name: &str) -> Result<(), String> {
-    if exists(repo, name) {
+    if store::current_slot(&directory(repo, name)).is_some() {
         return Err(format!("{name} is a thread again, and its notes are its"));
     }
     let notes = notes_dir(repo, name);
@@ -526,7 +532,7 @@ pub fn delete_left_notes(repo: &Repo, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn now() -> f64 {
+pub(super) fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

@@ -347,7 +347,13 @@ pub(super) fn menu(engine: &Engine) -> Outcome {
 pub(super) fn notes_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let repo = current()?;
     let name = match arg(matches, "thread") {
-        Some(name) => name.to_string(), // a deleted thread's notes too
+        // A deleted thread's notes too, but not an archived one's: nothing reaches it by name.
+        Some(name) if threads::archived(&repo)?.iter().any(|t| t.name == name) => {
+            return Err(format!(
+                "thread {name} is archived; `folio unarchive {name}` brings it back"
+            ));
+        }
+        Some(name) => name.to_string(),
         None => match thread_of(engine, matches, &repo, "notes", false)? {
             Some(thread) => thread.name,
             None => return Ok(0),
@@ -373,6 +379,29 @@ pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     )?;
     println!(
         "Renamed thread {old} to {name}. Its branches: git fetch bottle/{name}; resume it with: folio claude {name}",
+        name = thread.name
+    );
+    Ok(0)
+}
+
+pub(super) fn archive(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let repo = current()?;
+    let Some(thread) = thread_of(engine, matches, &repo, "archive", false)? else {
+        return Ok(0);
+    };
+    threads::archive(engine, &repo, &thread)?;
+    println!(
+        "Archived thread {name}. Bring it back with: folio unarchive {name}",
+        name = thread.name
+    );
+    Ok(0)
+}
+
+pub(super) fn unarchive(matches: &ArgMatches) -> Outcome {
+    let repo = current()?;
+    let thread = threads::unarchive(&repo, arg(matches, "thread").unwrap())?;
+    println!(
+        "Unarchived thread {name}. Its branches: git fetch bottle/{name}; resume it with: folio claude {name}",
         name = thread.name
     );
     Ok(0)

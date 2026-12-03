@@ -60,7 +60,8 @@ never clashes. The repo key is the repo's name and a hash of its path.
 A thread is **running**; **stopped**, its VM stopped with the disk intact (a
 crash, a restart); **paused**, its bottle deleted and a snapshot kept; or
 **missing**, its bottle gone with no snapshot, leaving only what's in its
-lane. Attaching to a stopped thread starts it, and to a paused one resumes it
+lane. A paused or missing thread can be **archived** (see Archiving).
+Attaching to a stopped thread starts it, and to a paused one resumes it
 in a new bottle. Either way only running processes are lost.
 
 ## Notes
@@ -194,6 +195,19 @@ nothing, and the next attach asks again; one whose thread has nothing newer than
 it (no bottle, and no snapshot since) is kept unasked, and one whose thread
 can't be found (its repo moved, or it was deleted) is asked about as that. The
 runner's other bottles are untouched: once it's attached they're used as before.
+
+## Archiving
+
+`folio archive THREAD` puts away a paused thread you think you're done with,
+and keeps all of it: its snapshot, its notes, and its lane. From then on it's
+out of reach. `folio list`, the thread picker, and every command that takes a
+thread leave it out, and the menu lists it last, under Archived, where `x`
+still opens its notes. Its `bottle/<thread>` remote goes, so a fetch of every
+remote (curate's, say) leaves it alone, though its namespaces stay in your
+repo. Its proposals to the shared notes stay proposed, as a deleted thread's
+do. A new thread can't take its name, and is told there's an archived one.
+`folio unarchive THREAD` brings it back as it was, paused, with its remote and
+the upstreams of your branches that tracked it.
 
 ## Runners
 

@@ -4,7 +4,8 @@ use admin::{auth_list, auth_remove, auth_set, repo_list, runner_command, serve_s
 use commands::command;
 use configure::{configure, sidecar_configure, sidecar_remove, sidecar_shell};
 use thread_commands::{
-    attach, broker_command, cp, delete, exec, list, menu, new, notes_command, pause, rename,
+    archive, attach, broker_command, cp, delete, exec, list, menu, new, notes_command, pause,
+    rename, unarchive,
 };
 
 use std::process::ExitCode;
@@ -63,6 +64,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "pause" => pause(engine, sub),
         "notes" => notes_command(engine, sub),
         "rename" => rename(engine, sub),
+        "archive" => archive(engine, sub),
+        "unarchive" => unarchive(sub),
         "list" => list(engine),
         "delete" => delete(engine, sub),
         "configure" => configure(engine, sub),

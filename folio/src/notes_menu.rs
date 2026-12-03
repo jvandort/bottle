@@ -297,7 +297,7 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
 }
 
 /// A repo's view: up to the global, its shared notes and what its threads propose to them, its
-/// threads to go into, and what its deleted threads left.
+/// threads to go into, what its deleted threads left, and its archived threads.
 fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let view = View::Repo(repo.clone());
     let waiting = review::global_store().waiting()?.len();
@@ -338,6 +338,26 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     if !left.is_empty() {
         items.push(Item::Heading("Left by deleted threads".into()));
         items.extend(left);
+    }
+    // Last, out of the way: there's nothing to go into, only their notes to read.
+    let archived = threads::archived(repo)?;
+    if !archived.is_empty() {
+        items.push(Item::Heading("Archived".into()));
+        let width = archived
+            .iter()
+            .map(|t| t.name.chars().count())
+            .max()
+            .unwrap_or(0);
+        for thread in archived {
+            let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
+            let label = format!("{:<width$}  archived {}", thread.name, ago(when));
+            let path = threads::notes_dir(repo, &thread.name);
+            items.push(if path.join(".git").exists() {
+                Item::Open { label, path }
+            } else {
+                Item::Note(label)
+            });
+        }
     }
     Ok(items)
 }

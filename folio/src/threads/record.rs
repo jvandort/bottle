@@ -86,6 +86,20 @@ pub struct Thread {
     pub settings: Settings,
     /// Its sidecar, if it has one: a runner of its own, always.
     pub sidecar: Option<Settings>,
+    /// Set while it's archived (see archive.rs): out of reach by name, until it's unarchived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<Archived>,
+}
+
+/// What archiving a thread put away, to give back when it's unarchived.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Archived {
+    /// When, in seconds since the epoch.
+    pub when: f64,
+    /// Your branches that tracked its remote, and the branch of it each tracked (its `merge`), as
+    /// removing the remote forgets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracking: Vec<(String, String)>,
 }
 
 impl Thread {
@@ -108,8 +122,26 @@ pub(super) fn directory(repo: &Repo, name: &str) -> PathBuf {
     repo.directory().join(name)
 }
 
+/// Whether there's a thread of the name: not an archived one, which nothing reaches by name.
 pub fn exists(repo: &Repo, name: &str) -> bool {
-    is_name(name) && store::current_slot(&directory(repo, name)).is_some()
+    recorded(repo, name).is_some_and(|t| t.archived.is_none())
+}
+
+/// The thread of the name, archived or not; None if there's none.
+pub(super) fn recorded(repo: &Repo, name: &str) -> Option<Thread> {
+    let slot = store::current_slot(&directory(repo, name)).filter(|_| is_name(name))?;
+    read(&slot).ok()
+}
+
+/// Why `name` can't be a new thread's, if there's a thread of it already: archived or not.
+pub(super) fn taken(repo: &Repo, name: &str) -> Option<String> {
+    store::current_slot(&directory(repo, name))?;
+    Some(match recorded(repo, name) {
+        Some(Thread {
+            archived: Some(_), ..
+        }) => format!("there's an archived thread {name}: `folio unarchive {name}` brings it back"),
+        _ => format!("thread {name} already exists"),
+    })
 }
 
 pub(super) fn read(slot: &Path) -> Result<Thread, String> {
@@ -137,11 +169,33 @@ pub fn load(repo: &Repo, name: &str) -> Result<Thread, String> {
             }
         ));
     };
-    read(&slot)
+    let thread = read(&slot)?;
+    if thread.archived.is_some() {
+        return Err(format!(
+            "thread {name} is archived; `folio unarchive {name}` brings it back"
+        ));
+    }
+    Ok(thread)
 }
 
-/// The repo's threads, by name.
+/// The repo's threads, by name: not the archived ones.
 pub fn all(repo: &Repo) -> Result<Vec<Thread>, String> {
+    Ok(every(repo)?
+        .into_iter()
+        .filter(|t| t.archived.is_none())
+        .collect())
+}
+
+/// The repo's archived threads, by name.
+pub fn archived(repo: &Repo) -> Result<Vec<Thread>, String> {
+    Ok(every(repo)?
+        .into_iter()
+        .filter(|t| t.archived.is_some())
+        .collect())
+}
+
+/// Every thread of the repo's, archived or not, by name.
+fn every(repo: &Repo) -> Result<Vec<Thread>, String> {
     let mut threads = Vec::new();
     for entry in fs::read_dir(repo.directory())
         .into_iter()
@@ -255,6 +309,10 @@ mod tests {
                 runner: Some("box".into()),
                 memory: Some("32G".into()),
                 ..Settings::default()
+            }),
+            archived: Some(Archived {
+                when: 2.5,
+                tracking: vec![("mine".into(), "refs/heads/genie/t-1".into())],
             }),
         };
         assert_eq!(
