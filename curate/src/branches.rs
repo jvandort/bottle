@@ -228,13 +228,18 @@ pub fn local_for(repo: &Repo, reference: &str, again: Option<&str>) -> Result<(S
         // Yours is ahead: keep it.
         return Ok((local.clone(), local));
     }
+    // The merge, not the local branch's name: given that, curate would take the branch as it is
+    // and leave what the remote has out.
     let then = again
-        .map(|again| format!(", then `{again} {}`", short(&local)))
+        .map(|again| format!(", then run `{again} {}` again", short(reference)))
         .unwrap_or_default();
     Err(Refused(format!(
-        "{} and {} have diverged. Sort that out first{then}.",
+        "{} and {} have diverged, so each has commits the other doesn't. Merge them first with \
+         `git switch {} && git merge {}`{then}.",
         named(&local),
-        named(reference)
+        named(reference),
+        short(&local),
+        short(reference)
     )))
 }
 

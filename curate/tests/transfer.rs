@@ -267,7 +267,14 @@ mod transfer {
         f.t.repo.git(&["update-ref", "refs/heads/feature-2", &mine]);
         let result = f.t.repo.curate(&["transfer", "agent/feature-2"]);
         assert_eq!(result.code, 1);
-        assert!(result.stderr.contains("diverged"), "{}", result.stderr);
+        assert!(
+            result.stderr.contains(
+                "Merge them first with `git switch feature-2 && git merge agent/feature-2`, \
+                 then run `curate transfer agent/feature-2` again."
+            ),
+            "{}",
+            result.stderr
+        );
     }
 
     #[test]
