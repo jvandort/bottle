@@ -341,13 +341,21 @@ fn http_backend(
     });
     let output = child.wait_with_output().ok()?;
     let _ = feeding.join();
-    if !output.status.success() && output.stdout.is_empty() {
+    if !output.status.success() {
+        // Once it has said its headers, a failure goes to the client as a 200 whose body stops
+        // short, and the client can only say what it didn't get ("expected 'packfile'"). Why it
+        // failed is in its stderr, so that's logged either way.
         log!(
             "bottle.egress",
-            "git http-backend failed: {}",
+            "git http-backend failed ({}, {} bytes out) on {} {path_info}: {}",
+            output.status,
+            output.stdout.len(),
+            head.method,
             String::from_utf8_lossy(&output.stderr).trim()
         );
-        return None;
+        if output.stdout.is_empty() {
+            return None;
+        }
     }
     Some(output.stdout)
 }
