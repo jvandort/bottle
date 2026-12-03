@@ -123,15 +123,17 @@ agent's commits, and deleted from the thread's lane. What's accepted is the
 commit you were shown: if the thread pushed to it since, nothing is, and you
 read it again. One whose review you began with `c` is accepted from that
 review. `c` begins its review in
-curate instead, then leaves folio and says where to carry it on with your own
-tools, with the `cd` to get there if it isn't where you are. A review you left
-unfinished is paused, not lost. It needs `curate` on your PATH (`bin/curate`
-here). On any notes, a thread's included, `x` opens them in Obsidian, as netrw
-opens a file with the system's app, and `!` gives you a shell there in folio's
-place, so leaving the shell is leaving folio, and a shell is never nested under
-a menu you can't see. `R` renames a thread, as `folio rename` does, so a paused
-one only. `c` on a thread's branch begins (or goes back to) curate's review of
-it in your repo, and leaves folio, as for a proposal. curate asks where it starts, from the branch's history, where
+curate instead, then leaves folio, for you to carry it on with your own tools in
+your own shell, which is moved to the review if `bin/shell.sh` is sourced (see
+[Install](../README.md#install)). A review you left unfinished is paused, not
+lost. It needs `curate` on your PATH, as `bin/shell.sh` has it. On any notes, a
+thread's included, `x` opens them in Obsidian, as netrw opens a file with the
+system's app, and `!` leaves folio with your shell moved there. A program can't
+move the shell it was started from, so `!` is only there when `bin/shell.sh`'s
+function is, to do it once folio's gone. `R` renames a thread, as `folio
+rename` does, so a paused one only. `c` on a thread's branch begins (or goes
+back to) curate's review of it in your repo, and leaves folio, as for a
+proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
 one ends. `D` on a thread's branch deletes it
 from the thread's lane, as `curate integrate` does, leaving the agent's own

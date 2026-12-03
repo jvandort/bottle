@@ -207,8 +207,8 @@ pub enum Action {
     Review(Proposal),
     Open(PathBuf),
     Delete(Left),
-    /// A shell in the notes there.
-    Shell(PathBuf),
+    /// Your shell moved to the notes there, once folio's gone.
+    Cd(PathBuf),
     Go(View),
     /// A thread renamed, as `folio rename`: the repo, and the thread.
     Rename(Repo, String),
@@ -497,6 +497,9 @@ pub struct Menu {
     state: ListState,
     /// What the last action came to.
     pub status: String,
+    /// Whether leaving can move your shell to a directory, folio.sh's function being there to:
+    /// `!` is offered only then.
+    pub moves: bool,
 }
 
 impl Menu {
@@ -511,6 +514,7 @@ impl Menu {
             page: 20,
             state: ListState::default(),
             status: String::new(),
+            moves: false,
         };
         // The first row that isn't to another view, if there's one: what's here comes first.
         let first = menu
@@ -736,9 +740,9 @@ impl Menu {
                             ..
                         }),
                     ) => Action::Rename(repo.clone(), thread.clone()),
-                    (KeyCode::Char('!'), Some(item)) => item
+                    (KeyCode::Char('!'), Some(item)) if self.moves => item
                         .notes()
-                        .map_or(Action::Nothing, |path| Action::Shell(path.to_path_buf())),
+                        .map_or(Action::Nothing, |path| Action::Cd(path.to_path_buf())),
                     (KeyCode::Enter, Some(Item::Go { view, .. })) => Action::Go(view.clone()),
                     _ => Action::Nothing,
                 };
@@ -913,12 +917,12 @@ impl Menu {
                 ("d", "diff, then accept"),
                 ("c", "review in curate"),
                 ("x", "open"),
-                ("!", "shell"),
+                ("!", "cd there"),
                 ("q", "quit"),
             ],
             Some(Item::Left(_)) => &[
                 ("x", "open in Obsidian"),
-                ("!", "shell"),
+                ("!", "cd there"),
                 ("D", "delete"),
                 ("q", "quit"),
             ],
@@ -928,7 +932,7 @@ impl Menu {
             Some(Item::Go { path: Some(_), .. }) => &[
                 ("enter", "go into"),
                 ("x", "Obsidian"),
-                ("!", "shell"),
+                ("!", "cd there"),
                 ("R", "rename"),
                 ("q", "quit"),
             ],
@@ -940,11 +944,12 @@ impl Menu {
                 ("-", "go up"),
                 ("q", "quit"),
             ],
-            Some(_) => &[("x", "open in Obsidian"), ("!", "shell"), ("q", "quit")],
+            Some(_) => &[("x", "open in Obsidian"), ("!", "cd there"), ("q", "quit")],
             None => &[("q", "quit")],
         };
         let mut spans = vec![Span::from(" ")];
-        for (n, (key, what)) in keys.iter().enumerate() {
+        let keys = keys.iter().filter(|(key, _)| self.moves || *key != "!");
+        for (n, (key, what)) in keys.enumerate() {
             if n > 0 {
                 spans.push(Span::from("  ·  ").dark_gray());
             }
@@ -1024,37 +1029,21 @@ fn diff_then_accept(p: &Proposal) -> String {
     review::accept(p, &read).unwrap_or_else(shown)
 }
 
-/// Where to carry on a review begun in `path`: there, and how to get there from here if it isn't
-/// where you are.
-fn carry_on(what: &str, path: &Path) -> String {
-    let here = std::env::current_dir().ok();
-    let there = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if here.and_then(|h| h.canonicalize().ok()).as_ref() == Some(&there) {
-        format!("Reviewing {what}. Carry it on here with curate.")
-    } else {
-        format!(
-            "Reviewing {what}. Carry it on with curate in {0}:\n  cd {1}",
-            path.display(),
-            crate::shell::quote(&path.to_string_lossy())
-        )
-    }
-}
-
 /// Begin (or go back to) curate's review of a proposal, in its store, for you to carry on with
-/// once the menu's gone.
-fn review_proposal(p: &Proposal) -> Result<String, String> {
+/// once folio's gone: where.
+fn review_proposal(p: &Proposal) -> Result<(String, PathBuf), String> {
     review::begin_review(p)?;
-    Ok(carry_on(
-        &format!("{} from {}", p.branch, p.thread),
-        &p.store.path,
+    Ok((
+        format!("{} from {}", p.branch, p.thread),
+        p.store.path.clone(),
     ))
 }
 
 /// Begin (or go back to) curate's review of a thread's branch in its repo, for you to carry on
-/// with once the menu's gone.
-fn review_branch(repo: &Repo, thread: &str, branch: &str) -> Result<String, String> {
+/// with once folio's gone: where.
+fn review_branch(repo: &Repo, thread: &str, branch: &str) -> Result<(String, PathBuf), String> {
     review::begin_branch_review(repo, thread, branch)?;
-    Ok(carry_on(&format!("{branch} from {thread}"), &repo.path))
+    Ok((format!("{branch} from {thread}"), repo.path.clone()))
 }
 
 /// The notes at `path` made, if they're a shared store no thread has made yet. Any other notes
@@ -1108,14 +1097,15 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
     }
 }
 
-/// Your shell in `path`, in place of folio: leaving it is leaving folio, so a shell is never
-/// nested in a menu that's out of sight. Returns only if the shell couldn't be run.
-fn shell_in(path: &Path) -> String {
-    use std::os::unix::process::CommandExt;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
-    println!("A shell in {}.", path.display());
-    let e = std::process::Command::new(&shell).current_dir(path).exec();
-    format!("{shell}: {e}")
+/// The file folio.sh's function reads, once folio's gone, for where to move your shell to.
+const CD_FILE: &str = "FOLIO_CD_FILE";
+
+/// Have your shell moved to `path` once folio's gone, by folio.sh's function.
+fn cd_to(path: &Path) -> Result<(), String> {
+    let file =
+        std::env::var_os(CD_FILE).ok_or("folio.sh's function isn't there to move your shell")?;
+    std::fs::write(&file, path.as_os_str().as_encoded_bytes())
+        .map_err(|e| format!("{}: {e}", Path::new(&file).display()))
 }
 
 /// Delete what a deleted thread left, once its name's typed.
@@ -1151,14 +1141,16 @@ fn open(path: &Path) -> String {
 
 /// Show the menu on this terminal until it's left.
 ///
-/// `c` and `!` leave it too: what they hand you is carried on outside folio, not in a shell
-/// under a menu you can't see.
+/// `c` and `!` leave it too, for what they hand you to be carried on in your own shell, not one
+/// under a menu you can't see: moved there, if folio.sh's function is there to (else `!` isn't
+/// offered).
 pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut view = View::starting(current);
     let viewing = |view: &View| -> Result<Menu, String> {
         let mut menu = Menu::new(items(engine, view, current)?);
         menu.title = view.title();
         menu.up = view.up();
+        menu.moves = std::env::var_os(CD_FILE).is_some();
         Ok(menu)
     };
     let mut menu = viewing(&view)?;
@@ -1166,8 +1158,8 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut screen = enter().map_err(failed)?;
     // What's left to do once the menu's gone, if anything.
     enum Then {
-        Review(Box<dyn FnOnce() -> Result<String, String>>),
-        Shell(PathBuf),
+        Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
+        Cd(PathBuf),
     }
     let shown = (|| -> Result<Option<Then>, String> {
         loop {
@@ -1191,7 +1183,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     made(&path).map_or_else(|e| e, |()| open(&path))
                 })
                 .map_err(failed)?,
-                Action::Shell(path) => return Ok(Some(Then::Shell(path))),
+                Action::Cd(path) => return Ok(Some(Then::Cd(path))),
                 Action::Delete(left) => {
                     outside(&mut screen, || delete_left(&left)).map_err(failed)?
                 }
@@ -1231,12 +1223,16 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     match shown? {
         None => Ok(()),
         Some(Then::Review(begin)) => {
-            println!("{}", begin()?);
+            let (what, path) = begin()?;
+            println!("Reviewing {what}, in {}.", path.display());
+            if std::env::var_os(CD_FILE).is_some() {
+                cd_to(&path)?;
+            }
             Ok(())
         }
-        Some(Then::Shell(path)) => {
+        Some(Then::Cd(path)) => {
             made(&path)?;
-            Err(shell_in(&path))
+            cd_to(&path)
         }
     }
 }
@@ -1359,9 +1355,12 @@ mod tests {
             m.press(key(KeyCode::Char('x'))),
             Action::Open("/open/global".into())
         );
+        // Only with folio.sh's function there to move your shell.
+        assert_eq!(m.press(key(KeyCode::Char('!'))), Action::Nothing);
+        m.moves = true;
         assert_eq!(
             m.press(key(KeyCode::Char('!'))),
-            Action::Shell("/open/global".into())
+            Action::Cd("/open/global".into())
         );
         // Notes aren't diffed or reviewed.
         assert_eq!(m.press(key(KeyCode::Char('d'))), Action::Nothing);
@@ -1395,9 +1394,10 @@ mod tests {
             m.press(key(KeyCode::Char('D'))),
             Action::Delete(left("project", "old-spike", 14))
         );
+        m.moves = true;
         assert_eq!(
             m.press(key(KeyCode::Char('!'))),
-            Action::Shell("/left/old-spike".into())
+            Action::Cd("/left/old-spike".into())
         );
         // Nothing else is.
         m.press(key(KeyCode::Char('G')));
@@ -1415,7 +1415,7 @@ mod tests {
         );
         assert_eq!(
             rows[8],
-            " x open in Obsidian  ·  ! shell  ·  D delete  ·  q quit"
+            " x open in Obsidian  ·  ! cd there  ·  D delete  ·  q quit"
         );
     }
 
@@ -1506,9 +1506,10 @@ mod tests {
             m.press(key(KeyCode::Char('x'))),
             Action::Open("/notes/memory".into())
         );
+        m.moves = true;
         assert_eq!(
             m.press(key(KeyCode::Char('!'))),
-            Action::Shell("/notes/memory".into())
+            Action::Cd("/notes/memory".into())
         );
         // In it, up is its repo.
         let mut m = Menu::new(vec![
@@ -1719,7 +1720,7 @@ mod tests {
                 "│                                                                                  │",
                 "│                                                                                  │",
                 "└──────────────────────────────────────────────────────────────────────────────────┘",
-                " d diff, then accept  ·  c review in curate  ·  x open  ·  ! shell  ·  q quit",
+                " d diff, then accept  ·  c review in curate  ·  x open  ·  q quit",
                 " Accepted genie/notes-0 from t into global notes",
             ]
         );
@@ -1745,7 +1746,7 @@ mod tests {
             rows[5],
             "│▸ global                                        │"
         );
-        assert_eq!(rows[7], " x open in Obsidian  ·  ! shell  ·  q quit");
+        assert_eq!(rows[7], " x open in Obsidian  ·  q quit");
     }
 
     #[test]

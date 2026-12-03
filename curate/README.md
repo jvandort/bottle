@@ -22,15 +22,11 @@ Rust and git 2.38+ (for `merge-tree --write-tree`). It shells out to git for
 everything.
 
 `bin/curate` beside this directory is the command. It's a shim that builds
-curate from this checkout when its sources have changed, then runs it. Put that
-directory on your `PATH`:
-
-```sh
-export PATH="/path/to/repo/bin:$PATH"
-```
-
-Linking it into a directory already on your `PATH` works too -- it resolves
-itself through the symlink.
+curate from this checkout when its sources have changed, then runs it. Sourcing
+`bin/shell.sh` from your shell's rc file puts it on your `PATH`, with bottle and
+folio (see [Install](../README.md#install)). Putting that directory on your
+`PATH` yourself, or linking `bin/curate` into a directory already on it, works
+too -- it resolves itself through the symlink.
 
 A release distribution (`cargo xtask dist --release`) has curate built, beside
 bottle-cli and folio, for installs without a checkout.

@@ -731,8 +731,7 @@ fn minus_goes_up_to_the_global_view_which_marks_the_repo_youre_in() {
 
 #[test]
 fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
-    let mut f = started();
-    f.set("SHELL", "/bin/sh");
+    let f = started();
     fs::remove_dir_all(repo_notes(&f)).unwrap();
     // The global view still has the repo, and its view the shared notes.
     assert!(f.ok_in(&f.tmp, &[]).contains("Repos:\n  project\n"));
@@ -740,15 +739,19 @@ fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
         f.ok(&[])
             .contains(&format!("  shared notes: {}\n", repo_notes(&f).display()))
     );
-    let (code, out) = f.on_terminal(
+    let cd = f.tmp.join("cd");
+    let (code, out) = f.on_terminal_in(
+        None,
         &[],
-        &[
-            (b"shared notes", b"!"),
-            (b"A shell in", b"git log --format=%s; exit\r"),
-        ],
+        &[(b"shared notes", b"!")],
+        &[("FOLIO_CD_FILE", &cd.display().to_string())],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("The repo's notes"), "{out}");
+    assert_eq!(
+        fs::read_to_string(&cd).unwrap(),
+        repo_notes(&f).display().to_string()
+    );
+    assert!(git_in(&repo_notes(&f), &["log", "--format=%s"]).contains("The repo's notes"));
 }
 
 #[test]
@@ -869,17 +872,32 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
 }
 
 #[test]
-fn bang_gives_a_shell_in_the_notes_in_folio_s_place() {
-    let mut f = started();
-    f.set("SHELL", "/bin/sh");
-    // Nothing to review: the first row is the repo's shared notes. Leaving the shell is leaving
-    // folio, with the shell's status: there's no menu under it to go back to.
-    let (code, out) = f.on_terminal(
+fn bang_leaves_folio_for_your_shell_to_move_to_the_notes() {
+    let f = started();
+    // Nothing to review: the first row is the repo's shared notes. bin/shell.sh's function names
+    // the file to say where in, and moves your shell there once folio's gone.
+    let cd = f.tmp.join("cd");
+    let (code, out) = f.on_terminal_in(
+        None,
         &[],
-        &[(b"shared notes", b"!"), (b"A shell in", b"pwd; exit 3\r")],
+        &[(b"shared notes", b"!")],
+        &[("FOLIO_CD_FILE", &cd.display().to_string())],
     );
-    assert_eq!(code, 3, "{out}");
-    assert!(out.contains(&repo_notes(&f).display().to_string()), "{out}");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(" cd there"), "{out}");
+    assert_eq!(
+        fs::read_to_string(&cd).unwrap(),
+        repo_notes(&f).display().to_string()
+    );
+}
+
+#[test]
+fn bang_isnt_there_without_the_function_to_move_your_shell() {
+    let f = started();
+    let (code, out) = f.on_terminal(&[], &[(b"shared notes", b"!q")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("cd there"), "{out}");
+    assert!(!f.tmp.join("cd").exists());
 }
 
 #[test]
@@ -889,7 +907,6 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
         "FOLIO_CURATE",
         concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
     );
-    f.set("SHELL", "/bin/sh");
     // Two branches the agent pushed, the second stacked on the first.
     let repo = f.repo.display().to_string();
     let commit = |parent: &str, file: &str| {
@@ -923,9 +940,9 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
         ],
     );
     assert_eq!(code, 0, "{out}");
-    // folio's gone, the review left to you, here in the repo.
+    // folio's gone, the review left to you, in the repo.
     assert!(
-        out.contains("Reviewing genie/fix-it-2 from fix-it. Carry it on here with curate."),
+        out.contains(&format!("Reviewing genie/fix-it-2 from fix-it, in {repo}.")),
         "{out}"
     );
     assert_eq!(
@@ -941,15 +958,23 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
 }
 
 #[test]
-fn c_begins_its_review_in_curate_and_says_where_to_carry_it_on() {
-    let mut f = proposing();
-    f.set("SHELL", "/bin/sh");
+fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there() {
+    let f = proposing();
     // curate asks where it starts, where it left main the best guess.
-    let (code, out) = f.on_terminal(&[], &[(b"Shared notes", b"jc"), (b"starts at", b"\r")]);
+    let cd = f.tmp.join("cd");
+    let (code, out) = f.on_terminal_in(
+        None,
+        &[],
+        &[(b"Shared notes", b"jc"), (b"starts at", b"\r")],
+        &[("FOLIO_CD_FILE", &cd.display().to_string())],
+    );
     assert_eq!(code, 0, "{out}");
     let store = repo_notes(&f);
-    // The review begun in the store, and folio gone, saying how to get there to carry it on.
-    assert!(out.contains(&format!("  cd {}", store.display())), "{out}");
+    // The review begun in the store, and folio gone, for bin/shell.sh's function to move you there.
+    assert_eq!(
+        fs::read_to_string(&cd).unwrap(),
+        store.display().to_string()
+    );
     assert_eq!(
         git_in(&store, &["symbolic-ref", "--short", "HEAD"]),
         "curate/genie/notes-1"
