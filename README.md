@@ -16,7 +16,7 @@ need Xcode's command line tools. Clone this repo, then add one line to your
 `~/.zshrc` (or `~/.bashrc`), with the path to your clone:
 
 ```sh
-source ~/src/bottle/bin/shell.sh
+source ~/src/bottle/shell.sh
 ```
 
 That puts `bottle`, `folio`, and `curate` on your `PATH`. Each is a shim that

@@ -497,7 +497,7 @@ pub struct Menu {
     state: ListState,
     /// What the last action came to.
     pub status: String,
-    /// Whether leaving can move your shell to a directory, folio.sh's function being there to:
+    /// Whether leaving can move your shell to a directory, shell.sh's function being there to:
     /// `!` is offered only then.
     pub moves: bool,
 }
@@ -1097,13 +1097,13 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
     }
 }
 
-/// The file folio.sh's function reads, once folio's gone, for where to move your shell to.
+/// The file shell.sh's function reads, once folio's gone, for where to move your shell to.
 const CD_FILE: &str = "FOLIO_CD_FILE";
 
-/// Have your shell moved to `path` once folio's gone, by folio.sh's function.
+/// Have your shell moved to `path` once folio's gone, by shell.sh's function.
 fn cd_to(path: &Path) -> Result<(), String> {
     let file =
-        std::env::var_os(CD_FILE).ok_or("folio.sh's function isn't there to move your shell")?;
+        std::env::var_os(CD_FILE).ok_or("shell.sh's function isn't there to move your shell")?;
     std::fs::write(&file, path.as_os_str().as_encoded_bytes())
         .map_err(|e| format!("{}: {e}", Path::new(&file).display()))
 }
@@ -1142,7 +1142,7 @@ fn open(path: &Path) -> String {
 /// Show the menu on this terminal until it's left.
 ///
 /// `c` and `!` leave it too, for what they hand you to be carried on in your own shell, not one
-/// under a menu you can't see: moved there, if folio.sh's function is there to (else `!` isn't
+/// under a menu you can't see: moved there, if shell.sh's function is there to (else `!` isn't
 /// offered).
 pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut view = View::starting(current);
@@ -1355,7 +1355,7 @@ mod tests {
             m.press(key(KeyCode::Char('x'))),
             Action::Open("/open/global".into())
         );
-        // Only with folio.sh's function there to move your shell.
+        // Only with shell.sh's function there to move your shell.
         assert_eq!(m.press(key(KeyCode::Char('!'))), Action::Nothing);
         m.moves = true;
         assert_eq!(

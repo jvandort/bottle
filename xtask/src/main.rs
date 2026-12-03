@@ -31,7 +31,7 @@
 //!
 //! Incremental: cargo builds what's changed, and a file of the distribution is copied (and on a Mac
 //! signed) only when what it's copied from has. One build of a distribution at a time: another
-//! waits for it. Whether one is needed at all, without starting cargo, is bin/bottle-build's, which
+//! waits for it. Whether one is needed at all, without starting cargo, is libexec/bottle-build's, which
 //! builds every distribution this machine builds.
 //!
 //! With --release, a release's (by default, of every TRIPLE this machine builds): the same files, built with cargo's `distribution` profile (no

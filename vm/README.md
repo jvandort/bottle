@@ -219,14 +219,14 @@ patch is an upstream pull request's commit, ported to the release, its message
 naming the request: it goes when a release has it.
 
 `bin/bottle` and `bin/folio`, shell scripts, build bottle-cli from the
-checkout first when its sources have changed since it was (`bin/bottle-build`:
+checkout first when its sources have changed since it was (`libexec/bottle-build`:
 a hash of their contents, `sha256sum`'s, against the one the last build left,
 then one `cargo xtask dist` for every distribution whose sources differ,
 which builds and copies only what's changed: this machine's and the ones
 runners take, on a Mac Linux's two, by one cargo in a Linux VM, and on Linux
 the other architecture's, by the same cargo as its own, with Debian's cross
 gcc), then run bottle-cli, or folio with `BOTTLE_CLI` naming it. `bin/folio`
-builds folio-cli too, the same way (`bin/folio-build`, its own sources' hash),
+builds folio-cli too, the same way (`libexec/folio-build`, its own sources' hash),
 and sets `FOLIO_CLI`. Nothing else builds them: folio runs `$BOTTLE_CLI`, else
 `bottle-cli` on `PATH`, and `$FOLIO_CLI`, else `folio-cli` on `PATH`. folio's tests,
 the suites that drive bottle-cli from folio's side among them, are in

@@ -5,7 +5,7 @@
 //!     cargo xtask libkrun
 //!
 //! Cargo reads that path when it loads the workspace, before it builds anything, so it's made here,
-//! before cargo: by this, and first by `dist` and `test` (and bin/folio-build, which runs cargo
+//! before cargo: by this, and first by `dist` and `test` (and libexec/folio-build, which runs cargo
 //! itself). Made again only when what it's made from has changed, the pin or a patch, which a stamp
 //! in it (STAMP) says; a change to it means libkrun's crates are built again. The builder's xtask
 //! (builder.rs), which has this checkout read-only, finds the one this Mac's made before it started.

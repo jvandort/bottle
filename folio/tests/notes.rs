@@ -874,7 +874,7 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
 #[test]
 fn bang_leaves_folio_for_your_shell_to_move_to_the_notes() {
     let f = started();
-    // Nothing to review: the first row is the repo's shared notes. bin/shell.sh's function names
+    // Nothing to review: the first row is the repo's shared notes. shell.sh's function names
     // the file to say where in, and moves your shell there once folio's gone.
     let cd = f.tmp.join("cd");
     let (code, out) = f.on_terminal_in(
@@ -970,7 +970,7 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     );
     assert_eq!(code, 0, "{out}");
     let store = repo_notes(&f);
-    // The review begun in the store, and folio gone, for bin/shell.sh's function to move you there.
+    // The review begun in the store, and folio gone, for shell.sh's function to move you there.
     assert_eq!(
         fs::read_to_string(&cd).unwrap(),
         store.display().to_string()

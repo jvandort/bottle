@@ -124,12 +124,12 @@ commit you were shown: if the thread pushed to it since, nothing is, and you
 read it again. One whose review you began with `c` is accepted from that
 review. `c` begins its review in
 curate instead, then leaves folio, for you to carry it on with your own tools in
-your own shell, which is moved to the review if `bin/shell.sh` is sourced (see
+your own shell, which is moved to the review if `shell.sh` is sourced (see
 [Install](../README.md#install)). A review you left unfinished is paused, not
-lost. It needs `curate` on your PATH, as `bin/shell.sh` has it. On any notes, a
+lost. It needs `curate` on your PATH, as `shell.sh` has it. On any notes, a
 thread's included, `x` opens them in Obsidian, as netrw opens a file with the
 system's app, and `!` leaves folio with your shell moved there. A program can't
-move the shell it was started from, so `!` is only there when `bin/shell.sh`'s
+move the shell it was started from, so `!` is only there when `shell.sh`'s
 function is, to do it once folio's gone. `R` renames a thread, as `folio
 rename` does, so a paused one only. `c` on a thread's branch begins (or goes
 back to) curate's review of it in your repo, and leaves folio, as for a

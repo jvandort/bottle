@@ -23,7 +23,7 @@ everything.
 
 `bin/curate` beside this directory is the command. It's a shim that builds
 curate from this checkout when its sources have changed, then runs it. Sourcing
-`bin/shell.sh` from your shell's rc file puts it on your `PATH`, with bottle and
+`shell.sh` from your shell's rc file puts it on your `PATH`, with bottle and
 folio (see [Install](../README.md#install)). Putting that directory on your
 `PATH` yourself, or linking `bin/curate` into a directory already on it, works
 too -- it resolves itself through the symlink.

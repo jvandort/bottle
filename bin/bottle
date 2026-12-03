@@ -1,6 +1,6 @@
 #!/bin/sh
 # The dev shim: bottle-cli from this checkout, built first if its sources have changed since it was
-# (bin/bottle-build, with every runner's), then run with these arguments; or the one $BOTTLE_CLI
+# (libexec/bottle-build, with every runner's), then run with these arguments; or the one $BOTTLE_CLI
 # names, as it is.
 set -eu
 if [ -n "${BOTTLE_CLI:-}" ]; then
@@ -13,5 +13,5 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
-"$root/bin/bottle-build"
+"$root/libexec/bottle-build"
 exec "$root/target/dist/bottle-cli" "$@"

@@ -2,7 +2,7 @@
 # folio from this checkout (target/release/folio), built if its sources have changed since it was:
 # for this machine alone, where folio runs. Whether they have is a hash of their contents and
 # names, without starting cargo, against the one its last build left beside it
-# (target/release/.folio-sources), as bin/bottle-build does bottle-cli's: a build is `cargo build`,
+# (target/release/.folio-sources), as libexec/bottle-build does bottle-cli's: a build is `cargo build`,
 # its progress on stderr, and leaves the hash once it's done.
 #
 #   folio-build

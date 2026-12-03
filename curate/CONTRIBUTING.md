@@ -61,7 +61,7 @@ a git library. Its dependencies are crossterm, for the picker, as folio's is,
 `time`, for the log's local timestamps, and libc and signal-hook, for Ctrl-C.
 
 `bin/curate` is the command, a dev shim like `bin/folio`. It builds curate
-(`src/`) with `bin/curate-build` when its sources have changed, and runs it.
+(`src/`) with `libexec/curate-build` when its sources have changed, and runs it.
 The shim sets `CURATE_EXECUTABLE` to itself, which is the path the hooks name,
 so a hook runs a fresh build too. A distribution's binary leaves it unset, and
 names itself.

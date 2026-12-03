@@ -1,6 +1,6 @@
 #!/bin/sh
 # The dev shim: curate from this checkout, built first if its sources have changed since it was
-# (bin/curate-build). It tells curate it's the path to name in the hooks curate installs
+# (libexec/curate-build). It tells curate it's the path to name in the hooks curate installs
 # ($CURATE_EXECUTABLE), so hooks run this shim, and so a fresh build, too.
 set -eu
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
@@ -10,6 +10,6 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
-"$root/bin/curate-build"
+"$root/libexec/curate-build"
 export CURATE_EXECUTABLE="$root/bin/curate"
 exec "$root/target/release/curate" "$@"
