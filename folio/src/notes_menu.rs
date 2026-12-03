@@ -1024,24 +1024,37 @@ fn diff_then_accept(p: &Proposal) -> String {
     review::accept(p, &read).unwrap_or_else(shown)
 }
 
-fn review_in_shell(p: &Proposal) -> String {
-    if let Err(e) = review::begin_review(p) {
-        return shown(e);
+/// Where to carry on a review begun in `path`: there, and how to get there from here if it isn't
+/// where you are.
+fn carry_on(what: &str, path: &Path) -> String {
+    let here = std::env::current_dir().ok();
+    let there = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if here.and_then(|h| h.canonicalize().ok()).as_ref() == Some(&there) {
+        format!("Reviewing {what}. Carry it on here with curate.")
+    } else {
+        format!(
+            "Reviewing {what}. Carry it on with curate in {0}:\n  cd {1}",
+            path.display(),
+            crate::shell::quote(&path.to_string_lossy())
+        )
     }
-    println!("\nReviewing {} from {}.", p.branch, p.thread);
-    shell_in(&p.store.path);
-    format!("Back from reviewing {} from {}", p.branch, p.thread)
 }
 
-/// Begin (or go back to) curate's review of a thread's branch in its repo, and a shell there to
-/// carry it on with.
-fn review_branch(repo: &Repo, thread: &str, branch: &str) -> String {
-    if let Err(e) = review::begin_branch_review(repo, thread, branch) {
-        return shown(e);
-    }
-    println!("\nReviewing {branch} from {thread}.");
-    shell_in(&repo.path);
-    format!("Back from reviewing {branch} from {thread}")
+/// Begin (or go back to) curate's review of a proposal, in its store, for you to carry on with
+/// once the menu's gone.
+fn review_proposal(p: &Proposal) -> Result<String, String> {
+    review::begin_review(p)?;
+    Ok(carry_on(
+        &format!("{} from {}", p.branch, p.thread),
+        &p.store.path,
+    ))
+}
+
+/// Begin (or go back to) curate's review of a thread's branch in its repo, for you to carry on
+/// with once the menu's gone.
+fn review_branch(repo: &Repo, thread: &str, branch: &str) -> Result<String, String> {
+    review::begin_branch_review(repo, thread, branch)?;
+    Ok(carry_on(&format!("{branch} from {thread}"), &repo.path))
 }
 
 /// The notes at `path` made, if they're a shared store no thread has made yet. Any other notes
@@ -1095,15 +1108,14 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
     }
 }
 
-/// Your shell in `path`, until you leave it.
+/// Your shell in `path`, in place of folio: leaving it is leaving folio, so a shell is never
+/// nested in a menu that's out of sight. Returns only if the shell couldn't be run.
 fn shell_in(path: &Path) -> String {
+    use std::os::unix::process::CommandExt;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
-    println!(
-        "A shell in {}. Leave it (`exit`, or Ctrl-D) to go back to the menu.",
-        path.display()
-    );
-    let _ = std::process::Command::new(shell).current_dir(path).status();
-    format!("Back from {}", path.display())
+    println!("A shell in {}.", path.display());
+    let e = std::process::Command::new(&shell).current_dir(path).exec();
+    format!("{shell}: {e}")
 }
 
 /// Delete what a deleted thread left, once its name's typed.
@@ -1138,6 +1150,9 @@ fn open(path: &Path) -> String {
 }
 
 /// Show the menu on this terminal until it's left.
+///
+/// `c` and `!` leave it too: what they hand you is carried on outside folio, not in a shell
+/// under a menu you can't see.
 pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut view = View::starting(current);
     let viewing = |view: &View| -> Result<Menu, String> {
@@ -1149,7 +1164,12 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut menu = viewing(&view)?;
     let failed = |e: io::Error| format!("the terminal: {e}");
     let mut screen = enter().map_err(failed)?;
-    let shown = (|| -> Result<(), String> {
+    // What's left to do once the menu's gone, if anything.
+    enum Then {
+        Review(Box<dyn FnOnce() -> Result<String, String>>),
+        Shell(PathBuf),
+    }
+    let shown = (|| -> Result<Option<Then>, String> {
         loop {
             screen.draw(|f| menu.draw(f)).map_err(failed)?;
             let Event::Key(key) = event::read().map_err(failed)? else {
@@ -1159,11 +1179,11 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 continue;
             }
             let status = match menu.press(key) {
-                Action::Leave => return Ok(()),
+                Action::Leave => return Ok(None),
                 Action::Nothing => continue,
                 Action::Diff(p) => outside(&mut screen, || diff_then_accept(&p)).map_err(failed)?,
                 Action::Review(p) => {
-                    outside(&mut screen, || review_in_shell(&p)).map_err(failed)?
+                    return Ok(Some(Then::Review(Box::new(move || review_proposal(&p)))));
                 }
                 // Outside the menu: opening notes Obsidian doesn't know yet asks whether to
                 // restart it, on the terminal.
@@ -1171,10 +1191,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     made(&path).map_or_else(|e| e, |()| open(&path))
                 })
                 .map_err(failed)?,
-                Action::Shell(path) => outside(&mut screen, || {
-                    made(&path).map_or_else(|e| e, |()| shell_in(&path))
-                })
-                .map_err(failed)?,
+                Action::Shell(path) => return Ok(Some(Then::Shell(path))),
                 Action::Delete(left) => {
                     outside(&mut screen, || delete_left(&left)).map_err(failed)?
                 }
@@ -1185,7 +1202,10 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     let View::Thread(repo, thread) = &view else {
                         continue;
                     };
-                    outside(&mut screen, || review_branch(repo, thread, &branch)).map_err(failed)?
+                    let (repo, thread) = (repo.clone(), thread.clone());
+                    return Ok(Some(Then::Review(Box::new(move || {
+                        review_branch(&repo, &thread, &branch)
+                    }))));
                 }
                 Action::DeleteBranch(branch) => {
                     let View::Thread(repo, thread) = &view else {
@@ -1208,7 +1228,17 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
         }
     })();
     leave();
-    shown
+    match shown? {
+        None => Ok(()),
+        Some(Then::Review(begin)) => {
+            println!("{}", begin()?);
+            Ok(())
+        }
+        Some(Then::Shell(path)) => {
+            made(&path)?;
+            Err(shell_in(&path))
+        }
+    }
 }
 
 #[cfg(test)]

@@ -744,8 +744,7 @@ fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
         &[],
         &[
             (b"shared notes", b"!"),
-            (b"to go back to the menu", b"git log --format=%s; exit\r"),
-            (b"Back", b"q"),
+            (b"A shell in", b"git log --format=%s; exit\r"),
         ],
     );
     assert_eq!(code, 0, "{out}");
@@ -870,19 +869,16 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
 }
 
 #[test]
-fn bang_gives_a_shell_in_the_notes_and_back_to_the_menu() {
+fn bang_gives_a_shell_in_the_notes_in_folio_s_place() {
     let mut f = started();
     f.set("SHELL", "/bin/sh");
-    // Nothing to review: the first row is the repo's shared notes.
+    // Nothing to review: the first row is the repo's shared notes. Leaving the shell is leaving
+    // folio, with the shell's status: there's no menu under it to go back to.
     let (code, out) = f.on_terminal(
         &[],
-        &[
-            (b"shared notes", b"!"),
-            (b"to go back to the menu", b"pwd; exit\r"),
-            (b"Back", b"q"),
-        ],
+        &[(b"shared notes", b"!"), (b"A shell in", b"pwd; exit 3\r")],
     );
-    assert_eq!(code, 0, "{out}");
+    assert_eq!(code, 3, "{out}");
     assert!(out.contains(&repo_notes(&f).display().to_string()), "{out}");
 }
 
@@ -924,12 +920,14 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
             (b"Threads", b"G\r"),
             (b"genie/fix-it-2", b"c"),
             (b"starts at", b"k\r"),
-            (b"to go back to the menu", b"pwd; exit\r"),
-            (b"Back", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains(&repo), "{out}");
+    // folio's gone, the review left to you, here in the repo.
+    assert!(
+        out.contains("Reviewing genie/fix-it-2 from fix-it. Carry it on here with curate."),
+        "{out}"
+    );
     assert_eq!(
         git_in(&f.repo, &["symbolic-ref", "--short", "HEAD"]),
         "curate/genie/fix-it-2"
@@ -937,37 +935,21 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
     // Its clean line starts where the branch under it ends: the second commit is all there is.
     assert_eq!(git_in(&f.repo, &["rev-parse", "HEAD"]), first, "{out}");
     // c again goes back to the review, nothing asked.
-    let (code, out) = f.on_terminal(
-        &[],
-        &[
-            (b"Threads", b"G\r"),
-            (b"genie/fix-it-2", b"c"),
-            (b"to go back to the menu", b"pwd; exit\r"),
-            (b"Back", b"q"),
-        ],
-    );
+    let (code, out) = f.on_terminal(&[], &[(b"Threads", b"G\r"), (b"genie/fix-it-2", b"c")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
 }
 
 #[test]
-fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
+fn c_begins_its_review_in_curate_and_says_where_to_carry_it_on() {
     let mut f = proposing();
     f.set("SHELL", "/bin/sh");
     // curate asks where it starts, where it left main the best guess.
-    let (code, out) = f.on_terminal(
-        &[],
-        &[
-            (b"Shared notes", b"jc"),
-            (b"starts at", b"\r"),
-            (b"to go back to the menu", b"pwd; exit\r"),
-            (b"Back", b"q"),
-        ],
-    );
+    let (code, out) = f.on_terminal(&[], &[(b"Shared notes", b"jc"), (b"starts at", b"\r")]);
     assert_eq!(code, 0, "{out}");
     let store = repo_notes(&f);
-    // The shell was in the store, the review begun there and left to carry on.
-    assert!(out.contains(&store.display().to_string()), "{out}");
+    // The review begun in the store, and folio gone, saying how to get there to carry it on.
+    assert!(out.contains(&format!("  cd {}", store.display())), "{out}");
     assert_eq!(
         git_in(&store, &["symbolic-ref", "--short", "HEAD"]),
         "curate/genie/notes-1"
@@ -985,14 +967,7 @@ fn c_begins_its_review_in_curate_and_a_shell_to_carry_it_on() {
     assert_eq!(code, 0, "{out}");
     assert!(git_in(&store, &["show", "main:Test.md"]).contains("Test.md"));
     // c again goes back to the review begun, nothing asked.
-    let (code, out) = f.on_terminal(
-        &[],
-        &[
-            (b"Shared notes", b"jc"),
-            (b"to go back to the menu", b"pwd; exit\r"),
-            (b"Back", b"q"),
-        ],
-    );
+    let (code, out) = f.on_terminal(&[], &[(b"Shared notes", b"jc")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
     // And it's accepted from there: the review gone back to, and finished.
