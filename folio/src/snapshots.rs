@@ -153,11 +153,20 @@ pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String
         ));
     }
     // So it's fetched whole, as a clone would, from each remote: a fetch alone would take what's
-    // missing as there.
+    // missing as there. Not from a remote with no refs (a lane nobody has pushed to), which
+    // ls-remote says by exiting 2: git asks it for a pack anyway, and over HTTP fails with
+    // "expected 'packfile'" (over file:// it hangs). Any other failure, the fetch says.
     if objects.is_none() && !urls.is_empty() {
         let fetches: Vec<String> = urls
             .keys()
-            .map(|n| format!("git -C {} fetch -q --refetch {}", q(path), q(n)))
+            .map(|n| {
+                format!(
+                    "s=0; git -C {p} ls-remote -q --exit-code {n} >/dev/null || s=$?; \
+                     if [ $s != 2 ]; then git -C {p} fetch -q --refetch {n}; fi",
+                    p = q(path),
+                    n = q(n)
+                )
+            })
             .collect();
         lines.push(format!(
             "if [ -n \"$borrowed\" ]; then {}; fi",
@@ -272,7 +281,14 @@ mod tests {
         // The snapshot's alternates name the old bottle's mount, which the new one hasn't.
         std::fs::write(&alternates, "/mnt/objects/notes\n").unwrap();
         assert!(!git(&notes, &["log", "-q"]).0);
-        let urls = BTreeMap::from([("host".to_string(), url)]);
+        // A lane nobody has pushed to: there's nothing to refetch from it.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert!(git(&empty, &["init", "-q", "--bare"]).0);
+        let urls = BTreeMap::from([
+            ("host".to_string(), url),
+            ("user".to_string(), format!("file://{}", empty.display())),
+        ]);
         let script = repoint(&notes.to_string_lossy(), None, &urls);
         let ran = std::process::Command::new("sh")
             .arg("-c")
