@@ -115,12 +115,16 @@ fn init(path: &Path, first: &str, files: &[(&str, &str)]) -> Result<(), String> 
     // Obsidian's settings for it, so Obsidian takes it for a vault it knows, not a new one (see
     // obsidian.rs).
     fs::create_dir_all(path.join(".obsidian")).map_err(failed)?;
+    // folio's commit, not yours, so it isn't signed: your commit.gpgSign would have your key (an SSH
+    // agent, say) asked to sign it.
     git(
         &[
             "-c",
             "user.name=folio",
             "-c",
             "user.email=folio@localhost",
+            "-c",
+            "commit.gpgSign=false",
             "commit",
             "-q",
             "-m",
@@ -212,4 +216,28 @@ pub fn rename_shared(repo: &Repo, old: &str, new: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Your config signs your commits, with a key that can't: folio's first commit is made anyway,
+    /// unsigned.
+    #[test]
+    fn the_first_commit_isnt_signed_whatever_your_config_says() {
+        let env = crate::tempdir::isolated();
+        let tmp = crate::tempdir::Dir::new();
+        let config = tmp.path().join("gitconfig");
+        fs::write(
+            &config,
+            "[commit]\n\tgpgSign = true\n[gpg]\n\tformat = ssh\n[user]\n\tsigningKey = /nonexistent/key\n",
+        )
+        .unwrap();
+        crate::tempdir::set(&env, "GIT_CONFIG_GLOBAL", config.to_str().unwrap());
+        let path = tmp.path().join("notes");
+        init(&path, "first", &[(".gitignore", GITIGNORE)]).unwrap();
+        let signature = git(&["log", "-1", "--format=%G?"], Some(&path)).unwrap();
+        assert_eq!(signature, "N");
+    }
 }
