@@ -516,10 +516,23 @@ impl Menu {
             status: String::new(),
             moves: false,
         };
-        // The first row that isn't to another view, if there's one: what's here comes first.
+        // A repo's first thread, the most recently active, since that's where you're usually
+        // going. Otherwise the first row that isn't to another view: what's here comes first.
         let first = menu
             .choosable()
-            .find(|i| !matches!(menu.items[*i], Item::Go { .. }))
+            .find(|i| {
+                matches!(
+                    menu.items[*i],
+                    Item::Go {
+                        view: View::Thread(..),
+                        ..
+                    }
+                )
+            })
+            .or_else(|| {
+                menu.choosable()
+                    .find(|i| !matches!(menu.items[*i], Item::Go { .. }))
+            })
             .or_else(|| menu.choosable().next());
         menu.state.select(first);
         menu
@@ -1574,6 +1587,42 @@ mod tests {
         assert_eq!(rows[2], "│  THREAD  STATE    ACTIVE             │");
         assert_eq!(rows[3], "│▸ memory  running  just now           │");
         assert_eq!(rows[4], "│  gpu     paused   3d ago             │");
+    }
+
+    /// The thread you were last in is where you're usually going, so it starts chosen, below
+    /// the shared notes.
+    #[test]
+    fn a_repos_view_starts_on_its_first_thread() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let m = Menu::new(vec![
+            Item::Go {
+                view: View::Global,
+                label: "global notes".into(),
+                note: String::new(),
+                path: None,
+                columns: Vec::new(),
+            },
+            Item::Heading("Shared notes".into()),
+            open("shared notes"),
+            Item::Note("No outstanding reviews.".into()),
+            Item::Heading("Threads".into()),
+            Item::Columns(vec!["THREAD".into()]),
+            Item::Go {
+                view: View::Thread(repo.clone(), "memory".into()),
+                label: "memory".into(),
+                note: String::new(),
+                path: None,
+                columns: Vec::new(),
+            },
+            Item::Go {
+                view: View::Thread(repo, "gpu".into()),
+                label: "gpu".into(),
+                note: String::new(),
+                path: None,
+                columns: Vec::new(),
+            },
+        ]);
+        assert!(matches!(m.selected(), Some(Item::Go { label, .. }) if label == "memory"));
     }
 
     #[test]
