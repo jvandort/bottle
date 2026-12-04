@@ -130,7 +130,9 @@ lost. It needs `curate` on your PATH, as `shell.sh` has it. On any notes, a
 thread's included, `x` opens them in Obsidian, as netrw opens a file with the
 system's app, and `!` leaves folio with your shell moved there. A program can't
 move the shell it was started from, so `!` is only there when `shell.sh`'s
-function is, to do it once folio's gone. `R` renames a thread, as `folio
+function is, to do it once folio's gone. `a` on a thread, or anywhere in its view, leaves
+folio for the thread's Claude, as `folio claude` does (vim's `a` has no use in a
+list). `R` renames a thread, as `folio
 rename` does, so a paused one only. `c` on a thread's branch begins (or goes
 back to) curate's review of it in your repo, and leaves folio, as for a
 proposal. curate asks where it starts, from the branch's history, where

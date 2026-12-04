@@ -216,6 +216,8 @@ pub enum Action {
     DeleteBranch(String),
     /// A branch of the view's thread reviewed in curate, in its repo.
     ReviewBranch(String),
+    /// Claude attached to, in a thread, as `folio claude`: the repo, and the thread.
+    Claude(Repo, String),
 }
 
 /// What's in `view`. `current` is the repo `folio` was run in, if any.
@@ -500,6 +502,8 @@ pub struct Menu {
     /// Whether leaving can move your shell to a directory, shell.sh's function being there to:
     /// `!` is offered only then.
     pub moves: bool,
+    /// The thread whose view this is, if it's one's: `a` attaches to it from any row.
+    pub thread: Option<(Repo, String)>,
 }
 
 impl Menu {
@@ -515,6 +519,7 @@ impl Menu {
             state: ListState::default(),
             status: String::new(),
             moves: false,
+            thread: None,
         };
         // A repo's first thread, the most recently active, since that's where you're usually
         // going. Otherwise the first row that isn't to another view: what's here comes first.
@@ -731,6 +736,20 @@ impl Menu {
             KeyCode::Char('-') => {
                 return self.up.clone().map_or(Action::Nothing, Action::Go);
             }
+            // Claude, on a thread's row or anywhere in its view. Vim's a appends, which a list has
+            // no use for.
+            KeyCode::Char('a') => {
+                let on = match self.selected() {
+                    Some(Item::Go {
+                        view: View::Thread(repo, thread),
+                        ..
+                    }) => Some((repo, thread)),
+                    _ => self.thread.as_ref().map(|(repo, thread)| (repo, thread)),
+                };
+                return on.map_or(Action::Nothing, |(repo, thread)| {
+                    Action::Claude(repo.clone(), thread.clone())
+                });
+            }
             KeyCode::Enter | KeyCode::Char('d' | 'c' | 'x' | 'D' | 'R' | '!') => {
                 return match (key.code, self.selected()) {
                     (KeyCode::Char('d'), Some(Item::Proposal(p))) => Action::Diff(p.clone()),
@@ -943,14 +962,16 @@ impl Menu {
                 &[("enter", "go up"), ("-", "go up"), ("q", "quit")]
             }
             Some(Item::Go { path: Some(_), .. }) => &[
-                ("enter", "go into"),
+                ("enter", "go in"),
+                ("a", "claude"),
                 ("x", "Obsidian"),
                 ("!", "cd there"),
                 ("R", "rename"),
                 ("q", "quit"),
             ],
-            Some(Item::Go { .. }) => &[("enter", "go into"), ("q", "quit")],
+            Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
             Some(Item::Branch(_)) => &[
+                ("a", "claude"),
                 ("c", "review in curate"),
                 ("D", "delete"),
                 ("{ }", "features"),
@@ -1164,6 +1185,9 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
         menu.title = view.title();
         menu.up = view.up();
         menu.moves = std::env::var_os(CD_FILE).is_some();
+        if let View::Thread(repo, thread) = view {
+            menu.thread = Some((repo.clone(), thread.clone()));
+        }
         Ok(menu)
     };
     let mut menu = viewing(&view)?;
@@ -1173,6 +1197,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     enum Then {
         Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
         Cd(PathBuf),
+        Claude(Repo, String),
     }
     let shown = (|| -> Result<Option<Then>, String> {
         loop {
@@ -1197,6 +1222,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 })
                 .map_err(failed)?,
                 Action::Cd(path) => return Ok(Some(Then::Cd(path))),
+                Action::Claude(repo, thread) => return Ok(Some(Then::Claude(repo, thread))),
                 Action::Delete(left) => {
                     outside(&mut screen, || delete_left(&left)).map_err(failed)?
                 }
@@ -1247,6 +1273,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             made(&path)?;
             cd_to(&path)
         }
+        Some(Then::Claude(repo, thread)) => match crate::cli::claude(engine, &repo, &thread)? {},
     }
 }
 
@@ -1740,6 +1767,57 @@ mod tests {
         assert_eq!(
             m.press(key(KeyCode::Char('R'))),
             Action::Rename(repo, "memory".into())
+        );
+    }
+
+    #[test]
+    fn a_attaches_to_claude_in_a_thread() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let thread = |name: &str| Item::Go {
+            view: View::Thread(repo.clone(), name.into()),
+            label: name.into(),
+            note: String::new(),
+            path: Some(format!("/notes/{name}").into()),
+            columns: Vec::new(),
+        };
+        // On a thread's row, in a repo's view.
+        let mut m = Menu::new(vec![
+            Item::Heading("Threads".into()),
+            thread("memory"),
+            Item::Heading("Archived".into()),
+            Item::Open {
+                label: "old  archived 3 days ago".into(),
+                path: "/notes/old".into(),
+            },
+        ]);
+        assert_eq!(
+            m.press(key(KeyCode::Char('a'))),
+            Action::Claude(repo.clone(), "memory".into())
+        );
+        // Said on the row, in an 80-column terminal, with every other key it has.
+        m.moves = true;
+        assert_eq!(
+            drawn(&mut m, 80, 8)[6],
+            " enter go in  ·  a claude  ·  x Obsidian  ·  ! cd there  ·  R rename  ·  q quit"
+        );
+        // Anywhere else in a view that's no thread's, nothing.
+        m.press(key(KeyCode::Char('G')));
+        assert_eq!(m.press(key(KeyCode::Char('a'))), Action::Nothing);
+        // Anywhere in a thread's view, its thread, the way up included.
+        let mut m = Menu::new(vec![
+            Item::Go {
+                view: View::Repo(repo.clone()),
+                label: "bottle".into(),
+                note: String::new(),
+                path: None,
+                columns: Vec::new(),
+            },
+            Item::Note("No branches".into()),
+        ]);
+        m.thread = Some((repo.clone(), "fix-it".into()));
+        assert_eq!(
+            m.press(key(KeyCode::Char('a'))),
+            Action::Claude(repo, "fix-it".into())
         );
     }
 

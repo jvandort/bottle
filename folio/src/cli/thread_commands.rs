@@ -210,6 +210,20 @@ pub(super) fn attach(
     match threads::attach(engine, &repo, &thread, session)? {}
 }
 
+/// `folio claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this
+/// machine first if its runner's off and you agree.
+pub(crate) fn claude(
+    engine: &Engine,
+    repo: &Repo,
+    name: &str,
+) -> Result<std::convert::Infallible, String> {
+    let thread = threads::load(repo, name)?;
+    if let Some(taken) = offer_takeover(engine, repo, &thread, crate::runners::LOCAL)? {
+        return threads::attach(engine, repo, &taken, threads::CLAUDE);
+    }
+    threads::attach(engine, repo, &thread, threads::CLAUDE)
+}
+
 pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let repo = current()?;
     let Some(thread) = thread_of(engine, matches, &repo, "pause", false)? else {

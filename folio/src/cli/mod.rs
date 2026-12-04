@@ -22,7 +22,7 @@ mod configure;
 pub(crate) mod output;
 mod thread_commands;
 
-pub(crate) use thread_commands::thread_table;
+pub(crate) use thread_commands::{claude, thread_table};
 
 const PICK: &str = "choose one from a list";
 const DISK_HELP: &str = "the disk it writes to, in G, e.g. 50G (default: 20G)";
