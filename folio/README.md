@@ -500,7 +500,9 @@ what it needs beyond what it declares):
   (`folio auth set claude`) so the agent can spend its own subscription
   token without ever being able to read it, and it reads
   bottle's context for the agent (`~/BOTTLE.md`) as its instructions. Sessions
-  start on Opus 5.5 at medium effort. It also
+  start on Opus 5.5 at medium effort, with a status line under the prompt
+  saying how much of the context window the session is using
+  (`context 45k / 200k (22%)`). It also
   has a channel, `bottle-event`, an MCP server that brings events into a
   running session (`bottle exec MACHINE -- bottle-event send -f FROM TEXT`, which
   waits until the session takes it) and gives the agent a `send` tool for

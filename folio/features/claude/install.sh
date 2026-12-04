@@ -13,6 +13,10 @@ set -eu
 # inotify-tools and curl; flock is util-linux, already in the base image.
 install -m 0755 bottle-event /usr/local/bin/bottle-event
 
+# The status line under Claude's prompt, saying how much of the context window
+# the session is using. It's jq's, as bottle-event is.
+install -m 0755 bottle-statusline /usr/local/bin/bottle-statusline
+
 # How this feature is authenticated, since JSON has no room for a comment:
 #
 #   Claude Code talks to https://api.anthropic.com as it always does. bottled
@@ -89,10 +93,14 @@ JSON
 # whenever its thread began). On every prompt, tool use and stop, the agent is
 # said to be at work (bottle-event activity), for folio serve: a while without
 # that is the agent at rest.
+#
+# The status line is there too, so a thread begun before it was has it once
+# resumed.
 install -d /etc/claude-code
 command='{ "type": "command", "command": "/usr/local/bin/bottle-event activity", "timeout": 5 }'
 cat > /etc/claude-code/managed-settings.json <<JSON
 {
+  "statusLine": { "type": "command", "command": "/usr/local/bin/bottle-statusline" },
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [$command] }],
     "PreToolUse": [{ "matcher": "*", "hooks": [$command] }],

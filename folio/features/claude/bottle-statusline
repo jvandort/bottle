@@ -1,0 +1,17 @@
+#!/bin/sh
+# Claude Code's status line: how much of the context window the session is
+# using, as "context 45k / 200k (23%)". Claude Code runs this after each of its
+# messages, with the session as JSON on stdin, and shows the first line it
+# prints under the prompt.
+#
+# total_input_tokens is what the last response took in, the context as it
+# stands. The percentage is of the whole window, context_window_size. Claude
+# Code's own used_percentage is of the window less what auto-compact keeps
+# back, so it reads higher. Before the first response there's nothing to say.
+exec jq -r '
+  .context_window as $c
+  | if ($c.total_input_tokens // 0) == 0 or ($c.context_window_size // 0) == 0 then
+      "context -"
+    else
+      "context \($c.total_input_tokens / 1000 | floor)k / \($c.context_window_size / 1000 | floor)k (\($c.total_input_tokens * 100 / $c.context_window_size | floor)%)"
+    end'
