@@ -1232,7 +1232,7 @@ fn yes(question: &str) -> bool {
     print!("{question} [y/N] ");
     let _ = io::stdout().flush();
     let mut answer = String::new();
-    let _ = io::stdin().lock().read_line(&mut answer);
+    let _ = crate::timing::waiting(|| io::stdin().lock().read_line(&mut answer));
     matches!(answer.trim(), "y" | "Y" | "yes")
 }
 
@@ -1388,6 +1388,9 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
         Ok(menu)
     };
     let mut menu = viewing(&view)?;
+    // Timed up to when it's drawn: from folio's start, then from each key that changed it.
+    let shown_as = |view: &View| format!("menu: {}", view.title());
+    let mut timed = Some(format!("{}, the first view", shown_as(&view)));
     let failed = |e: io::Error| format!("the terminal: {e}");
     let mut screen = enter().map_err(failed)?;
     // What's left to do once the menu's gone, if anything.
@@ -1399,7 +1402,12 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let shown = (|| -> Result<Option<Then>, String> {
         loop {
             screen.draw(|f| menu.draw(f)).map_err(failed)?;
-            let Event::Key(key) = event::read().map_err(failed)? else {
+            if let Some(what) = timed.take() {
+                crate::timing::report(&what);
+            }
+            let read = event::read().map_err(failed);
+            crate::timing::restart();
+            let Event::Key(key) = read? else {
                 continue;
             };
             if key.kind == KeyEventKind::Release {
@@ -1444,6 +1452,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 Action::Go(to) => {
                     let from = std::mem::replace(&mut view, to);
                     menu = viewing(&view)?;
+                    timed = Some(shown_as(&view));
                     // Up from a repo or a thread, it's the one chosen.
                     if from.up().as_ref() == Some(&view) {
                         menu.select_way_to(&from);
@@ -1452,7 +1461,10 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 }
             };
             menu.status = status;
+            // What it did outside the menu is its own to be slow: timed is the reloading.
+            crate::timing::restart();
             menu.reload(items(engine, &view, current)?);
+            timed = Some(format!("{}, reloaded", shown_as(&view)));
         }
     })();
     leave();

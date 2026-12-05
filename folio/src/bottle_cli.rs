@@ -122,7 +122,9 @@ impl Cli {
         let writer = std::thread::spawn(move || {
             let _ = stdin.write_all(&input);
         });
-        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let line = crate::timing::line(command.iter().map(std::ffi::OsStr::new));
+        let output = crate::timing::timed(|| line, || child.wait_with_output())
+            .map_err(|e| e.to_string())?;
         let _ = writer.join();
         Ok(output)
     }

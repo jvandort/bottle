@@ -50,6 +50,7 @@ mod store;
 #[cfg(test)]
 mod tempdir;
 mod threads;
+mod timing;
 
 use std::env;
 use std::path::PathBuf;

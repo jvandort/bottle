@@ -43,6 +43,9 @@ pub fn main(args: Vec<String>) -> ExitCode {
     }
     crate::log::to_file("folio");
     crate::log::write("command", &asked);
+    if !matches!(matches.subcommand_name(), Some("serve" | "runner")) {
+        crate::timing::start();
+    }
     let began = std::time::Instant::now();
     // What folio keeps, in the format it reads, before it reads any.
     if let Err(e) = crate::migrate::ensure() {
@@ -93,6 +96,10 @@ pub fn main(args: Vec<String>) -> ExitCode {
         _ => return runner_command(sub),
     };
     let took = began.elapsed().as_secs_f64();
+    // The menu's reported by view, and whatever it left for is its own.
+    if !name.is_empty() {
+        crate::timing::report(&asked);
+    }
     match outcome {
         Ok(code) => {
             crate::log::write("command", &format!("exited {code} in {took:.1}s"));

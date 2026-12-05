@@ -55,7 +55,10 @@ fn piped(command: &mut Command, input: Option<&str>, check: bool) -> Result<Ran,
             let _ = stdin.write_all(input.as_bytes());
         });
     }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let line =
+        crate::timing::line(std::iter::once(command.get_program()).chain(command.get_args()));
+    let output =
+        crate::timing::timed(|| line, || child.wait_with_output()).map_err(|e| e.to_string())?;
     if !output.status.success() {
         crate::interrupt::check()?;
     }

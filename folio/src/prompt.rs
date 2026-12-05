@@ -9,6 +9,10 @@ use std::io::{BufRead, Write};
 /// by a read: stdin's polled, a while at a time, between looks at whether it came. One that ends
 /// a prompt is forgotten after: it ended the prompt, not the command.
 pub fn input(prompt: &str) -> Option<String> {
+    crate::timing::waiting(|| asked(prompt))
+}
+
+fn asked(prompt: &str) -> Option<String> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     print!("{prompt}");
     let _ = std::io::stdout().flush();
@@ -53,6 +57,10 @@ pub fn input(prompt: &str) -> Option<String> {
 
 /// A line from the terminal, unechoed, after `prompt`.
 pub fn getpass(prompt: &str) -> Result<String, String> {
+    crate::timing::waiting(|| unechoed(prompt))
+}
+
+fn unechoed(prompt: &str) -> Result<String, String> {
     use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
     let stdin = std::io::stdin();
     let saved = tcgetattr(&stdin).map_err(|_| "can't read the terminal's settings".to_string())?;

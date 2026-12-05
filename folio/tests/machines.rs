@@ -504,6 +504,36 @@ fn what_a_command_did_and_how_it_ended() {
 }
 
 #[test]
+fn a_slow_command_says_where_its_time_went() {
+    let f = Folio::new();
+    f.ok(&["new", "t"]);
+    // Fast enough: nothing.
+    f.with(&["list"], &[("FOLIO_SLOW", "1000")]);
+    assert!(
+        !log(&f).iter().any(|l| l.starts_with("timing folio list")),
+        "{:?}",
+        log(&f)
+    );
+    // Slower than nothing: what it took, and each process, git's among them.
+    f.with(&["list"], &[("FOLIO_SLOW", "0")]);
+    let log = log(&f);
+    let at = log
+        .iter()
+        .position(|l| l.starts_with("timing folio list: "))
+        .unwrap_or_else(|| panic!("{log:?}"));
+    assert!(log[at].contains("s, processes "), "{}", log[at]);
+    let listed: Vec<&String> = log[at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("timing   +"))
+        .collect();
+    assert!(listed.iter().any(|l| l.contains("s git ")), "{listed:?}");
+    // A long command line is cut short.
+    assert!(log.iter().all(|l| l.chars().count() < 400), "{log:?}");
+    // A server isn't timed: it would only grow.
+    assert!(!log.iter().any(|l| l.starts_with("timing folio serve")));
+}
+
+#[test]
 fn a_failure_is_recorded_with_what_was_said() {
     let f = Folio::new();
     f.with(&["new", "t"], &[("FAKE_CLI_FAIL", "start")]);

@@ -21,11 +21,17 @@ pub fn succeeds(args: &[&str], repo: Option<&Path>) -> bool {
     if crate::interrupt::guard(&mut git).is_err() {
         return false;
     }
-    git.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let line = crate::timing::line(std::iter::once(git.get_program()).chain(git.get_args()));
+    crate::timing::timed(
+        || line,
+        || {
+            git.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        },
+    )
 }
 
 /// git `args` in `repo`, its stripped stdout; its failure as bottle's modules said it: what git
@@ -33,9 +39,8 @@ pub fn succeeds(args: &[&str], repo: Option<&Path>) -> bool {
 pub fn bottle_git(args: &[&str], repo: Option<&Path>) -> Result<String, String> {
     let mut git = command(args, repo);
     crate::interrupt::guard(&mut git)?;
-    let output = git
-        .stdin(Stdio::null())
-        .output()
+    let line = crate::timing::line(std::iter::once(git.get_program()).chain(git.get_args()));
+    let output = crate::timing::timed(|| line, || git.stdin(Stdio::null()).output())
         .map_err(|e| format!("git: {e}"))?;
     if !output.status.success() {
         crate::interrupt::check()?;
@@ -85,9 +90,18 @@ fn run(
         // What git doesn't read is its to refuse: a failure here shows in its status.
         let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let output = crate::timing::timed(
+        || {
+            let mut line = vec!["git"];
+            if let Some(repo) = repo {
+                line.extend(["-C", repo.to_str().unwrap_or("?")]);
+            }
+            line.extend(args);
+            crate::timing::line(line.into_iter().map(std::ffi::OsStr::new))
+        },
+        || child.wait_with_output(),
+    )
+    .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if check && !output.status.success() {
         crate::interrupt::check()?;
         let said = String::from_utf8_lossy(&output.stderr).trim().to_string();

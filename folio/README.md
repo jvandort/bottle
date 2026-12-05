@@ -753,6 +753,16 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `folio auth set` / `list` / `rm` | Credentials bottles get (see Credentials) |
 | `folio serve start` / `stop` | What bottles' machines route to folio: their git, credentials, ssh and messages; it stops itself once every thread is paused |
 
+Each command records what it did in `~/.folio/logs/folio.log`. One that takes
+longer than `FOLIO_SLOW` seconds (half a second unless set) also records where
+the time went, under `timing`: how long it took, how much of that was the
+processes it ran, and each of them, with when it started and how long it took.
+In the menu it's each view, from your key to its being drawn, the first from
+folio's start. Time spent waiting for you to answer isn't counted, and a fast
+command records nothing more. So when folio feels slow, see what it says:
+
+    grep -A30 ' timing ' ~/.folio/logs/folio.log | tail -40
+
 Leave the thread out, on a terminal, and you choose it from a list: the
 repo's threads, most recently active first, with their state. Move with j/k
 or the arrow keys, Enter to choose, q or Esc to leave. For `claude` and

@@ -1,0 +1,142 @@
+//! Where a command's time went, in folio.log, when it was slow.
+//!
+//! Every process folio runs through git.rs, the engine, or bottle-cli is timed. A command, or a
+//! menu's view, that took longer than FOLIO_SLOW seconds (default 0.5) is recorded under "timing"
+//! with how long it took and how much of that was its processes, then each process, with when it
+//! started and how long it took. Processes run at once each count, so theirs can add up to more
+//! than the whole. Time not in them is folio's own, or a process run some other way. Time spent
+//! waiting for you to answer isn't counted at all.
+//!
+//! Always on, like curate's, because the slow ones are the ones you didn't expect. A fast command
+//! writes nothing.
+
+use std::sync::Mutex;
+use std::time::Instant;
+
+struct Timing {
+    /// Since when what's timed is reported: the process's start, then the last report.
+    since: Instant,
+    /// (start, duration, argv), the times since `since`.
+    calls: Vec<(f64, f64, String)>,
+    /// How long of it was spent waiting for you.
+    waited: f64,
+}
+
+static TIMING: Mutex<Option<Timing>> = Mutex::new(None);
+
+/// Past this many, a command's processes aren't listed one by one, only counted.
+const LISTED: usize = 2000;
+
+/// `f` of what's being timed; nothing, if timing never started.
+fn with<T>(f: impl FnOnce(&mut Timing) -> T) -> Option<T> {
+    let mut timing = TIMING.lock().unwrap_or_else(|p| p.into_inner());
+    timing.as_mut().map(f)
+}
+
+/// Time this command from now on. Not `serve`, or a runner's: they run for days, and a log of
+/// every process they ran would only grow.
+pub fn start() {
+    *TIMING.lock().unwrap_or_else(|p| p.into_inner()) = Some(Timing {
+        since: Instant::now(),
+        calls: Vec::new(),
+        waited: 0.0,
+    });
+}
+
+/// `f`, a process `argv` names, timed.
+pub fn timed<T>(argv: impl FnOnce() -> String, f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = f();
+    let took = start.elapsed().as_secs_f64();
+    let argv = argv();
+    with(|t| {
+        let at = start.saturating_duration_since(t.since).as_secs_f64();
+        if t.calls.len() < LISTED {
+            t.calls.push((at, took, argv));
+        }
+    });
+    result
+}
+
+/// `f`, waiting for you to answer: not counted.
+pub fn waiting<T>(f: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = f();
+    let took = start.elapsed().as_secs_f64();
+    with(|t| t.waited += took);
+    result
+}
+
+/// Past this many characters, a command line is cut short: a script given whole can be pages.
+const LINE: usize = 300;
+
+/// A process's command line as the report shows it: bare words, and `{:?}` quoted otherwise, cut
+/// short past LINE.
+pub fn line<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> String {
+    let line = argv
+        .into_iter()
+        .map(|a| {
+            let a = a.to_string_lossy();
+            if !a.is_empty() && a.chars().all(|c| c.is_ascii_graphic()) {
+                a.into_owned()
+            } else {
+                format!("{a:?}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.char_indices().nth(LINE) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line,
+    }
+}
+
+fn slow() -> f64 {
+    std::env::var("FOLIO_SLOW")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0.5)
+}
+
+/// Report `what`, everything since the last report, if it was slow, and start over.
+pub fn report(what: &str) {
+    let Some((took, calls)) = with(|t| {
+        let took = t.since.elapsed().as_secs_f64() - t.waited;
+        t.since = Instant::now();
+        t.waited = 0.0;
+        (took, std::mem::take(&mut t.calls))
+    }) else {
+        return;
+    };
+    if took < slow() {
+        return;
+    }
+    let ran: f64 = calls.iter().map(|c| c.1).sum();
+    crate::log::write(
+        "timing",
+        &format!("{what}: {took:.3}s, processes {ran:.3}s in {}", calls.len()),
+    );
+    for (at, took, argv) in calls {
+        crate::log::write("timing", &format!("  +{at:.3}s {took:.3}s {argv}"));
+    }
+}
+
+/// Forget what's been timed: what follows was waiting on you, not folio.
+pub fn restart() {
+    with(|t| {
+        t.since = Instant::now();
+        t.calls.clear();
+        t.waited = 0.0;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_quotes_only_what_needs_it() {
+        let args = ["git", "log", "--format=%ct %s", ""].map(std::ffi::OsStr::new);
+        assert_eq!(line(args), r#"git log "--format=%ct %s" """#);
+    }
+}

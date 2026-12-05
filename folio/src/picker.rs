@@ -132,6 +132,10 @@ fn size() -> (u16, u16) {
 
 /// Show the picker on this terminal; what was chosen, or None.
 pub fn pick(title: &str, choices: Vec<Choice>) -> Result<Option<Choice>, String> {
+    crate::timing::waiting(|| picked(title, choices))
+}
+
+fn picked(title: &str, choices: Vec<Choice>) -> Result<Option<Choice>, String> {
     let mut picker = Picker::new(title, choices);
     let mut out = std::io::stdout();
     let failed = |e: std::io::Error| format!("the terminal: {e}");
