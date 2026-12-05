@@ -2334,6 +2334,16 @@ mod tests {
         assert_eq!(known(&far_1.unwrap().size), far);
         // The thread's counts it as going with it too.
         assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
+        // Checked out, it goes with it all the same: HEAD's no ref of its own.
+        git(&["switch", "-q", "keep"]);
+        let mut checked_out = thread_items(&repo, "t").unwrap();
+        walk_all(&mut checked_out);
+        let far_1 = checked_out.iter().find_map(|i| match i {
+            Item::Branch(b) if b.name == "far-1" => Some(known(&b.size)),
+            _ => None,
+        });
+        assert_eq!(far_1, Some(far));
+        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
     }
 
     #[test]

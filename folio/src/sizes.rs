@@ -18,7 +18,8 @@ const WALKERS: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Walk {
     /// A walk of `repo`: the disk size of the objects `revs` reach and no ref does but those
-    /// `excluded` matches (globs of whole refnames, `*` matching `/` too).
+    /// `excluded` matches (globs of whole refnames, `*` matching `/` too). HEAD isn't a ref here:
+    /// a branch excluded is no less deleted for being checked out.
     Git {
         repo: PathBuf,
         revs: Vec<String>,
@@ -47,7 +48,8 @@ impl Walk {
         args.extend(revs.iter().cloned());
         args.push("--not".into());
         args.extend(excluded.iter().map(|e| format!("--exclude={e}")));
-        args.push("--all".into());
+        // Every ref, as --all, but not HEAD, which is the branch checked out.
+        args.push("--glob=*".into());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         crate::git::git(&args, Some(repo)).ok()?.trim().parse().ok()
     }
