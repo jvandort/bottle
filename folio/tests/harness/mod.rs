@@ -508,13 +508,35 @@ impl Folio {
     }
 
     /// `folio list`'s rows: each thread's columns, by its name.
+    /// `folio list`'s rows, by thread: the words of its STATE, RUNNER, SIDECAR, SNAPSHOT (its
+    /// age, then its size), then ACTIVE, each cell read where its header is.
     pub fn rows(&self) -> std::collections::BTreeMap<String, Vec<String>> {
-        self.ok(&["list"])
-            .lines()
-            .skip(1)
+        let out = self.ok(&["list"]);
+        let mut lines = out.lines();
+        let header = lines.next().unwrap();
+        let at = |name: &str| header.find(name).unwrap();
+        let mut starts: Vec<usize> = ["THREAD", "ACTIVE", "STATE", "SNAPSHOT", "RUNNER", "SIDECAR"]
+            .iter()
+            .map(|h| at(h))
+            .collect();
+        starts.sort();
+        lines
             .map(|l| {
-                let words: Vec<String> = l.split_whitespace().map(String::from).collect();
-                (words[0].clone(), words[1..].to_vec())
+                let cell = |name: &str| -> Vec<String> {
+                    let start = at(name);
+                    let end = starts.iter().find(|s| **s > start).copied();
+                    let end = end.unwrap_or(l.len()).min(l.len());
+                    l.get(start.min(l.len())..end)
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect()
+                };
+                let row = ["STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE"]
+                    .iter()
+                    .flat_map(|h| cell(h))
+                    .collect();
+                (cell("THREAD").concat(), row)
             })
             .collect()
     }

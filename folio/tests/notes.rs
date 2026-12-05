@@ -583,7 +583,7 @@ fn folio_notes_in_a_repo_lists_its_view() {
     assert_eq!(
         out,
         format!(
-            "  global notes\nShared notes:\n  shared notes: {}\n  \
+            "  global notes\n  shared notes: {}  1 proposal to review\n  \
              project  fix-it  genie/notes-1  1 file\nThreads:\n  fix-it: {}\n",
             repo_notes(&f).display(),
             notes(&f, "fix-it").display()
@@ -604,7 +604,7 @@ fn folio_notes_elsewhere_lists_the_global_view_each_repo_marked() {
     assert_eq!(
         out,
         format!(
-            "Global notes:\n  global notes: {}\n  global  project/fix-it  genie/notes-2  1 file\n\
+            "  global notes: {}  1 proposal to review\n  global  project/fix-it  genie/notes-2  1 file\n\
              Repos:\n  project  1 proposal to review\n",
             global_notes(&f).display()
         )
@@ -622,7 +622,7 @@ fn its_diff_then_yes_accepts_it_as_the_agents_and_takes_it_from_the_lane() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Shared notes", b"jd"),
+            (b"shared notes", b"jd"),
             (
                 b"Accept genie/notes-1 from fix-it into project's notes?",
                 b"y\r",
@@ -643,7 +643,7 @@ fn its_diff_then_yes_accepts_it_as_the_agents_and_takes_it_from_the_lane() {
         git_in(&store, &["for-each-ref", "refs/namespaces/fix-it-out/"]),
         ""
     );
-    assert!(f.ok(&[]).contains("No outstanding reviews."));
+    assert!(f.ok(&[]).contains("no proposals"));
 }
 
 #[test]
@@ -652,7 +652,7 @@ fn its_diff_then_no_leaves_it() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Shared notes", b"jd"),
+            (b"shared notes", b"jd"),
             (b"Accept genie/notes-1", b"n\r"),
             (b"Left", b"q"),
         ],
@@ -718,7 +718,7 @@ fn a_threads_view_has_its_branches_by_feature() {
         );
     }
     // The thread is the last row: Enter goes into it.
-    let (code, out) = f.on_terminal(&[], &[(b"Threads", b"G\r"), (b"No feature", b"q")]);
+    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"G\r"), (b"No feature", b"q")]);
     assert_eq!(code, 0, "{out}");
     for told in [
         "genie/fix-it-2",
@@ -739,7 +739,7 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Threads", b"GR"),
+            (b"THREAD", b"GR"),
             (b"Rename fix-it to", b"fixed\r"),
             (b"Press Enter", b"\r"),
             (b"pause it first", b"q"),
@@ -750,7 +750,7 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Threads", b"GR"),
+            (b"THREAD", b"GR"),
             (b"Rename fix-it to", b"fixed\r"),
             (b"Renamed", b"q"),
         ],
@@ -789,7 +789,7 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Threads", b"G\r"),
+            (b"THREAD", b"G\r"),
             (b"genie/fix-it-2", b"jD"),
             (b"Delete it from fix-it's lane? [y/N]", b"y\r"),
             (b"Deleted", b"q"),
@@ -803,7 +803,7 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Threads", b"G\r"),
+            (b"THREAD", b"G\r"),
             (b"genie/fix-it-2", b"D"),
             (b"Type genie/fix-it-2 to delete it: ", b"no\r"),
             (b"Kept", b"D"),
@@ -879,7 +879,7 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Threads", b"G\r"),
+            (b"THREAD", b"G\r"),
             (b"genie/fix-it-2", b"c"),
             (b"starts at", b"k\r"),
         ],
@@ -897,7 +897,7 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
     // Its clean line starts where the branch under it ends: the second commit is all there is.
     assert_eq!(git_in(&f.repo, &["rev-parse", "HEAD"]), first, "{out}");
     // c again goes back to the review, nothing asked.
-    let (code, out) = f.on_terminal(&[], &[(b"Threads", b"G\r"), (b"genie/fix-it-2", b"c")]);
+    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"G\r"), (b"genie/fix-it-2", b"c")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
 }
@@ -910,7 +910,7 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     let (code, out) = f.on_terminal_in(
         None,
         &[],
-        &[(b"Shared notes", b"jc"), (b"starts at", b"\r")],
+        &[(b"shared notes", b"jc"), (b"starts at", b"\r")],
         &[("FOLIO_CD_FILE", &cd.display().to_string())],
     );
     assert_eq!(code, 0, "{out}");
@@ -929,7 +929,7 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Shared notes", b"jjd"),
+            (b"shared notes", b"jjd"),
             (b"Accept genie/notes-2", b"y\r"),
             (b"Accepted", b"q"),
         ],
@@ -937,14 +937,14 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     assert_eq!(code, 0, "{out}");
     assert!(git_in(&store, &["show", "main:Test.md"]).contains("Test.md"));
     // c again goes back to the review begun, nothing asked.
-    let (code, out) = f.on_terminal(&[], &[(b"Shared notes", b"jc")]);
+    let (code, out) = f.on_terminal(&[], &[(b"shared notes", b"jc")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
     // And it's accepted from there: the review gone back to, and finished.
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"Shared notes", b"jd"),
+            (b"shared notes", b"jd"),
             (b"Accept genie/notes-1", b"y\r"),
             (b"Accepted", b"q"),
         ],

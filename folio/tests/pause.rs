@@ -373,14 +373,14 @@ fn list_shows_each_threads_snapshot_its_size_and_age() {
     let rows = f.rows();
     assert_eq!(
         rows["fix-it"][..6],
-        ["paused", "local", "-", &size, "just", "now"]
+        ["paused", "local", "-", "just", "now", &size]
     );
     assert_eq!(rows["other"][..4], ["running", "local", "-", "-"]);
     // Resumed, it still has the one it came from.
     f.ok(&["shell", "fix-it"]);
     assert_eq!(
         f.rows()["fix-it"][..6],
-        ["running", "local", "-", &size, "just", "now"]
+        ["running", "local", "-", "just", "now", &size]
     );
 }
 

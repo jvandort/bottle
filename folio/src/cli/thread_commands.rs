@@ -434,9 +434,10 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
     let all = span("threads", || threads::all(&repo))?;
     let states = span("states", || threads::states(engine, &repo, &all))?;
     let all = span("most recent first", || threads::recent(&repo, all, &states));
+    // Who, how lately, and how it is first; where it runs last.
     let mut rows = vec![
         [
-            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "", "ACTIVE", "FEATURES",
+            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "RUNNER", "SIDECAR",
         ]
         .map(String::from)
         .to_vec(),
@@ -468,25 +469,14 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
                 }
             }
         };
-        let mut features: Vec<&str> = bottle
-            .into_iter()
-            .flat_map(|b| &b.features)
-            .map(String::as_str)
-            .collect();
-        features.sort();
         rows.push(vec![
             thread.name.clone(),
+            ago(threads::last_active(&repo, thread, row)),
             state.to_string(),
-            runner,
-            sidecar,
             snapshot_age,
             snapshot_size,
-            ago(threads::last_active(&repo, thread, row)),
-            if features.is_empty() {
-                "-".into()
-            } else {
-                features.join(" ")
-            },
+            runner,
+            sidecar,
         ]);
     }
     Ok(rows)

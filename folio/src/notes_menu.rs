@@ -149,6 +149,8 @@ pub enum Item {
         label: String,
         path: PathBuf,
         columns: Vec<Cell>,
+        /// What waits there, beside it: "no proposals".
+        note: String,
     },
     /// Another view: up a level, a repo's from the global, a thread's from its repo's. `note` says
     /// what waits there, and whether it's the repo you're in. A thread's has its notes at `path`.
@@ -160,8 +162,12 @@ pub enum Item {
         /// A thread's, as `folio list` has it, and its sizes.
         columns: Vec<Cell>,
     },
-    /// A table's header: `folio list`'s, over the threads.
-    Columns(Vec<String>),
+    /// A table's header, which starts its section, the blank line before it all that sets it apart
+    /// on screen: `title` is what a listing calls it ("Threads").
+    Table {
+        title: String,
+        header: Vec<String>,
+    },
     /// A branch of a thread's, in its lane.
     Branch(Branch),
 }
@@ -191,7 +197,7 @@ impl Item {
                 columns,
                 ..
             } => format!("{label} {note} {}", searched(columns)),
-            Item::Columns(c) => c.join(" "),
+            Item::Table { title, header } => format!("{title} {}", header.join(" ")),
             Item::Branch(b) => {
                 format!("{} {} {} {}", b.name, b.lanes, b.local.join(" "), b.subject)
             }
@@ -360,19 +366,18 @@ fn count(n: usize, what: &str) -> String {
 }
 
 /// A shared store under `heading`: the notes, then what's proposed to them, or that nothing is.
-fn store_items(heading: &str, label: &str, store: &review::Store) -> Result<Vec<Item>, String> {
+fn store_items(label: &str, store: &review::Store) -> Result<Vec<Item>, String> {
     let waiting = store.waiting()?;
-    let mut items = vec![
-        Item::Heading(heading.into()),
-        Item::Open {
-            label: label.into(),
-            path: store.path.clone(),
-            columns: Vec::new(),
-        },
-    ];
-    if waiting.is_empty() {
-        items.push(Item::Note("No outstanding reviews.".into()));
-    }
+    let note = match waiting.len() {
+        0 => "no proposals".to_string(),
+        n => format!("{} to review", count(n, "proposal")),
+    };
+    let mut items = vec![Item::Open {
+        label: label.into(),
+        path: store.path.clone(),
+        columns: Vec::new(),
+        note,
+    }];
     items.extend(waiting.into_iter().map(Item::Proposal));
     Ok(items)
 }
@@ -391,7 +396,7 @@ fn way_up(view: &View, label: String, note: String) -> Item {
 /// The global view: the global notes and what threads propose to them, then every repo to go
 /// into.
 fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
-    let mut items = store_items("Global notes", "global notes", &review::global_store())?;
+    let mut items = store_items("global notes", &review::global_store())?;
     let mut repos: Vec<Repo> = current.into_iter().cloned().collect();
     repos.extend(repos::known().into_iter().filter(|r| Some(r) != current));
     let mut rows = Vec::new();
@@ -439,7 +444,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         });
         let shared = scope.spawn(|| {
             span("shared notes' proposals", || {
-                store_items("Shared notes", "shared notes", &review::repo_store(repo))
+                store_items("shared notes", &review::repo_store(repo))
             })
         });
         let refs = scope.spawn(|| span("refs", || crate::lanes::Refs::read(&repo.path)));
@@ -477,8 +482,10 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         // After the snapshot's age and size.
         let at = snapshot.map_or(header.len(), |n| n + 2);
         header.splice(at..at, ["GIT".to_string(), "NOTES".to_string()]);
-        items.push(Item::Heading("Threads".into()));
-        items.push(Item::Columns(header));
+        items.push(Item::Table {
+            title: "Threads".into(),
+            header,
+        });
         items.extend(rows.into_iter().map(|mut row| {
             let thread = row.remove(0);
             let notes = threads::notes_dir(repo, &thread);
@@ -515,14 +522,14 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     }
     // Last, out of the way: there's nothing to go into, only their notes to read.
     if !archived.is_empty() {
-        items.push(Item::Heading("Archived".into()));
         // A table: the size of the snapshot it keeps, of what only it holds in git (still to
         // come), and of its notes.
-        items.push(Item::Columns(
-            ["THREAD", "SNAPSHOT", "GIT", "NOTES", "ARCHIVED"]
+        items.push(Item::Table {
+            title: "Archived".into(),
+            header: ["ARCHIVED", "SNAPSHOT", "GIT", "NOTES", "SINCE"]
                 .map(String::from)
                 .to_vec(),
-        ));
+        });
         for thread in archived {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
             let path = threads::notes_dir(repo, &thread.name);
@@ -540,6 +547,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                     label: thread.name,
                     path,
                     columns,
+                    note: String::new(),
                 }
             } else {
                 let cells: Vec<String> = columns.iter().map(Cell::shown).collect();
@@ -766,10 +774,16 @@ pub fn listing(items: &[Item]) -> String {
                 label,
                 path,
                 columns,
+                note,
             } => {
                 let cells: Vec<String> = columns.iter().map(Cell::shown).collect();
                 let row = [vec![label.clone()], cells].concat().join("  ");
-                text += &format!("  {row}: {}\n", path.display())
+                let note = if note.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {note}")
+                };
+                text += &format!("  {row}: {}{note}\n", path.display())
             }
             Item::Go {
                 label,
@@ -787,7 +801,7 @@ pub fn listing(items: &[Item]) -> String {
                 };
                 text += &format!("  {}  {}  {size}{local}  {}\n", b.name, b.lanes, b.subject)
             }
-            Item::Columns(_) => {}
+            Item::Table { title, .. } => text += &format!("{title}:\n"),
         }
     }
     text
@@ -887,7 +901,7 @@ impl Menu {
     fn sections(&self) -> Vec<Vec<usize>> {
         let mut sections: Vec<Vec<usize>> = vec![Vec::new()];
         for (i, item) in self.items.iter().enumerate() {
-            if matches!(item, Item::Heading(_)) {
+            if matches!(item, Item::Heading(_) | Item::Table { .. }) {
                 sections.push(Vec::new());
             } else if item.choosable() {
                 sections.last_mut().unwrap().push(i);
@@ -1147,7 +1161,7 @@ impl Menu {
         let mut table_of: Vec<usize> = Vec::new();
         for item in &self.items {
             let cells = match item {
-                Item::Columns(header) => {
+                Item::Table { header, .. } => {
                     tables.push(Vec::new());
                     Some(header.clone())
                 }
@@ -1206,13 +1220,14 @@ impl Menu {
             .enumerate()
             .map(|(i, item)| {
                 let line = match item {
-                    Item::Heading(title) => {
-                        // A blank line between sections.
-                        let title = Line::from(title.clone().bold());
+                    Item::Heading(title) => Line::from(title.clone().bold()),
+                    // A blank line before a table: the threads', the archived threads'.
+                    Item::Table { header, .. } => {
+                        let header = Line::from(cells(i, header)).dim();
                         return if i == 0 {
-                            ListItem::new(title)
+                            ListItem::new(header)
                         } else {
-                            ListItem::new(vec![Line::default(), title])
+                            ListItem::new(vec![Line::default(), header])
                         };
                     }
                     Item::Note(note) => Line::from(note.clone().dim().italic()),
@@ -1240,7 +1255,6 @@ impl Menu {
                         Span::from(l.summary()).dim(),
                     ]),
 
-                    Item::Columns(header) => Line::from(cells(i, header)).dim(),
                     Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
                         if !columns.is_empty() =>
                     {
@@ -1255,6 +1269,10 @@ impl Menu {
                             Span::from(rest.to_string()),
                         ])
                     }
+                    Item::Open { label, note, .. } if !note.is_empty() => Line::from(vec![
+                        Span::from(label.clone()),
+                        Span::from(format!("  {note}")).dim(),
+                    ]),
                     Item::Open { label, .. } => Line::from(label.clone()),
                     Item::Go {
                         view, label, note, ..
@@ -1757,6 +1775,7 @@ mod tests {
             label: label.into(),
             path: format!("/open/{label}").into(),
             columns: Vec::new(),
+            note: String::new(),
         }
     }
 
@@ -2040,7 +2059,7 @@ mod tests {
             "│  ↑ bottle                                      │"
         );
         assert_eq!(
-            rows[4],
+            rows[3],
             "│▸ genie/memory-1  agent  -    a commit          │"
         );
     }
@@ -2056,26 +2075,32 @@ mod tests {
             columns: vec![state.into(), active.into()],
         };
         let mut m = Menu::new(vec![
-            Item::Heading("Threads".into()),
-            Item::Columns(vec!["THREAD".into(), "STATE".into(), "ACTIVE".into()]),
+            Item::Table {
+                title: "Threads".into(),
+                header: vec!["THREAD".into(), "STATE".into(), "ACTIVE".into()],
+            },
             thread("memory", "running", "just now"),
             thread("gpu", "paused", "3d ago"),
         ]);
         let rows = drawn(&mut m, 40, 8);
-        assert_eq!(rows[2], "│  THREAD  STATE    ACTIVE             │");
-        assert_eq!(rows[3], "│▸ memory  running  just now           │");
-        assert_eq!(rows[4], "│  gpu     paused   3d ago             │");
+        // First, no blank line above it.
+        assert_eq!(rows[1], "│  THREAD  STATE    ACTIVE             │");
+        assert_eq!(rows[2], "│▸ memory  running  just now           │");
+        assert_eq!(rows[3], "│  gpu     paused   3d ago             │");
         // The archived threads are a table of their own, its columns as wide as its own are.
         m.reload(
             [
                 m.items.clone(),
                 vec![
-                    Item::Heading("Archived".into()),
-                    Item::Columns(vec!["THREAD".into(), "SNAPSHOT".into()]),
+                    Item::Table {
+                        title: "Archived".into(),
+                        header: vec!["ARCHIVED".into(), "SNAPSHOT".into()],
+                    },
                     Item::Open {
                         label: "a-much-longer-name".into(),
                         path: "/notes/a".into(),
                         columns: vec!["1.0M".into()],
+                        note: String::new(),
                     },
                 ],
             ]
@@ -2084,13 +2109,13 @@ mod tests {
         let rows = drawn(&mut m, 40, 14);
         let rows: Vec<&String> = rows
             .iter()
-            .filter(|r| r.contains("THREAD") || r.contains("a-much"))
+            .filter(|r| r.contains("THREAD") || r.contains("ARCHIVED") || r.contains("a-much"))
             .collect();
         assert_eq!(
             rows,
             [
                 "│  THREAD  STATE    ACTIVE             │",
-                "│  THREAD              SNAPSHOT        │",
+                "│  ARCHIVED            SNAPSHOT        │",
                 "│  a-much-longer-name  1.0M            │",
             ]
         );
@@ -2117,11 +2142,12 @@ mod tests {
             ],
         };
         let mut m = Menu::new(vec![
-            Item::Columns(
-                ["THREAD", "SNAPSHOT", "GIT", "STATE"]
+            Item::Table {
+                title: "Threads".into(),
+                header: ["THREAD", "SNAPSHOT", "GIT", "STATE"]
                     .map(String::from)
                     .to_vec(),
-            ),
+            },
             thread("memory", Size::Pending(walk("a"))),
             thread("gpu", Size::Pending(walk("b"))),
             thread("twin", Size::Pending(walk("a"))),
@@ -2173,8 +2199,10 @@ mod tests {
             Item::Heading("Shared notes".into()),
             open("shared notes"),
             Item::Note("No outstanding reviews.".into()),
-            Item::Heading("Threads".into()),
-            Item::Columns(vec!["THREAD".into()]),
+            Item::Table {
+                title: "Threads".into(),
+                header: vec!["THREAD".into()],
+            },
             Item::Go {
                 view: View::Thread(repo.clone(), "memory".into()),
                 label: "memory".into(),
@@ -2482,10 +2510,10 @@ mod tests {
                 "│  To review                                                                       │",
                 "│▸ global  bottle/memory  genie/notes-1  2 files  rules/                           │",
                 "│  bottle  fix-it         genie/notes-2  1 file                                    │",
-                "│                                                                                  │",
                 "│  Shared notes                                                                    │",
                 "│  bottle                                                                          │",
                 "│  global                                                                          │",
+                "│                                                                                  │",
                 "│                                                                                  │",
                 "│                                                                                  │",
                 "└──────────────────────────────────────────────────────────────────────────────────┘",
@@ -2512,7 +2540,7 @@ mod tests {
             "│  No outstanding reviews.                       │"
         );
         assert_eq!(
-            rows[5],
+            rows[4],
             "│▸ global                                        │"
         );
         assert_eq!(rows[7], " x open in Obsidian  ·  q quit");
