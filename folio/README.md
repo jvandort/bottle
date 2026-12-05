@@ -760,7 +760,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `folio serve start` / `stop` | What bottles' machines route to folio: their git, credentials, ssh and messages; it stops itself once every thread is paused |
 
 Each command records what it did in `~/.folio/logs/folio.log`. One that takes
-longer than `FOLIO_SLOW` seconds (half a second unless set) also records where
+longer than `FOLIO_SLOW` seconds (a fifth of a second unless set) also records where
 the time went, under `timing`: how long it took, how much of that was the
 processes it ran, and each of them, with when it started and how long it took.
 In the menu it's each view, from your key to its being drawn, the first from

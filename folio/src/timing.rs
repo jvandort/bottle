@@ -1,7 +1,7 @@
 //! Where a command's time went, in folio.log, when it was slow.
 //!
 //! Every process folio runs through git.rs, the engine, or bottle-cli is timed. A command, or a
-//! menu's view, that took longer than FOLIO_SLOW seconds (default 0.5) is recorded under "timing"
+//! menu's view, that took longer than FOLIO_SLOW seconds (default 0.2) is recorded under "timing"
 //! with how long it took and how much of that was its processes, then each process, with when it
 //! started and how long it took. Processes run at once each count, so theirs can add up to more
 //! than the whole. Time not in them is folio's own, or a process run some other way. Time spent
@@ -111,7 +111,7 @@ fn slow() -> f64 {
     std::env::var("FOLIO_SLOW")
         .ok()
         .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0.5)
+        .unwrap_or(0.2)
 }
 
 /// Report `what`, everything since the last report, if it was slow, and start over.
