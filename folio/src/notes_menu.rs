@@ -141,6 +141,9 @@ pub fn walk_all(items: &mut [Item]) {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Heading(String),
+    /// A heading of a part of the view apart from what's above it, with a blank line before it
+    /// as a table has: what deleted threads left, what's left over.
+    Part(String),
     /// Said, not chosen: "nothing to review".
     Note(String),
     Proposal(Proposal),
@@ -213,7 +216,7 @@ impl Item {
     /// What a search looks in: the row's words.
     fn text(&self) -> String {
         match self {
-            Item::Heading(t) | Item::Note(t) => t.clone(),
+            Item::Heading(t) | Item::Part(t) | Item::Note(t) => t.clone(),
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
             Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
             Item::Open { label, columns, .. } => format!("{label} {}", searched(columns)),
@@ -572,11 +575,11 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         .map(|(thread, path)| Item::Left(Left::found(repo, thread, path)))
         .collect();
     if !left.is_empty() {
-        items.push(Item::Heading("Left by deleted threads".into()));
+        items.push(Item::Part("Left by deleted threads".into()));
         items.extend(left);
     }
     if !remnants.is_empty() {
-        items.push(Item::Heading("Left over".into()));
+        items.push(Item::Part("Left over".into()));
         items.extend(remnant_items(repo, &remnants, true));
     }
     // Last, out of the way: there's nothing to go into, only their notes to read.
@@ -830,7 +833,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
         dropped: of.dropped.clone(),
     };
     if !gone.is_empty() {
-        items.push(Item::Heading("Beside its lanes".into()));
+        items.push(Item::Part("Beside its lanes".into()));
         items.extend(remnant_items(repo, &gone, false));
     }
     Ok(items)
@@ -899,7 +902,7 @@ pub fn listing(items: &[Item]) -> String {
     let path = |p: &Path| p.display().to_string();
     let lines = items.iter().map(|item| -> Vec<String> {
         match item {
-            Item::Heading(title) | Item::Note(title) => vec![title.clone()],
+            Item::Heading(title) | Item::Part(title) | Item::Note(title) => vec![title.clone()],
             Item::Proposal(p) => vec![
                 p.store.label.clone(),
                 p.thread.clone(),
@@ -1053,7 +1056,7 @@ impl Menu {
     fn sections(&self) -> Vec<Vec<usize>> {
         let mut sections: Vec<Vec<usize>> = vec![Vec::new()];
         for (i, item) in self.items.iter().enumerate() {
-            if matches!(item, Item::Heading(_) | Item::Table { .. }) {
+            if matches!(item, Item::Heading(_) | Item::Part(_) | Item::Table { .. }) {
                 sections.push(Vec::new());
             } else if item.choosable() {
                 sections.last_mut().unwrap().push(i);
@@ -1388,6 +1391,14 @@ impl Menu {
             .map(|(i, item)| {
                 let line = match item {
                     Item::Heading(title) => Line::from(title.clone().bold()),
+                    Item::Part(title) => {
+                        let title = Line::from(title.clone().bold());
+                        return if i == 0 {
+                            ListItem::new(title)
+                        } else {
+                            ListItem::new(vec![Line::default(), title])
+                        };
+                    }
                     // A blank line before a table: the threads', the archived threads'.
                     Item::Table { header, .. } => {
                         let header = Line::from(cells(i, header)).dim();
@@ -2196,9 +2207,22 @@ mod tests {
     }
 
     #[test]
+    fn a_part_has_a_blank_line_before_it_as_a_table_does() {
+        let mut m = Menu::new(vec![
+            Item::Heading("Open".into()),
+            open("global"),
+            Item::Part("Left over".into()),
+            open("bottle"),
+        ]);
+        let rows = drawn(&mut m, 30, 8);
+        assert_eq!(rows[3], "│                            │");
+        assert_eq!(rows[4], "│  Left over                 │");
+    }
+
+    #[test]
     fn what_a_deleted_thread_left_is_opened_or_deleted() {
         let mut m = Menu::new(vec![
-            Item::Heading("Left by deleted threads".into()),
+            Item::Part("Left by deleted threads".into()),
             Item::Left(left("project", "old-spike", 14)),
             Item::Left(left("other", "try", 1)),
             Item::Heading("Open".into()),
@@ -2729,7 +2753,7 @@ mod tests {
         assert_eq!(plan.locals, ["genie/t-1"]);
         let beside: Vec<(String, String)> = items
             .iter()
-            .skip_while(|i| *i != &Item::Heading("Beside its lanes".into()))
+            .skip_while(|i| *i != &Item::Part("Beside its lanes".into()))
             .filter_map(|i| match i {
                 Item::Remnant(r) => Some((r.label.clone(), r.note.clone())),
                 _ => None,
