@@ -116,6 +116,7 @@ pub fn attach(
     ensure_running(engine, repo, thread)?;
     ensure_session(engine, thread, session)?;
     engine.touch(&thread.bottle)?;
+    title(&thread.name);
     // -f detaches anything else on it: closing a terminal doesn't hang up its attach inside the VM.
     let argv: Vec<String> = vec![
         "sh".into(),
@@ -127,6 +128,16 @@ pub fn attach(
         workdir(engine, thread)?,
     ];
     engine.attach(&thread.bottle, &argv, None)
+}
+
+/// The terminal's title made `name`, as xterm's OSC 0 sets it, if there's a terminal. Claude in the
+/// bottle doesn't set one (the claude feature's managed settings), so it stays while attached.
+fn title(name: &str) {
+    use std::io::{IsTerminal, Write};
+    let mut out = std::io::stdout();
+    if out.is_terminal() {
+        let _ = write!(out, "\x1b]0;{name}\x07");
+    }
 }
 
 pub(super) fn ensure_running(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {

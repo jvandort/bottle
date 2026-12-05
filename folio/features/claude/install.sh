@@ -95,12 +95,14 @@ JSON
 # that is the agent at rest.
 #
 # The status line is there too, so a thread begun before it was has it once
-# resumed.
+# resumed. Claude doesn't set the terminal's title, from what the conversation's
+# about: folio sets it to the thread's name as it attaches.
 install -d /etc/claude-code
 command='{ "type": "command", "command": "/usr/local/bin/bottle-event activity", "timeout": 5 }'
 cat > /etc/claude-code/managed-settings.json <<JSON
 {
   "statusLine": { "type": "command", "command": "/usr/local/bin/bottle-statusline" },
+  "env": { "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1" },
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [$command] }],
     "PreToolUse": [{ "matcher": "*", "hooks": [$command] }],

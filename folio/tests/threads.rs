@@ -318,6 +318,16 @@ fn an_unknown_thread_elsewhere() {
 }
 
 #[test]
+fn attaching_on_a_terminal_titles_it_with_the_thread() {
+    let f = started();
+    let (code, out) = f.on_terminal(&["claude", "fix-it"], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("\x1b]0;fix-it\x07"), "{out:?}");
+    // Not without one: there's no title to set.
+    assert!(!f.ok(&["claude", "fix-it"]).contains("\x1b]0;"));
+}
+
+#[test]
 fn attaching_makes_it_most_recently_active_and_leaves_its_configuration() {
     let f = started();
     f.ok(&["new", "other"]);
