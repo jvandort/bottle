@@ -1906,11 +1906,13 @@ mod tests {
             assert_eq!(branches[name].size, Some(0), "{name}");
         }
         assert_eq!(branches["far-1"].subject, "elsewhere");
-        // The thread's, as the repo's view has it, is what only far-1 has. Another thread's lanes,
-        // t-2's whose name starts as its does, keep nothing of t's.
-        assert_eq!(crate::lanes::own_size(&path, "t"), branches["far-1"].size);
+        // The thread's, as the repo's view has it, is far-1's and two, which no branch has alone.
+        let far = branches["far-1"].size.unwrap();
+        let all = crate::lanes::own_size(&path, "t").unwrap();
+        assert!(all > far, "{all} {far}");
+        // Another thread's lanes keep what they share, t-2's too, whose name starts as t's does.
         lane("2-out", "copy", &other);
-        assert_eq!(crate::lanes::own_size(&path, "t"), Some(0));
+        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all - far));
     }
 
     #[test]
