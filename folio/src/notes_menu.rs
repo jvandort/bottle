@@ -428,7 +428,11 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
 /// threads to go into, what its deleted threads left, and its archived threads.
 fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let view = View::Repo(repo.clone());
-    let waiting = review::global_store().waiting()?.len();
+    use crate::timing::span;
+    let waiting = span("global notes' proposals", || {
+        review::global_store().waiting()
+    })?
+    .len();
     let note = if waiting > 0 {
         format!("{} to review", count(waiting, "proposal"))
     } else {
@@ -436,17 +440,15 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     };
     let mut items = vec![way_up(&view, "global notes".into(), note)];
     // There even before a thread has made it: opening it makes it.
-    items.extend(store_items(
-        "Shared notes",
-        "shared notes",
-        &review::repo_store(repo),
-    )?);
+    items.extend(span("shared notes' proposals", || {
+        store_items("Shared notes", "shared notes", &review::repo_store(repo))
+    })?);
     // As `folio list` has them, most recently active first, with what only each holds in git
     // after its snapshot, still to come, and its notes' size.
-    let mut table = crate::cli::thread_table(engine, repo)?.into_iter();
+    let mut table = span("threads' table", || crate::cli::thread_table(engine, repo))?.into_iter();
     let mut header = table.next().unwrap_or_default();
     let rows: Vec<Vec<String>> = table.collect();
-    let refs = crate::lanes::Refs::read(&repo.path).ok();
+    let refs = span("refs", || crate::lanes::Refs::read(&repo.path)).ok();
     let snapshot = header.iter().position(|h| h == "SNAPSHOT");
     if !rows.is_empty() {
         let at = snapshot.map_or(header.len(), |n| n + 1);
@@ -472,7 +474,9 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 at..at,
                 [
                     Cell::Size(git),
-                    Cell::Size(Size::Known(crate::sizes::dir_size(&notes))),
+                    Cell::Size(Size::Known(span("notes' size", || {
+                        crate::sizes::dir_size(&notes)
+                    }))),
                 ],
             );
             Item::Go {
@@ -484,7 +488,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             }
         }));
     }
-    let left: Vec<Item> = threads::left_notes(repo)
+    let left: Vec<Item> = span("deleted threads' notes", || threads::left_notes(repo))
         .into_iter()
         .map(|(thread, path)| Item::Left(Left::found(repo, thread, path)))
         .collect();
@@ -493,12 +497,11 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         items.extend(left);
     }
     // Last, out of the way: there's nothing to go into, only their notes to read.
-    let archived = threads::archived(repo)?;
+    let archived = span("archived threads", || threads::archived(repo))?;
     if !archived.is_empty() {
         items.push(Item::Heading("Archived".into()));
         // A table: the size of the snapshot it keeps, of what only it holds in git (still to
         // come), and of its notes.
-        let refs = crate::lanes::Refs::read(&repo.path).ok();
         items.push(Item::Columns(
             ["THREAD", "SNAPSHOT", "GIT", "NOTES-SIZE", "ARCHIVED"]
                 .map(String::from)
@@ -513,7 +516,9 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             let columns = vec![
                 Cell::Size(Size::Known(threads::snapshot_size(repo, &thread))),
                 Cell::Size(git),
-                Cell::Size(Size::Known(crate::sizes::dir_size(&path))),
+                Cell::Size(Size::Known(span("notes' size", || {
+                    crate::sizes::dir_size(&path)
+                }))),
                 Cell::Text(ago(when)),
             ];
             items.push(if path.join(".git").exists() {
@@ -1606,7 +1611,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut walking = Walking::default();
     walking.start(&menu, &shown_as(&view), &sent);
     let failed = |e: io::Error| format!("the terminal: {e}");
-    let mut screen = enter().map_err(failed)?;
+    let mut screen = crate::timing::span("terminal", enter).map_err(failed)?;
     // What's left to do once the menu's gone, if anything.
     enum Then {
         Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
@@ -1621,7 +1626,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     walking.came();
                 }
             }
-            screen.draw(|f| menu.draw(f)).map_err(failed)?;
+            crate::timing::span("draw", || screen.draw(|f| menu.draw(f))).map_err(failed)?;
             if let Some(what) = timed.take() {
                 crate::timing::report(&what);
             }

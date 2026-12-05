@@ -155,14 +155,19 @@ fn pending_from(store: &Store, only: impl Fn(&str) -> bool) -> Result<Vec<Propos
             lanes.push((ns.to_string(), remote.to_string()));
         }
     }
+    // Every lane's branches at once: a git process each would be one per thread.
+    let every = if lanes.is_empty() {
+        String::new()
+    } else {
+        git(
+            &["for-each-ref", "--format=%(refname)", "refs/namespaces/"],
+            Some(path),
+        )?
+    };
     let mut found = Vec::new();
     for (ns, remote) in lanes {
         let prefix = format!("refs/namespaces/{ns}/refs/heads/");
-        let refs = git(
-            &["for-each-ref", "--format=%(refname)", &prefix],
-            Some(path),
-        )?;
-        for lane_ref in refs.lines() {
+        for lane_ref in every.lines().filter(|r| r.starts_with(&prefix)) {
             let files = git(
                 &["diff", "--name-only", &format!("main...{lane_ref}")],
                 Some(path),

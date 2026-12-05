@@ -4,7 +4,8 @@
 //! menu's view, that took longer than FOLIO_SLOW seconds (default 0.2) is recorded under "timing"
 //! with how long it took and how much of that was its processes, then each process, with when it
 //! started and how long it took. Processes run at once each count, so theirs can add up to more
-//! than the whole. Time not in them is folio's own, or a process run some other way. Time spent
+//! than the whole. Steps of folio's own are listed too, in parentheses, each over the processes
+//! it ran. Time in neither is folio's own, or a process run some other way. Time spent
 //! waiting for you to answer isn't counted at all.
 //!
 //! Always on, like curate's, because the slow ones are the ones you didn't expect. A fast command
@@ -85,6 +86,12 @@ pub fn waiting<T>(f: impl FnOnce() -> T) -> T {
 
 /// Past this many characters, a command line is cut short: a script given whole can be pages.
 const LINE: usize = 300;
+
+/// `f`, a step of folio's own named `what`, timed: listed as `(what)` among the processes, so the
+/// time between them has a name.
+pub fn span<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    timed(|| format!("({what})"), f)
+}
 
 /// A process's command line as the report shows it: bare words, and `{:?}` quoted otherwise, cut
 /// short past LINE.

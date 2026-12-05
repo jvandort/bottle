@@ -48,7 +48,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     }
     let began = std::time::Instant::now();
     // What folio keeps, in the format it reads, before it reads any.
-    if let Err(e) = crate::migrate::ensure() {
+    if let Err(e) = crate::timing::span("folio's home", crate::migrate::ensure) {
         crate::log::write("command", &format!("failed converting folio's home: {e}"));
         eprintln!("folio: error: {e}");
         return ExitCode::from(crate::FAILED);

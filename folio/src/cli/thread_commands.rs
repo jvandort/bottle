@@ -430,10 +430,11 @@ pub(super) fn list(engine: &Engine) -> Outcome {
 /// the menu shows of them too.
 pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<String>>, String> {
     let repo = repo.clone();
-    let all = threads::all(&repo)?;
-    let states = threads::states(engine, &repo, &all)?;
-    let all = threads::recent(&repo, all, &states);
-    let waiting = review::waiting(&repo)?;
+    use crate::timing::span;
+    let all = span("threads", || threads::all(&repo))?;
+    let states = span("states", || threads::states(engine, &repo, &all))?;
+    let all = span("most recent first", || threads::recent(&repo, all, &states));
+    let waiting = span("proposals by thread", || review::waiting(&repo))?;
     let mut rows = vec![
         [
             "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "NOTES", "FEATURES",
