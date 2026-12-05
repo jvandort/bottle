@@ -46,7 +46,8 @@ mod takeover;
 
 pub use archive::{archive, unarchive};
 pub use lifecycle::{
-    create, delete, delete_branch, delete_left_notes, left_notes, rename, set_settings, unmerged,
+    Plan, YourLane, create, delete, delete_branch, delete_left_notes, drop_review, left_notes,
+    rename, set_settings, unmerged,
 };
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{

@@ -779,7 +779,10 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
         "-m",
         "mine, untaken",
     ]);
-    git_in(&f.repo, &["update-ref", &handed("genie/fix-it-2"), &untaken]);
+    git_in(
+        &f.repo,
+        &["update-ref", &handed("genie/fix-it-2"), &untaken],
+    );
     // Your own branches: one of its name at its head, one tracking it there, and one moved on.
     git_in(&f.repo, &["branch", "genie/fix-it-1"]);
     git_in(&f.repo, &["branch", "tracking"]);
@@ -817,11 +820,15 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
         &[
             (b"THREAD", b"G\r"),
             (b"genie/fix-it-2", b"jD"),
-            (b"Delete it from fix-it's lane? [y/N]", b"y\r"),
+            (b"[y/N]", b"y\r"),
             (b"Deleted", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("and with it your lane's, and your genie/fix-it-1, tracking?"),
+        "{out}"
+    );
     assert!(!has(&lane("genie/fix-it-1")), "{out}");
     assert!(!has(&handed("genie/fix-it-1")), "{out}");
     // Your branches at its head go with it, your main (where it is too) and one moved on don't.
@@ -853,6 +860,8 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
             (b"Type genie/fix-it-2 to delete it: ", b"no\r"),
             (b"Kept", b"D"),
             (b"Type genie/fix-it-2 to delete it: ", b"genie/fix-it-2\r"),
+            // Yours has a commit nowhere else: asked apart, and no keeps it.
+            (b"has 1 commit nowhere else. Delete it too? [y/N]", b"\r"),
             (b"Deleted", b"q"),
         ],
     );
@@ -1003,4 +1012,109 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
     assert_eq!(git_in(&store, &["symbolic-ref", "--short", "HEAD"]), "main");
+}
+
+/// curate, from this checkout, run in `dir`.
+fn curate_in(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"))
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "curate {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn d_on_a_threads_branch_drops_its_review_and_whats_left_of_a_thread_is_the_repos() {
+    let mut f = started();
+    f.set(
+        "FOLIO_CURATE",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
+    );
+    // The agent's genie/fix-it-1, a commit on main, fetched and read on your branch of it, and
+    // reviewed in curate.
+    let repo = f.repo.display().to_string();
+    let tree = git_in(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    let work = f.git(&[
+        "-C",
+        &repo,
+        "commit-tree",
+        &tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "work",
+    ]);
+    let lane = "refs/namespaces/fix-it-out/refs/heads/genie/fix-it-1";
+    git_in(&f.repo, &["update-ref", lane, &work]);
+    f.git(&["-C", &repo, "fetch", "-q", "bottle/fix-it"]);
+    git_in(&f.repo, &["switch", "-q", "genie/fix-it-1"]);
+    curate_in(&f.repo, &["start", "--from", "main"]);
+    curate_in(&f.repo, &["write"]);
+    git_in(&f.repo, &["switch", "-q", "main"]);
+    assert_eq!(
+        curate_in(&f.repo, &["list", "--porcelain"]).lines().count(),
+        1
+    );
+    // Its row says so, and D deletes it with your branch of it and its review.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"THREAD", b"G\r"),
+            (b"review", b"D"),
+            (b"[y/N]", b"y\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("and with it your genie/fix-it-1, and its review in curate?"),
+        "{out}"
+    );
+    assert_eq!(curate_in(&f.repo, &["list", "--porcelain"]), "");
+    let heads = git_in(
+        &f.repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    );
+    assert_eq!(heads, "main");
+    // A branch of yours that tracked a thread deleted since is the repo's to show, left over.
+    git_in(&f.repo, &["branch", "old"]);
+    git_in(&f.repo, &["config", "branch.old.remote", "bottle/gone"]);
+    git_in(
+        &f.repo,
+        &["config", "branch.old.merge", "refs/heads/genie/gone-1"],
+    );
+    let listed = f.ok(&[]);
+    assert!(
+        listed
+            .contains("Left over\nold\t0B\tyour branch of gone's genie/gone-1, a thread no more\n"),
+        "{listed}"
+    );
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"Left over", b"GD"),
+            (b"Delete old?", b"y\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        git_in(
+            &f.repo,
+            &["for-each-ref", "--format=%(refname:short)", "refs/heads"]
+        ),
+        "main"
+    );
+    assert!(!f.ok(&[]).contains("Left over"));
 }

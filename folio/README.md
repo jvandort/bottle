@@ -113,12 +113,18 @@ in a number are under "No feature". Each says which lanes have it, `agent`,
 `user`, or `both` when they're at one commit, and otherwise how the agent's
 differs from yours: `agent 2 ahead`, `agent 1 behind`, `diverged 2/1` (the
 agent's commits, then yours), or `unrelated`, with no history in common. Then
-comes its size, the disk space of what no other ref of the repo has, so what
-deleting it would free once git collects its garbage, and then in brackets your
-own branches at one of its heads, marked `@agent` or `@user` when the lanes
-differ. The size counts your own branches of it among them as deleted with it,
-those of its name or tracking it, as `D` deletes them (not your main, say, that's
-only where it is), checked out or not, and your fetched copy of it too. Another of the thread's branches keeps what it shares. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
+comes its size, what deleting it with `D` would free once git collects its
+garbage, then in brackets your branches at one of its heads, marked `@agent` or
+`@user` when the lanes differ, and your own branches of it elsewhere, those that
+track it or have its name, marked `behind 2`, `moved on 1`, or `diverged`, then
+`review` if curate has a review of it. Another of the thread's branches keeps
+what it shares. Under "Beside its lanes" is the rest of what the repo has of the
+thread: your branches of its branches gone from its lanes, curate's reviews of
+them, and the clean lines of reviews dropped that curate kept for commits nothing
+else has, each with its size, and `D` to delete it. So a thread whose view is
+empty has left nothing in the repo but the objects git collects. A repo's view
+has the same, under "Left over", of threads there are no more, and reviews whose
+branch is gone. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
 STATE, SNAPSHOT (its age, then its size), GIT, NOTES, RUNNER, and SIDECAR. GIT is the disk space of
 what the thread's lanes hold and no other ref of the repo does, your fetched
 copies of them and your own branches of them at their heads aside: what deleting the
@@ -157,10 +163,13 @@ proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
 one ends. `D` on a thread's branch deletes it
 from the thread's lane, as `curate integrate` does, leaving the agent's own
-copy. Your lane's goes too if the agent's has all of it: one you handed it that
-it hasn't taken stays. So do your own branches of it, of its name or tracking
-it, at the heads deleted, so nothing's lost that wasn't in it: not one that's
-moved on, or that's checked out. Its size is what that frees. You're asked y/N if all of it is in main already, else to type its name,
+copy, and its review in curate if it has one. Your lane's goes too if the
+agent's has all of it, or another branch of yours does (the one you pushed it
+from, say); if it has commits nowhere else, you're asked about it apart, and no
+keeps it. So do your own branches of it, tracking it or of its name, no further
+on than a head deleted, so nothing's lost that wasn't in it: not one that's
+moved on, or that's checked out. You're asked y/N if all of it is in main
+already, and its review has nothing approved that nothing else has, else to type its name,
 told how many of its commits main has as other commits (a rebased copy
 integrated, say), so a branch superseded by its feature's next is clear.
 `c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`

@@ -500,73 +500,226 @@ fn short(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// What deleting a thread's branch deleted beside the agent's: your lane's, and your own
-/// branches of it.
+/// Your lane's branch, beside the agent's being deleted.
+#[derive(Debug, Clone, PartialEq)]
+pub enum YourLane {
+    /// There's none.
+    None,
+    /// It goes too: the agent's has all of it, or another of your branches does.
+    Goes,
+    /// It has this many commits nowhere else: it stays, unless you say.
+    Only(usize),
+}
+
+/// What deleting a thread's branch deletes: the agent's lane's, your fetched copy of it, your
+/// lane's as `your_lane` says, your own branches of it that are no further on than a head deleted
+/// (lanes::yours_of, remnants.rs), and its curate review, if it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub branch: String,
+    /// The lanes' refs and the commits they're at: the agent's first, then yours if it's to go.
+    pub lanes: Vec<(String, String)>,
+    pub your_lane: YourLane,
+    /// Your lane's ref and commit, if you have one.
+    pub yours: Option<(String, String)>,
+    /// Your branches of it, by name, that go with it.
+    pub locals: Vec<String>,
+    pub review: Option<crate::remnants::Review>,
+}
+
+impl Plan {
+    /// The plan for `branch` of `thread`, at `out` in the agent's lane and `in_` in yours, with
+    /// `of` your branches and reviews of it (Remnants::of_thread's).
+    pub fn new(
+        repo: &Repo,
+        thread: &str,
+        branch: &str,
+        out: Option<&str>,
+        in_: Option<&str>,
+        of: &crate::remnants::Remnants,
+    ) -> Plan {
+        let path = Some(repo.path.as_path());
+        let lane = |direction: &str| {
+            format!(
+                "refs/namespaces/{}/refs/heads/{branch}",
+                lanes::namespace(thread, direction)
+            )
+        };
+        let contains = |head: &str, commit: &str| {
+            head == commit
+                || crate::git::succeeds(&["merge-base", "--is-ancestor", commit, head], path)
+        };
+        let mine: Vec<&crate::remnants::Local> = of
+            .locals
+            .iter()
+            .filter(|l| l.of.as_ref().is_some_and(|o| o.branch == branch))
+            .collect();
+        let mut lanes = Vec::new();
+        if let Some(out) = out {
+            lanes.push((lane(lanes::OUT), out.to_string()));
+        }
+        let yours = in_.map(|i| (lane(lanes::IN), i.to_string()));
+        // Yours goes if the agent's has it, or if, the agent's and your branches of it that it
+        // has gone, another ref still does (a branch of yours you pushed it from, say). With no
+        // agent's, D isn't offered: yours is all there is to delete.
+        let your_lane = match (out, in_) {
+            (_, None) => YourLane::None,
+            (None, Some(_)) => YourLane::Goes,
+            (Some(o), Some(i)) if contains(o, i) => YourLane::Goes,
+            (Some(o), Some(_)) => {
+                let going: Vec<String> = mine
+                    .iter()
+                    .filter(|l| contains(o, &l.commit))
+                    .map(|l| format!("refs/heads/{}", l.name))
+                    .chain([lane(lanes::OUT), self::fetched(thread, branch)])
+                    .collect();
+                let going: Vec<&str> = going.iter().map(String::as_str).collect();
+                match crate::remnants::only_on(&repo.path, &lane(lanes::IN), &going) {
+                    Ok(0) => YourLane::Goes,
+                    Ok(n) => YourLane::Only(n),
+                    Err(_) => YourLane::Only(0),
+                }
+            }
+        };
+        if your_lane == YourLane::Goes {
+            lanes.extend(yours.clone());
+        }
+        let locals = mine
+            .iter()
+            .filter(|l| lanes.iter().any(|(_, head)| contains(head, &l.commit)))
+            .map(|l| l.name.clone())
+            .collect();
+        let review = of
+            .reviews
+            .iter()
+            .find(|r| r.of.as_ref().is_some_and(|o| o.branch == branch))
+            .cloned();
+        Plan {
+            branch: branch.into(),
+            lanes,
+            your_lane,
+            yours,
+            locals,
+            review,
+        }
+    }
+
+    /// The plan for `branch` of `thread` as the repo has it now.
+    pub fn read(repo: &Repo, thread: &str, branch: &str) -> Result<Plan, String> {
+        let path = Some(repo.path.as_path());
+        let head = |direction: &str| {
+            let refname = format!(
+                "refs/namespaces/{}/refs/heads/{branch}",
+                lanes::namespace(thread, direction)
+            );
+            git(&["rev-parse", "-q", "--verify", &refname], path)
+                .ok()
+                .map(|c| c.trim().to_string())
+        };
+        let (out, in_) = (head(lanes::OUT), head(lanes::IN));
+        let names = vec![branch.to_string()];
+        let of = crate::remnants::Remnants::read(&repo.path)?.of_thread(thread, &names);
+        Ok(Plan::new(
+            repo,
+            thread,
+            branch,
+            out.as_deref(),
+            in_.as_deref(),
+            &of,
+        ))
+    }
+
+    /// The walk for the size of what it frees: what no ref has but those it deletes (the review's
+    /// left out, which has its own row's worth), at the next gc.
+    pub fn walk(&self, repo: &Repo, thread: &str) -> crate::sizes::Walk {
+        let mut excluded: Vec<String> = self.lanes.iter().map(|(r, _)| r.clone()).collect();
+        excluded.push(fetched(thread, &self.branch));
+        excluded.extend(self.locals.iter().map(|l| format!("refs/heads/{l}")));
+        crate::sizes::Walk::Git {
+            repo: repo.path.clone(),
+            revs: self.lanes.iter().map(|(_, c)| c.clone()).collect(),
+            excluded,
+        }
+    }
+}
+
+/// Your fetched copy of the thread's branch: refs/remotes/bottle/<thread>/<branch>.
+fn fetched(thread: &str, branch: &str) -> String {
+    format!("refs/remotes/{}/{branch}", lanes::remote_name(thread))
+}
+
+/// What deleting a thread's branch deleted beside the agent's.
 #[derive(Debug, Default, PartialEq)]
 pub struct Deleted {
     pub your_lane: bool,
     pub yours: Vec<String>,
+    pub review: bool,
 }
 
-/// Delete `thread`'s branch `branch` from the agent's lane, and your fetched copy of it, as
-/// curate's integrate does. And from your lane, if what you handed it is in the agent's (one you
-/// pushed it hasn't taken stays), and your own branches of it at the heads deleted (lanes::yours_of),
-/// so nothing's lost that wasn't in it: not one that's moved on, or that's checked out. The
-/// agent's own copy in its bottle is left as it is.
-pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<Deleted, String> {
+/// Delete `thread`'s branch as `plan` says, and your lane's too if `your_lane` (when it has
+/// commits nowhere else, and you've said to), as curate's integrate does with the agent's: the
+/// agent's own copy in its bottle is left as it is. Your branches checked out stay (git won't).
+pub fn delete_branch(
+    repo: &Repo,
+    thread: &str,
+    plan: &Plan,
+    your_lane: bool,
+) -> Result<Deleted, String> {
     let path = Some(repo.path.as_path());
-    let lane = |direction: &str| {
-        format!(
-            "refs/namespaces/{}/refs/heads/{branch}",
-            lanes::namespace(thread, direction)
-        )
-    };
-    let (out, in_) = (lane(lanes::OUT), lane(lanes::IN));
-    let head = git(&["rev-parse", &out], path)?;
-    let mut heads = vec![(out, head.trim().to_string())];
-    if let Ok(handed) = git(&["rev-parse", "-q", "--verify", &in_], path)
-        && crate::git::succeeds(
-            &["merge-base", "--is-ancestor", handed.trim(), head.trim()],
-            path,
-        )
-    {
-        heads.push((in_, handed.trim().to_string()));
+    let mut lanes = plan.lanes.clone();
+    if your_lane && matches!(plan.your_lane, YourLane::Only(_)) {
+        lanes.extend(plan.yours.clone());
     }
-    let mut local = String::new();
-    for (_, commit) in &heads {
-        local += &git(
-            &[
-                "for-each-ref",
-                "--points-at",
-                commit,
-                "--format=%(refname:short) %(upstream)",
-                "refs/heads",
-            ],
-            path,
-        )?;
-        local.push('\n');
+    for (refname, commit) in &lanes {
+        git(&["update-ref", "-d", refname, commit], path)?;
     }
-    for (refname, _) in &heads {
-        git(&["update-ref", "-d", refname], path)?;
-    }
-    let fetched = format!("refs/remotes/{}/{branch}", lanes::remote_name(thread));
-    let _ = crate::git::succeeds(&["update-ref", "-d", &fetched], path);
+    let _ = crate::git::succeeds(&["update-ref", "-d", &fetched(thread, &plan.branch)], path);
     let mut deleted = Deleted {
-        your_lane: heads.len() == 2,
-        yours: Vec::new(),
+        your_lane: lanes
+            .iter()
+            .any(|(r, _)| Some(r) == plan.yours.as_ref().map(|y| &y.0)),
+        ..Deleted::default()
     };
-    for line in local.lines().filter(|l| !l.is_empty()) {
-        let (name, upstream) = line.split_once(' ').unwrap_or((line, ""));
-        // git won't delete one that's checked out, here or in a worktree.
-        if lanes::yours_of(thread, branch, name, upstream)
-            && !deleted.yours.iter().any(|d| d == name)
-            && crate::git::succeeds(&["branch", "-D", name], path)
-        {
-            deleted.yours.push(name.to_string());
+    if let Some(review) = &plan.review {
+        drop_review(repo, review)?;
+        deleted.review = true;
+    }
+    for name in &plan.locals {
+        if crate::git::succeeds(&["branch", "-D", name], path) {
+            deleted.yours.push(name.clone());
         }
     }
-    crate::log::log!("threads", "{thread}: deleted branch {branch}: {deleted:?}");
+    crate::log::log!(
+        "threads",
+        "{thread}: deleted branch {}: {deleted:?}",
+        plan.branch
+    );
     Ok(deleted)
+}
+
+/// Drop curate's `review` (`curate drop --id`), and its clean line, which curate keeps when it has
+/// commits nothing else does: asked about already.
+pub fn drop_review(repo: &Repo, review: &crate::remnants::Review) -> Result<(), String> {
+    let out = std::process::Command::new(crate::review::curate())
+        .args(["drop", "--id", &review.id])
+        .current_dir(&repo.path)
+        .output()
+        .map_err(|e| format!("{}: {e}", crate::review::curate()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "curate drop: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let path = Some(repo.path.as_path());
+    if crate::git::succeeds(&["rev-parse", "-q", "--verify", &review.clean], path) {
+        let short = review
+            .clean
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&review.clean);
+        git(&["branch", "-D", short], path)?;
+    }
+    Ok(())
 }
 
 /// The notes deleted threads left in `repo`, by name: a thread's directory with notes and no

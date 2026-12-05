@@ -24,7 +24,7 @@ use crate::git::{git, git_input, succeeds};
 
 pub const OUT: &str = "out";
 pub const IN: &str = "in";
-const REMOTE_PREFIX: &str = "bottle/";
+pub const REMOTE_PREFIX: &str = "bottle/";
 
 pub fn namespace(thread: &str, direction: &str) -> String {
     format!("{thread}-{direction}")
@@ -267,6 +267,27 @@ impl Refs {
             revs: lanes.map(|l| format!("--glob={l}")).to_vec(),
             excluded,
         }
+    }
+
+    /// Every lane's branches, by thread.
+    pub fn lanes(&self) -> BTreeMap<String, Vec<String>> {
+        let mut lanes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (_, r, _) in &self.0 {
+            let Some((ns, rest)) = r
+                .strip_prefix("refs/namespaces/")
+                .and_then(|r| r.split_once("/refs/heads/"))
+            else {
+                continue;
+            };
+            let Some(thread) = ns.strip_suffix("-out").or(ns.strip_suffix("-in")) else {
+                continue;
+            };
+            let branches = lanes.entry(thread.into()).or_default();
+            if !branches.iter().any(|b| b == rest) {
+                branches.push(rest.into());
+            }
+        }
+        lanes
     }
 
     /// The threads with a lane here, by name.

@@ -160,7 +160,7 @@ fn thread_of(remote: &str) -> String {
 }
 
 /// The program that reviews: curate, from PATH, or FOLIO_CURATE.
-fn curate() -> String {
+pub(crate) fn curate() -> String {
     std::env::var("FOLIO_CURATE").unwrap_or_else(|_| "curate".into())
 }
 
