@@ -456,20 +456,8 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         )
     });
     let (table, archived) = (table?, archived?);
-    // Each thread's notes' size, archived or not, all at once too.
-    let notes_of = |name: &str| threads::notes_dir(repo, name);
-    let mut notes: Vec<PathBuf> = table.iter().skip(1).map(|row| notes_of(&row[0])).collect();
-    notes.extend(archived.iter().map(|t| notes_of(&t.name)));
-    let notes_sizes: std::collections::HashMap<PathBuf, Option<u64>> = span("notes' sizes", || {
-        std::thread::scope(|scope| {
-            let running: Vec<_> = notes
-                .into_iter()
-                .map(|path| scope.spawn(move || (path.clone(), crate::sizes::dir_size(&path))))
-                .collect();
-            running.into_iter().map(|r| r.join().unwrap()).collect()
-        })
-    });
-    let notes_size = |path: &Path| Size::Known(notes_sizes.get(path).copied().flatten());
+    // Each thread's notes' size, to come: a few milliseconds each, which add up.
+    let notes_size = |path: &Path| Size::Pending(Walk::Dir(path.to_path_buf()));
     let waiting = waiting?.len();
     let note = if waiting > 0 {
         format!("{} to review", count(waiting, "proposal"))
@@ -654,7 +642,7 @@ fn own_walk(
         lanes::remote_name(thread)
     ));
     excluded.extend(yours.iter().map(|mine| format!("refs/heads/{mine}")));
-    Walk {
+    Walk::Git {
         repo: repo.path.clone(),
         revs: heads,
         excluded,
@@ -2112,7 +2100,7 @@ mod tests {
     #[test]
     fn sizes_come_later_and_arent_searched() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let walk = |n: &str| Walk {
+        let walk = |n: &str| Walk::Git {
             repo: "/repos/bottle".into(),
             revs: vec![n.into()],
             excluded: Vec::new(),

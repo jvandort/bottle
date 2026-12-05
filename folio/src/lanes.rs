@@ -241,7 +241,7 @@ impl Refs {
                 .filter(|(c, r)| r.starts_with("refs/heads/") && heads.contains(c.as_str()))
                 .map(|(_, r)| r.clone()),
         );
-        crate::sizes::Walk {
+        crate::sizes::Walk::Git {
             repo: repo.to_path_buf(),
             revs: lanes.map(|l| format!("--glob={l}")).to_vec(),
             excluded,

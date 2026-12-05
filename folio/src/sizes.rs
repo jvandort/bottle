@@ -14,32 +14,42 @@ use std::time::{Duration, Instant};
 /// 0.32s 8 at once, and longer again from 10 (walks_benchmark): past 8 they only contend.
 const WALKERS: usize = 8;
 
-/// A walk of `repo`: the disk size of the objects `revs` reach and no ref does but those
-/// `excluded` matches (globs of whole refnames, `*` matching `/` too).
+/// What a size takes working out, which is too slow to wait on before drawing.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Walk {
-    pub repo: PathBuf,
-    pub revs: Vec<String>,
-    pub excluded: Vec<String>,
+pub enum Walk {
+    /// A walk of `repo`: the disk size of the objects `revs` reach and no ref does but those
+    /// `excluded` matches (globs of whole refnames, `*` matching `/` too).
+    Git {
+        repo: PathBuf,
+        revs: Vec<String>,
+        excluded: Vec<String>,
+    },
+    /// The disk space of what's under a directory (dir_size): a few milliseconds each, but a
+    /// thread's notes each, and slower at once than one after another, on a Mac.
+    Dir(PathBuf),
 }
 
 impl Walk {
     pub fn size(&self) -> Option<u64> {
+        let (repo, revs, excluded) = match self {
+            Walk::Dir(path) => return dir_size(path),
+            Walk::Git {
+                repo,
+                revs,
+                excluded,
+            } => (repo, revs, excluded),
+        };
         let mut args = vec![
             "rev-list".to_string(),
             "--objects".into(),
             "--disk-usage".into(),
         ];
-        args.extend(self.revs.iter().cloned());
+        args.extend(revs.iter().cloned());
         args.push("--not".into());
-        args.extend(self.excluded.iter().map(|e| format!("--exclude={e}")));
+        args.extend(excluded.iter().map(|e| format!("--exclude={e}")));
         args.push("--all".into());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        crate::git::git(&args, Some(&self.repo))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        crate::git::git(&args, Some(repo)).ok()?.trim().parse().ok()
     }
 }
 
@@ -128,7 +138,7 @@ mod tests {
     fn every_walk_is_done_once_whatever_the_walkers() {
         let tmp = crate::tempdir::Dir::new();
         let repo = crate::tempdir::repo(&tmp.path().join("r"));
-        let walk = |n: usize| Walk {
+        let walk = |n: usize| Walk::Git {
             repo: repo.clone(),
             revs: vec!["HEAD".into()],
             excluded: vec![format!("refs/heads/none-{n}")],
@@ -141,7 +151,7 @@ mod tests {
                 seen.lock().unwrap().push(w);
             });
             let mut seen = seen.into_inner().unwrap();
-            seen.sort_by_key(|w| w.excluded.clone());
+            seen.sort_by_key(|w| format!("{w:?}"));
             assert_eq!(seen, (0..7).map(walk).collect::<Vec<_>>());
         }
     }
