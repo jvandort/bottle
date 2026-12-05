@@ -124,8 +124,8 @@ copies of them and your branches at their heads aside: what deleting the
 thread, and those, would free once git collects its garbage. NOTES-SIZE is the
 disk space of its notes' folder, which is only its. Working out a GIT takes a
 walk of the repo, up to half a second in a big one, so the menu is drawn
-without them, `…` in their place, and they fill in as they come, a few walks at
-a time (`FOLIO_WALKS`, 4 unless set). A thread's branches' sizes come the same
+without them, `…` in their place, and they fill in as they come, up to 8 walks at
+a time, fewer with fewer CPUs (`FOLIO_WALKS` to set it). A thread's branches' sizes come the same
 way. `/` doesn't search sizes. Enter only moves between views, into a repo or a thread,
 and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
 you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`

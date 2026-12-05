@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// How many walks run at once, unless FOLIO_WALKS says.
-const WALKERS: usize = 4;
+/// How many walks run at once, at most, unless FOLIO_WALKS says: fewer on a machine with fewer
+/// CPUs. On a 12-CPU Mac, gradle's 14 threads' walks took 1.19s one at a time, 0.45s 4 at once,
+/// 0.32s 8 at once, and longer again from 10 (walks_benchmark): past 8 they only contend.
+const WALKERS: usize = 8;
 
 /// A walk of `repo`: the disk size of the objects `revs` reach and no ref does but those
 /// `excluded` matches (globs of whole refnames, `*` matching `/` too).
@@ -59,13 +61,16 @@ impl Size {
     }
 }
 
-/// How many walks run at once: FOLIO_WALKS, else WALKERS.
+/// How many walks run at once: FOLIO_WALKS, else WALKERS, or as many as there are CPUs if fewer.
 pub fn walkers() -> usize {
     std::env::var("FOLIO_WALKS")
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .filter(|n| *n > 0)
-        .unwrap_or(WALKERS)
+        .unwrap_or_else(|| {
+            let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+            WALKERS.min(cpus)
+        })
 }
 
 /// Walk each of `walks`, `walkers` at once, in their order, each size given to `done` with how
