@@ -130,11 +130,15 @@ fn the_menu_lists_it_last() {
     f.ok(&["new", "other"]);
     let out = f.ok(&[]);
     let archived = out.find("Archived:\n  fix-it  ").expect(&out);
-    // With the size of the snapshot it keeps,
+    // A table's row: the size of the snapshot it keeps, of what only it holds in git (its lane
+    // has nothing your branches haven't), and of its notes' git, and when it was archived.
     let row = out[archived..].lines().nth(1).unwrap();
-    assert!(row.contains("K snapshot  "), "{out}");
-    // And of what only it holds in git: its lane has nothing your branches haven't.
-    assert!(row.contains(" 0B git  archived just now: "), "{out}");
+    let cells: Vec<&str> = row.split(": ").next().unwrap().split_whitespace().collect();
+    assert_eq!(cells.len(), 6, "{row}");
+    assert!(cells[1].ends_with('K'), "{row}");
+    assert_eq!(cells[2], "0B", "{row}");
+    assert!(cells[3].ends_with('K'), "{row}");
+    assert_eq!(cells[4..], ["just", "now"], "{row}");
     assert!(out.find("  other: ").unwrap() < archived, "{out}");
     // Not among what deleted threads left, though it has notes and no thread by its name.
     assert!(!out.contains("Left by deleted threads"), "{out}");

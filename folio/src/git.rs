@@ -34,6 +34,22 @@ pub fn succeeds(args: &[&str], repo: Option<&Path>) -> bool {
     )
 }
 
+/// The disk size of the repo at `path`'s objects, packed and loose, as count-objects has it.
+/// None if it isn't one.
+pub fn disk_size(path: &Path) -> Option<u64> {
+    if !path.join(".git").exists() {
+        return None;
+    }
+    let counted = git(&["count-objects", "-v"], Some(path)).ok()?;
+    let kib: u64 = counted
+        .lines()
+        .filter_map(|l| l.split_once(": "))
+        .filter(|(k, _)| matches!(*k, "size" | "size-pack" | "size-garbage"))
+        .filter_map(|(_, v)| v.trim().parse::<u64>().ok())
+        .sum();
+    Some(kib * 1024)
+}
+
 /// git `args` in `repo`, its stripped stdout; its failure as bottle's modules said it: what git
 /// said, alone.
 pub fn bottle_git(args: &[&str], repo: Option<&Path>) -> Result<String, String> {

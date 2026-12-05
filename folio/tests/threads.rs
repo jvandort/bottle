@@ -355,13 +355,24 @@ fn list() {
     assert_eq!(
         lines[0],
         [
-            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "GIT", "ACTIVE", "NOTES",
+            "THREAD",
+            "STATE",
+            "RUNNER",
+            "SIDECAR",
+            "SNAPSHOT",
+            "GIT",
+            "NOTES-GIT",
+            "ACTIVE",
+            "NOTES",
             "FEATURES"
         ]
     );
     // Its branches aren't listed: a thread can have a great many.
+    // Its notes' git is on disk in blocks, as big as the filesystem has them.
+    let mut row = lines[1].clone();
+    assert!(row.remove(6).ends_with('K'), "{row:?}");
     assert_eq!(
-        lines[1],
+        row,
         [
             "fix-it", "running", "local", "-", "-", "0B", "just", "now", "-", "tools"
         ]

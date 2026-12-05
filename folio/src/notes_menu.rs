@@ -47,10 +47,11 @@ pub enum Item {
     Proposal(Proposal),
     /// Notes a deleted thread left.
     Left(Left),
-    /// Notes to open in Obsidian.
+    /// Notes to open in Obsidian; an archived thread's, a row of a table with `columns`.
     Open {
         label: String,
         path: PathBuf,
+        columns: Vec<String>,
     },
     /// Another view: up a level, a repo's from the global, a thread's from its repo's. `note` says
     /// what waits there, and whether it's the repo you're in. A thread's has its notes at `path`.
@@ -86,7 +87,7 @@ impl Item {
             Item::Heading(t) | Item::Note(t) => t.clone(),
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
             Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
-            Item::Open { label, .. } => label.clone(),
+            Item::Open { label, columns, .. } => format!("{label} {}", columns.join(" ")),
             Item::Go {
                 label,
                 note,
@@ -269,6 +270,7 @@ fn store_items(heading: &str, label: &str, store: &review::Store) -> Result<Vec<
         Item::Open {
             label: label.into(),
             path: store.path.clone(),
+            columns: Vec::new(),
         },
     ];
     if waiting.is_empty() {
@@ -372,42 +374,43 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let archived = threads::archived(repo)?;
     if !archived.is_empty() {
         items.push(Item::Heading("Archived".into()));
-        let width = archived
-            .iter()
-            .map(|t| t.name.chars().count())
-            .max()
-            .unwrap_or(0);
-        // The size of the snapshot it keeps, and of what only it holds in git, as `folio list`
-        // gives a thread's, lined up.
-        let sizes: Vec<(String, String)> = std::thread::scope(|scope| {
+        // A table: the size of the snapshot it keeps, of what only it holds in git, and of its
+        // notes' git, as `folio list` gives a thread's.
+        let refs = crate::lanes::Refs::read(&repo.path).ok();
+        let sizes: Vec<[String; 3]> = std::thread::scope(|scope| {
             let running: Vec<_> = archived
                 .iter()
                 .map(|t| {
+                    let refs = refs.as_ref();
                     scope.spawn(move || {
                         let size = |s: Option<u64>| s.map_or("-".into(), human_size);
-                        (
+                        [
                             size(threads::snapshot_size(repo, t)),
-                            size(crate::lanes::own_size(&repo.path, &t.name)),
-                        )
+                            size(refs.and_then(|r| r.own_size(&repo.path, &t.name))),
+                            size(git::disk_size(&threads::notes_dir(repo, &t.name))),
+                        ]
                     })
                 })
                 .collect();
             running.into_iter().map(|r| r.join().unwrap()).collect()
         });
-        let snapshot_w = sizes.iter().map(|s| s.0.len()).max().unwrap_or(0);
-        let git_w = sizes.iter().map(|s| s.1.len()).max().unwrap_or(0);
-        for (thread, (snapshot, git)) in archived.into_iter().zip(sizes) {
+        items.push(Item::Columns(
+            ["THREAD", "SNAPSHOT", "GIT", "NOTES-GIT", "ARCHIVED"]
+                .map(String::from)
+                .to_vec(),
+        ));
+        for (thread, sizes) in archived.into_iter().zip(sizes) {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
-            let label = format!(
-                "{:<width$}  {snapshot:>snapshot_w$} snapshot  {git:>git_w$} git  archived {}",
-                thread.name,
-                ago(when)
-            );
+            let columns = [sizes.to_vec(), vec![ago(when)]].concat();
             let path = threads::notes_dir(repo, &thread.name);
             items.push(if path.join(".git").exists() {
-                Item::Open { label, path }
+                Item::Open {
+                    label: thread.name,
+                    path,
+                    columns,
+                }
             } else {
-                Item::Note(label)
+                Item::Note(format!("{}  {}", thread.name, columns.join("  ")))
             });
         }
     }
@@ -622,7 +625,14 @@ pub fn listing(items: &[Item]) -> String {
                     left.path.display()
                 )
             }
-            Item::Open { label, path } => text += &format!("  {label}: {}\n", path.display()),
+            Item::Open {
+                label,
+                path,
+                columns,
+            } => {
+                let row = [vec![label.clone()], columns.clone()].concat().join("  ");
+                text += &format!("  {row}: {}\n", path.display())
+            }
             Item::Go {
                 label,
                 path: Some(path),
@@ -993,15 +1003,27 @@ impl Menu {
                 .max()
                 .unwrap_or(0)
         };
-        // The threads' table, each column as wide as its widest, its header's included.
-        let mut table_w: Vec<usize> = Vec::new();
-        for cells in self.items.iter().filter_map(|i| match i {
-            Item::Columns(header) => Some(header.clone()),
-            Item::Go { label, columns, .. } if !columns.is_empty() => {
-                Some([vec![label.clone()], columns.clone()].concat())
-            }
-            _ => None,
-        }) {
+        // Its tables, the threads' and the archived threads', each starting at its header: each
+        // column as wide as its widest, its header's included. Each row's table, by its index.
+        let mut tables: Vec<Vec<usize>> = Vec::new();
+        let mut table_of: Vec<usize> = Vec::new();
+        for item in &self.items {
+            let cells = match item {
+                Item::Columns(header) => {
+                    tables.push(Vec::new());
+                    Some(header.clone())
+                }
+                Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
+                    if !columns.is_empty() =>
+                {
+                    Some([vec![label.clone()], columns.clone()].concat())
+                }
+                _ => None,
+            };
+            table_of.push(tables.len().saturating_sub(1));
+            let (Some(cells), Some(table_w)) = (cells, tables.last_mut()) else {
+                continue;
+            };
             for (n, cell) in cells.iter().enumerate() {
                 let w = cell.chars().count();
                 match table_w.get_mut(n) {
@@ -1010,10 +1032,12 @@ impl Menu {
                 }
             }
         }
-        let cells = |cells: &[String]| -> String {
+        let no_table = Vec::new();
+        let cells = |i: usize, cells: &[String]| -> String {
+            let table_w = tables.get(table_of[i]).unwrap_or(&no_table);
             cells
                 .iter()
-                .zip(&table_w)
+                .zip(table_w)
                 .map(|(cell, w)| format!("{cell:w$}"))
                 .collect::<Vec<_>>()
                 .join("  ")
@@ -1076,16 +1100,20 @@ impl Menu {
                         Span::from(format!("{:left_w$}  ", l.thread)).cyan(),
                         Span::from(l.summary()).dim(),
                     ]),
-                    Item::Open { label, .. } => Line::from(label.clone()),
-                    Item::Columns(header) => Line::from(cells(header)).dim(),
-                    Item::Go { label, columns, .. } if !columns.is_empty() => {
-                        let row = cells(&[vec![label.clone()], columns.clone()].concat());
-                        let (name, rest) = row.split_at(table_w[0].min(row.len()));
+
+                    Item::Columns(header) => Line::from(cells(i, header)).dim(),
+                    Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
+                        if !columns.is_empty() =>
+                    {
+                        let row = cells(i, &[vec![label.clone()], columns.clone()].concat());
+                        let first = tables.get(table_of[i]).map_or(0, |t| t[0]);
+                        let (name, rest) = row.split_at(first.min(row.len()));
                         Line::from(vec![
                             Span::from(name.to_string()).bold(),
                             Span::from(rest.to_string()),
                         ])
                     }
+                    Item::Open { label, .. } => Line::from(label.clone()),
                     Item::Go {
                         view, label, note, ..
                     } => {
@@ -1511,6 +1539,7 @@ mod tests {
         Item::Open {
             label: label.into(),
             path: format!("/open/{label}").into(),
+            columns: Vec::new(),
         }
     }
 
@@ -1819,6 +1848,35 @@ mod tests {
         assert_eq!(rows[2], "│  THREAD  STATE    ACTIVE             │");
         assert_eq!(rows[3], "│▸ memory  running  just now           │");
         assert_eq!(rows[4], "│  gpu     paused   3d ago             │");
+        // The archived threads are a table of their own, its columns as wide as its own are.
+        m.reload(
+            [
+                m.items.clone(),
+                vec![
+                    Item::Heading("Archived".into()),
+                    Item::Columns(vec!["THREAD".into(), "SNAPSHOT".into()]),
+                    Item::Open {
+                        label: "a-much-longer-name".into(),
+                        path: "/notes/a".into(),
+                        columns: vec!["1.0M".into()],
+                    },
+                ],
+            ]
+            .concat(),
+        );
+        let rows = drawn(&mut m, 40, 14);
+        let rows: Vec<&String> = rows
+            .iter()
+            .filter(|r| r.contains("THREAD") || r.contains("a-much"))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "│  THREAD  STATE    ACTIVE             │",
+                "│  THREAD              SNAPSHOT        │",
+                "│  a-much-longer-name  1.0M            │",
+            ]
+        );
     }
 
     /// The thread you were last in is where you're usually going, so it starts chosen, below
