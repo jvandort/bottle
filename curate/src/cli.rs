@@ -60,9 +60,13 @@ pub const HELP: &str = "  curate start --from <base>   begin. The clean line sta
                                is replayed onto first. Drops the review and
                                both its lines. --into <branch>, --replay,
                                --adopt / --no-adopt <author>.
-  curate list                  every review in this repository.
+  curate list                  every review in this repository. --porcelain
+                               for scripts: a line each, tab-separated, of
+                               id, working, clean, base, approvals ref,
+                               current, and fixup.
   curate drop [<branch>]       forget a review started by `start`: the one
-                               you are in, or the one <branch> names.
+                               you are in, or the one <branch> names, or
+                               --id <id> (as list --porcelain gives it).
 
 In read mode your editor does the work: staging is approving, and committing
 extends the clean line. Unstaged is your review to-do list, so the review
@@ -150,7 +154,9 @@ impl Verb {
             ),
             Verb::Status => (&[Flag::Switch("--porcelain")], 1),
             Verb::Fixup => (&[Flag::Switch("--continue"), Flag::Switch("--abort")], 1),
-            Verb::Transfer | Verb::UpdateBase | Verb::Drop => (&[], 1),
+            Verb::Transfer | Verb::UpdateBase => (&[], 1),
+            Verb::Drop => (&[Flag::Value("--id", "the review's id")], 1),
+            Verb::List => (&[Flag::Switch("--porcelain")], 0),
             Verb::Integrate => (
                 &[
                     Flag::Value("--into", "the branch to ship to"),
@@ -161,7 +167,7 @@ impl Verb {
                 0,
             ),
             // git's arguments are git's, and never parsed here.
-            Verb::Git | Verb::Write | Verb::Switch | Verb::Resolve | Verb::List => (&[], 0),
+            Verb::Git | Verb::Write | Verb::Switch | Verb::Resolve => (&[], 0),
         }
     }
 }
@@ -277,7 +283,7 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
             switch_mode(repo, to)
         }
         Verb::Status => commands::status(repo, &args),
-        Verb::List => commands::list(repo),
+        Verb::List => commands::list(repo, &args),
         Verb::Drop => commands::drop(repo, &args),
         Verb::Start => start::start(repo, &args),
         Verb::Review => review::review(repo, &args),

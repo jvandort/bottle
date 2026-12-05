@@ -50,6 +50,47 @@ mod sessions {
     }
 
     #[test]
+    fn list_porcelain_gives_each_review_for_a_program_and_drop_takes_its_id() {
+        let (t, base) = set_up();
+        t.start(&base);
+        t.repo.git(&["switch", "-q", "-c", "other", &base]);
+        t.repo.write("g.txt", "g\n");
+        t.repo.commit_all("other work");
+        t.start(&base);
+        let listed = t.repo.curate(&["list", "--porcelain"]).stdout;
+        let rows: Vec<Vec<&str>> = listed.lines().map(|l| l.split('\t').collect()).collect();
+        assert_eq!(rows.len(), 2, "{listed}");
+        let other = &rows[0];
+        assert_eq!(
+            other[1..],
+            [
+                "refs/heads/other",
+                "refs/heads/curate/other",
+                &base,
+                "refs/curate/curate%2Fother",
+                "yes",
+                "none"
+            ]
+        );
+        assert_eq!(rows[1][1], "refs/heads/wip");
+        assert_eq!(rows[1][5], "no");
+        // By its id, whatever its branch is called now.
+        t.repo.git(&["branch", "-m", "wip", "renamed"]);
+        let id = rows[1][0];
+        assert!(!id.is_empty());
+        assert_eq!(t.repo.curate(&["drop", "--id", id]).code, 0);
+        let left = t.repo.curate(&["list", "--porcelain"]).stdout;
+        assert_eq!(left.lines().count(), 1, "{left}");
+        assert!(left.starts_with(other[0]), "{left}");
+        // Not both, and not one that isn't there.
+        assert_ne!(t.repo.curate(&["drop", "--id", id]).code, 0);
+        assert_ne!(t.repo.curate(&["drop", "--id", id, "other"]).code, 0);
+        // None: nothing.
+        t.repo.curate(&["drop", "other"]);
+        assert_eq!(t.repo.curate(&["list", "--porcelain"]).stdout, "");
+    }
+
+    #[test]
     fn list_marks_the_review_you_are_in() {
         let (t, base) = set_up();
         t.start(&base);

@@ -94,9 +94,13 @@ curate update-base [<base>]  move this review onto a new base, for a working
 curate integrate             ship a finished review onto a branch, new or
                              fast-forwarded -- or replayed onto, if it moved
                              on since the base -- and end the review
-curate list                  every review in this repository
+curate list [--porcelain]    every review in this repository; --porcelain for
+                             a program: a line each, tab-separated, of id,
+                             working, clean, base, approvals ref, current,
+                             and fixup
 curate drop [<branch>]       forget a review started by `start`; the one
-                             you are in unless you name a branch
+                             you are in unless you name a branch, or
+                             --id <id> as list --porcelain gives it
 ```
 
 `curate status --porcelain` prints `key=value` lines for scripts. With a branch,

@@ -58,7 +58,8 @@ mod prompting {
     fn a_main_ahead_of_origin_main_is_the_guess() {
         let t = Case::new();
         let base = t.make_base();
-        t.repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+        t.repo
+            .git(&["update-ref", "refs/remotes/origin/main", &base]);
         t.repo.write("f.txt", "ONE\ntwo\nthree\n");
         let mine = t.repo.commit_all("on main, not pushed");
         t.repo.git(&["branch", "main", &mine]);

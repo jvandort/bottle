@@ -225,13 +225,39 @@ fn status_of(repo: &Repo, name: &str, porcelain: bool) -> Result<i32> {
     Ok(0)
 }
 
-pub fn list(repo: &Repo) -> Result<i32> {
+/// Every review. With --porcelain, for a program: a line each, its fields split by tabs (a
+/// refname can't hold one), in this order, with any added later after them:
+///
+/// ```text
+/// id  working  clean  base  approvals  current  fixup
+/// ```
+///
+/// `working` and `clean` are full refnames, which may no longer exist. `approvals` is the ref
+/// holding the approved set. `current` is yes or no, and `fixup` pending or none. Nothing at all
+/// for no reviews. Read from curate's own files: it runs no git.
+pub fn list(repo: &Repo, args: &Args) -> Result<i32> {
     let sessions = repo.sessions();
+    let active = repo.session();
+    if args.has("--porcelain") {
+        for s in sessions {
+            let current = active.as_ref().is_some_and(|a| a.slug == s.slug);
+            say!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                s.id,
+                s.working,
+                s.clean,
+                s.base,
+                s.reference(),
+                if current { "yes" } else { "no" },
+                if s.fixup_pending() { "pending" } else { "none" }
+            );
+        }
+        return Ok(0);
+    }
     if sessions.is_empty() {
         say!("no reviews");
         return Ok(0);
     }
-    let active = repo.session();
     for s in sessions {
         let here = if active.as_ref().is_some_and(|a| a.slug == s.slug) {
             "*"
@@ -253,31 +279,43 @@ pub fn list(repo: &Repo) -> Result<i32> {
 }
 
 pub fn drop(repo: &Repo, args: &Args) -> Result<i32> {
-    let name = match args.first() {
-        Some(name) => name.to_string(),
-        // No name means the review you're standing in: the one HEAD names, since every command
-        // re-anchors on HEAD before it runs.
-        None => match repo.session() {
-            Some(active) => active.working,
-            None => {
-                let here = repo
-                    .head()
-                    .map_or_else(|| "HEAD".into(), |head| named(&head));
-                return Err(Refused(format!(
-                    "{here} is in no review. `curate list` shows them; `curate drop <branch>` forgets one."
-                )));
-            }
+    // By its id, as `list --porcelain` gives it: the review meant, whatever its branches are
+    // called now.
+    let id = args.value("--id");
+    if id.is_some() && args.first().is_some() {
+        return Err(Refused("drop takes a branch or --id, not both".into()));
+    }
+    let name = match (id, args.first()) {
+        (Some(id), _) => id.to_string(),
+        (None, first) => match first {
+            Some(name) => name.to_string(),
+            // No name means the review you're standing in: the one HEAD names, since every command
+            // re-anchors on HEAD before it runs.
+            None => match repo.session() {
+                Some(active) => active.working,
+                None => {
+                    let here = repo
+                        .head()
+                        .map_or_else(|| "HEAD".into(), |head| named(&head));
+                    return Err(Refused(format!(
+                        "{here} is in no review. `curate list` shows them; `curate drop <branch>` forgets one."
+                    )));
+                }
+            },
         },
     };
     for s in repo.sessions() {
-        if ![
-            short(&s.clean),
-            s.clean.as_str(),
-            short(&s.working),
-            s.working.as_str(),
-        ]
-        .contains(&name.as_str())
-        {
+        let named_by = match id {
+            Some(id) => s.id == id,
+            None => [
+                short(&s.clean),
+                s.clean.as_str(),
+                short(&s.working),
+                s.working.as_str(),
+            ]
+            .contains(&name.as_str()),
+        };
+        if !named_by {
             continue;
         }
         if repo.session().is_some_and(|active| active.slug == s.slug)
