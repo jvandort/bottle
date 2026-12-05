@@ -1294,8 +1294,9 @@ impl Menu {
                             _ => lanes.dim(),
                         };
                         let size = b.size.shown();
+                        // Indented under their feature's heading.
                         let mut spans = vec![
-                            Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
+                            Span::from(format!("  {:pushed_w$}  ", b.name)).cyan(),
                             lanes,
                             Span::from(format!("{size:>size_w$}  ")),
                             Span::from(b.when.map(ago).unwrap_or_default()).dim(),
@@ -2060,7 +2061,7 @@ mod tests {
         );
         assert_eq!(
             rows[3],
-            "│▸ genie/memory-1  agent  -    a commit          │"
+            "│▸   genie/memory-1  agent  -    a commit        │"
         );
     }
 
