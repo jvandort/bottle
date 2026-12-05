@@ -44,6 +44,7 @@ mod runners;
 mod serve;
 mod services;
 mod shell;
+mod sizes;
 mod snapshots;
 mod specs;
 mod store;

@@ -222,10 +222,10 @@ impl Refs {
         ))
     }
 
-    /// The disk size of what only the thread holds: what its lanes have and no other ref of the
-    /// repo does, your fetched copies of them and your branches at their heads aside. What
-    /// deleting it, and those, would free, at the next gc.
-    pub fn own_size(&self, repo: &Path, thread: &str) -> Option<u64> {
+    /// The walk for the disk size of what only the thread holds: what its lanes have and no
+    /// other ref of the repo does, your fetched copies of them and your branches at their heads
+    /// aside. What deleting it, and those, would free, at the next gc.
+    pub fn walk(&self, repo: &Path, thread: &str) -> crate::sizes::Walk {
         let lanes = [OUT, IN].map(|lane| format!("refs/namespaces/{}/", namespace(thread, lane)));
         let heads: std::collections::BTreeSet<&str> = self
             .0
@@ -241,31 +241,34 @@ impl Refs {
                 .filter(|(c, r)| r.starts_with("refs/heads/") && heads.contains(c.as_str()))
                 .map(|(_, r)| r.clone()),
         );
-        let revs = lanes.map(|l| format!("--glob={l}"));
-        own_disk_usage(repo, &revs, &excluded)
+        crate::sizes::Walk {
+            repo: repo.to_path_buf(),
+            revs: lanes.map(|l| format!("--glob={l}")).to_vec(),
+            excluded,
+        }
+    }
+
+    /// The threads with a lane here, by name.
+    #[cfg(test)]
+    pub fn threads(&self) -> Vec<String> {
+        let mut threads: Vec<String> = self
+            .0
+            .iter()
+            .filter_map(|(_, r)| r.strip_prefix("refs/namespaces/")?.split_once('/'))
+            .filter_map(|(ns, _)| ns.strip_suffix("-out").or(ns.strip_suffix("-in")))
+            .map(String::from)
+            .collect();
+        threads.dedup();
+        threads.sort();
+        threads.dedup();
+        threads
     }
 }
 
-/// The thread's own size, as Refs::own_size has it, reading the refs for it alone.
+/// The thread's own size, as Refs::walk has it, reading the refs for it alone.
 #[cfg(test)]
 pub fn own_size(repo: &Path, thread: &str) -> Option<u64> {
-    Refs::read(repo).ok()?.own_size(repo, thread)
-}
-
-/// The disk size of the objects `revs` reach and no ref does but those `excluded` matches (globs
-/// of whole refnames, `*` matching `/` too).
-pub fn own_disk_usage(repo: &Path, revs: &[String], excluded: &[String]) -> Option<u64> {
-    let mut args = vec![
-        "rev-list".to_string(),
-        "--objects".into(),
-        "--disk-usage".into(),
-    ];
-    args.extend(revs.iter().cloned());
-    args.push("--not".into());
-    args.extend(excluded.iter().map(|e| format!("--exclude={e}")));
-    args.push("--all".into());
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    git(&args, Some(repo)).ok()?.trim().parse().ok()
+    Refs::read(repo).ok()?.walk(repo, thread).size()
 }
 
 /// The out lane's branches with commits that aren't on the user's branches or origin's.

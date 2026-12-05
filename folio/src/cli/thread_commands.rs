@@ -350,10 +350,10 @@ pub(super) fn menu(engine: &Engine) -> Outcome {
         notes_menu::run(engine, repo.as_ref())?;
     } else {
         let view = notes_menu::View::starting(repo.as_ref());
-        print!(
-            "{}",
-            notes_menu::listing(&notes_menu::items(engine, &view, repo.as_ref())?)
-        );
+        // Printed once: its sizes walked now.
+        let mut items = notes_menu::items(engine, &view, repo.as_ref())?;
+        notes_menu::walk_all(&mut items);
+        print!("{}", notes_menu::listing(&items));
     }
     Ok(0)
 }
@@ -436,39 +436,12 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
     let waiting = review::waiting(&repo)?;
     let mut rows = vec![
         [
-            "THREAD",
-            "STATE",
-            "RUNNER",
-            "SIDECAR",
-            "SNAPSHOT",
-            "GIT",
-            "NOTES-GIT",
-            "ACTIVE",
-            "NOTES",
-            "FEATURES",
+            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "NOTES", "FEATURES",
         ]
         .map(String::from)
         .to_vec(),
     ];
-    // What only each holds in git, a walk of the repo each: all at once.
-    // And of its notes' git, which is only its.
-    let refs = crate::lanes::Refs::read(&repo.path).ok();
-    let git_sizes: Vec<[Option<u64>; 2]> = std::thread::scope(|scope| {
-        let running: Vec<_> = all
-            .iter()
-            .map(|t| {
-                let (refs, repo) = (refs.as_ref(), &repo);
-                scope.spawn(move || {
-                    [
-                        refs.and_then(|r| r.own_size(&repo.path, &t.name)),
-                        crate::git::disk_size(&threads::notes_dir(repo, &t.name)),
-                    ]
-                })
-            })
-            .collect();
-        running.into_iter().map(|r| r.join().unwrap()).collect()
-    });
-    for (thread, [git_size, notes_size]) in all.iter().zip(git_sizes) {
+    for thread in &all {
         let row = &states[&thread.name];
         let state = row.status.state;
         // Its snapshot's size and age, paused or not: a resumed thread keeps the one it came from.
@@ -504,8 +477,6 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
             runner,
             sidecar,
             snapshot.unwrap_or_else(|| "-".into()),
-            git_size.map_or("-".into(), human_size),
-            notes_size.map_or("-".into(), human_size),
             ago(threads::last_active(&repo, thread, row)),
             // Its proposals to the notes threads share, * if one changes what every agent is given.
             match waiting.get(&thread.name) {

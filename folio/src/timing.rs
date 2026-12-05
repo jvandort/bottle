@@ -43,8 +43,24 @@ pub fn start() {
     });
 }
 
+std::thread_local! {
+    /// Whether this thread's processes go untimed.
+    static UNTIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f`, its processes not timed: work in the background, which nothing waits on.
+pub fn untimed<T>(f: impl FnOnce() -> T) -> T {
+    UNTIMED.with(|u| u.set(true));
+    let result = f();
+    UNTIMED.with(|u| u.set(false));
+    result
+}
+
 /// `f`, a process `argv` names, timed.
 pub fn timed<T>(argv: impl FnOnce() -> String, f: impl FnOnce() -> T) -> T {
+    if UNTIMED.with(|u| u.get()) {
+        return f();
+    }
     let start = Instant::now();
     let result = f();
     let took = start.elapsed().as_secs_f64();
@@ -118,6 +134,13 @@ pub fn report(what: &str) {
     );
     for (at, took, argv) in calls {
         crate::log::write("timing", &format!("  +{at:.3}s {took:.3}s {argv}"));
+    }
+}
+
+/// `what`, which took `took` seconds in the background, recorded if that was slow.
+pub fn took(what: &str, took: f64) {
+    if took >= slow() {
+        crate::log::write("timing", &format!("{what}: {took:.3}s"));
     }
 }
 

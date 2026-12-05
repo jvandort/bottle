@@ -22,6 +22,7 @@
 
 use std::io::{self, BufRead, Stdout, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, execute, terminal};
@@ -32,11 +33,107 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use ratatui::{Frame, Terminal};
 
-use crate::cli::output::{ago, human_size};
+use crate::cli::output::ago;
 use crate::engine::Engine;
 use crate::repos::{self, Repo};
 use crate::review::{self, Proposal};
+use crate::sizes::{Size, Walk};
 use crate::{git, obsidian, prompt, threads};
+
+/// A cell of a table's row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cell {
+    /// What `/` searches.
+    Text(String),
+    /// Shown, not searched: a size and how old it is.
+    Quiet(String),
+    /// A size, not searched, which may be still to come.
+    Size(Size),
+}
+
+impl Cell {
+    fn shown(&self) -> String {
+        match self {
+            Cell::Text(t) | Cell::Quiet(t) => t.clone(),
+            Cell::Size(s) => s.shown(),
+        }
+    }
+}
+
+impl From<&str> for Cell {
+    fn from(text: &str) -> Cell {
+        Cell::Text(text.into())
+    }
+}
+
+/// What a row's cells say to `/`: its text, not its sizes.
+fn searched(cells: &[Cell]) -> String {
+    cells
+        .iter()
+        .filter_map(|c| match c {
+            Cell::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The sizes still to come in `items`, in their order, each once.
+pub fn pending(items: &[Item]) -> Vec<Walk> {
+    let mut walks: Vec<Walk> = Vec::new();
+    for item in items {
+        let sizes: Vec<&Size> = match item {
+            Item::Go { columns, .. } | Item::Open { columns, .. } => columns
+                .iter()
+                .filter_map(|c| match c {
+                    Cell::Size(s) => Some(s),
+                    _ => None,
+                })
+                .collect(),
+            Item::Branch(b) => vec![&b.size],
+            _ => Vec::new(),
+        };
+        for size in sizes {
+            if let Size::Pending(walk) = size
+                && !walks.contains(walk)
+            {
+                walks.push(walk.clone());
+            }
+        }
+    }
+    walks
+}
+
+/// `items` with the size `walk` came to wherever it was still to come.
+pub fn walked(items: &mut [Item], walk: &Walk, size: Option<u64>) {
+    let fill = |s: &mut Size| {
+        if matches!(s, Size::Pending(w) if w == walk) {
+            *s = Size::Known(size);
+        }
+    };
+    for item in items {
+        match item {
+            Item::Go { columns, .. } | Item::Open { columns, .. } => {
+                for cell in columns {
+                    if let Cell::Size(s) = cell {
+                        fill(s);
+                    }
+                }
+            }
+            Item::Branch(b) => fill(&mut b.size),
+            _ => {}
+        }
+    }
+}
+
+/// `items` with every size known: walked now, one after another, for a listing that's printed
+/// once.
+pub fn walk_all(items: &mut [Item]) {
+    for walk in pending(items) {
+        let size = walk.size();
+        walked(items, &walk, size);
+    }
+}
 
 /// A row of the menu.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +148,7 @@ pub enum Item {
     Open {
         label: String,
         path: PathBuf,
-        columns: Vec<String>,
+        columns: Vec<Cell>,
     },
     /// Another view: up a level, a repo's from the global, a thread's from its repo's. `note` says
     /// what waits there, and whether it's the repo you're in. A thread's has its notes at `path`.
@@ -60,8 +157,8 @@ pub enum Item {
         label: String,
         note: String,
         path: Option<PathBuf>,
-        /// A thread's, as `folio list` has it.
-        columns: Vec<String>,
+        /// A thread's, as `folio list` has it, and its sizes.
+        columns: Vec<Cell>,
     },
     /// A table's header: `folio list`'s, over the threads.
     Columns(Vec<String>),
@@ -87,13 +184,13 @@ impl Item {
             Item::Heading(t) | Item::Note(t) => t.clone(),
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
             Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
-            Item::Open { label, columns, .. } => format!("{label} {}", columns.join(" ")),
+            Item::Open { label, columns, .. } => format!("{label} {}", searched(columns)),
             Item::Go {
                 label,
                 note,
                 columns,
                 ..
-            } => format!("{label} {note} {}", columns.join(" ")),
+            } => format!("{label} {note} {}", searched(columns)),
             Item::Columns(c) => c.join(" "),
             Item::Branch(b) => {
                 format!("{} {} {} {}", b.name, b.lanes, b.local.join(" "), b.subject)
@@ -128,7 +225,7 @@ pub struct Branch {
     /// Your own branches at one of its heads, with "@agent" or "@user" when the lanes differ.
     pub local: Vec<String>,
     /// What only it holds, on disk: what deleting it would free.
-    pub size: Option<u64>,
+    pub size: Size,
 }
 
 impl Branch {
@@ -142,7 +239,7 @@ impl Branch {
             out: true,
             lanes: "agent".into(),
             local: Vec::new(),
-            size: None,
+            size: Size::Known(None),
         }
     }
 }
@@ -344,21 +441,46 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         "shared notes",
         &review::repo_store(repo),
     )?);
-    // As `folio list` has them: most recently active first.
+    // As `folio list` has them, most recently active first, with what only each holds in git
+    // after its snapshot, still to come, and its notes' size.
     let mut table = crate::cli::thread_table(engine, repo)?.into_iter();
-    let header = table.next().unwrap_or_default();
+    let mut header = table.next().unwrap_or_default();
     let rows: Vec<Vec<String>> = table.collect();
+    let refs = crate::lanes::Refs::read(&repo.path).ok();
+    let snapshot = header.iter().position(|h| h == "SNAPSHOT");
     if !rows.is_empty() {
+        let at = snapshot.map_or(header.len(), |n| n + 1);
+        header.splice(at..at, ["GIT".to_string(), "NOTES-SIZE".to_string()]);
         items.push(Item::Heading("Threads".into()));
         items.push(Item::Columns(header));
         items.extend(rows.into_iter().map(|mut row| {
             let thread = row.remove(0);
+            let notes = threads::notes_dir(repo, &thread);
+            let mut columns: Vec<Cell> = row
+                .into_iter()
+                .enumerate()
+                .map(|(n, cell)| match Some(n + 1) == snapshot {
+                    true => Cell::Quiet(cell),
+                    false => Cell::Text(cell),
+                })
+                .collect();
+            let git = refs.as_ref().map_or(Size::Known(None), |r| {
+                Size::Pending(r.walk(&repo.path, &thread))
+            });
+            let at = snapshot.unwrap_or(columns.len());
+            columns.splice(
+                at..at,
+                [
+                    Cell::Size(git),
+                    Cell::Size(Size::Known(crate::sizes::dir_size(&notes))),
+                ],
+            );
             Item::Go {
                 view: View::Thread(repo.clone(), thread.clone()),
-                path: Some(threads::notes_dir(repo, &thread)),
+                path: Some(notes),
                 label: thread,
                 note: String::new(),
-                columns: row,
+                columns,
             }
         }));
     }
@@ -374,35 +496,26 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let archived = threads::archived(repo)?;
     if !archived.is_empty() {
         items.push(Item::Heading("Archived".into()));
-        // A table: the size of the snapshot it keeps, of what only it holds in git, and of its
-        // notes' git, as `folio list` gives a thread's.
+        // A table: the size of the snapshot it keeps, of what only it holds in git (still to
+        // come), and of its notes.
         let refs = crate::lanes::Refs::read(&repo.path).ok();
-        let sizes: Vec<[String; 3]> = std::thread::scope(|scope| {
-            let running: Vec<_> = archived
-                .iter()
-                .map(|t| {
-                    let refs = refs.as_ref();
-                    scope.spawn(move || {
-                        let size = |s: Option<u64>| s.map_or("-".into(), human_size);
-                        [
-                            size(threads::snapshot_size(repo, t)),
-                            size(refs.and_then(|r| r.own_size(&repo.path, &t.name))),
-                            size(git::disk_size(&threads::notes_dir(repo, &t.name))),
-                        ]
-                    })
-                })
-                .collect();
-            running.into_iter().map(|r| r.join().unwrap()).collect()
-        });
         items.push(Item::Columns(
-            ["THREAD", "SNAPSHOT", "GIT", "NOTES-GIT", "ARCHIVED"]
+            ["THREAD", "SNAPSHOT", "GIT", "NOTES-SIZE", "ARCHIVED"]
                 .map(String::from)
                 .to_vec(),
         ));
-        for (thread, sizes) in archived.into_iter().zip(sizes) {
+        for thread in archived {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
-            let columns = [sizes.to_vec(), vec![ago(when)]].concat();
             let path = threads::notes_dir(repo, &thread.name);
+            let git = refs.as_ref().map_or(Size::Known(None), |r| {
+                Size::Pending(r.walk(&repo.path, &thread.name))
+            });
+            let columns = vec![
+                Cell::Size(Size::Known(threads::snapshot_size(repo, &thread))),
+                Cell::Size(git),
+                Cell::Size(Size::Known(crate::sizes::dir_size(&path))),
+                Cell::Text(ago(when)),
+            ];
             items.push(if path.join(".git").exists() {
                 Item::Open {
                     label: thread.name,
@@ -410,7 +523,8 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                     columns,
                 }
             } else {
-                Item::Note(format!("{}  {}", thread.name, columns.join("  ")))
+                let cells: Vec<String> = columns.iter().map(Cell::shown).collect();
+                Item::Note(format!("{}  {}", thread.name, cells.join("  ")))
             });
         }
     }
@@ -479,21 +593,21 @@ fn lane_branch(
         out: out.is_some(),
         lanes,
         local: at,
-        size: own_size(repo, thread, name, [out, in_], &yours),
+        size: Size::Pending(own_walk(repo, thread, name, [out, in_], &yours)),
     }
 }
 
-/// The disk size of what only the thread's branch `name` holds: what no ref has but it, in
+/// The walk for the disk size of what only the thread's branch `name` holds: what no ref has but it, in
 /// either lane, your fetched copy of it, and `yours`, your branches at its heads. Another branch,
 /// the thread's own included, keeps what it shares, so this is what deleting it and them would
 /// free, at the next gc.
-fn own_size(
+fn own_walk(
     repo: &Repo,
     thread: &str,
     name: &str,
     heads: [Option<&String>; 2],
     yours: &[String],
-) -> Option<u64> {
+) -> Walk {
     use crate::lanes::{self, IN, OUT};
     let heads: Vec<String> = heads.into_iter().flatten().cloned().collect();
     let mut excluded: Vec<String> = [OUT, IN]
@@ -509,7 +623,11 @@ fn own_size(
         lanes::remote_name(thread)
     ));
     excluded.extend(yours.iter().map(|mine| format!("refs/heads/{mine}")));
-    lanes::own_disk_usage(&repo.path, &heads, &excluded)
+    Walk {
+        repo: repo.path.clone(),
+        revs: heads,
+        excluded,
+    }
 }
 
 /// A branch's feature: its name less the last `-N`, if N is a number. None for a branch that
@@ -630,7 +748,8 @@ pub fn listing(items: &[Item]) -> String {
                 path,
                 columns,
             } => {
-                let row = [vec![label.clone()], columns.clone()].concat().join("  ");
+                let cells: Vec<String> = columns.iter().map(Cell::shown).collect();
+                let row = [vec![label.clone()], cells].concat().join("  ");
                 text += &format!("  {row}: {}\n", path.display())
             }
             Item::Go {
@@ -641,7 +760,7 @@ pub fn listing(items: &[Item]) -> String {
             Item::Go { label, note, .. } if note.is_empty() => text += &format!("  {label}\n"),
             Item::Go { label, note, .. } => text += &format!("  {label}  {note}\n"),
             Item::Branch(b) => {
-                let size = b.size.map_or("-".into(), human_size);
+                let size = b.size.shown();
                 let local = if b.local.is_empty() {
                     String::new()
                 } else {
@@ -1016,7 +1135,8 @@ impl Menu {
                 Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
                     if !columns.is_empty() =>
                 {
-                    Some([vec![label.clone()], columns.clone()].concat())
+                    let cells = columns.iter().map(Cell::shown);
+                    Some(std::iter::once(label.clone()).chain(cells).collect())
                 }
                 _ => None,
             };
@@ -1056,7 +1176,7 @@ impl Menu {
         };
         let pushed_w = branch_width(|b| b.name.chars().count());
         let lanes_w = branch_width(|b| b.lanes.chars().count());
-        let size_w = branch_width(|b| b.size.map_or(1, |s| human_size(s).len()));
+        let size_w = branch_width(|b| b.size.shown().chars().count());
         let (repo_w, left_w) = (
             left_width(|l| l.repo.name.chars().count()),
             left_width(|l| l.thread.chars().count()),
@@ -1105,7 +1225,10 @@ impl Menu {
                     Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
                         if !columns.is_empty() =>
                     {
-                        let row = cells(i, &[vec![label.clone()], columns.clone()].concat());
+                        let shown = columns.iter().map(Cell::shown);
+                        let row: Vec<String> =
+                            std::iter::once(label.clone()).chain(shown).collect();
+                        let row = cells(i, &row);
                         let first = tables.get(table_of[i]).map_or(0, |t| t[0]);
                         let (name, rest) = row.split_at(first.min(row.len()));
                         Line::from(vec![
@@ -1133,7 +1256,7 @@ impl Menu {
                             Some("agent" | "user") if b.lanes.contains(' ') => lanes.yellow(),
                             _ => lanes.dim(),
                         };
-                        let size = b.size.map_or("-".into(), human_size);
+                        let size = b.size.shown();
                         let mut spans = vec![
                             Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
                             lanes,
@@ -1398,6 +1521,64 @@ fn open(path: &Path) -> String {
     }
 }
 
+/// The walks for a view's sizes, in the background.
+#[derive(Default)]
+struct Walking {
+    /// Which view they're for: one more each time one's shown.
+    view: u64,
+    /// How many are still to come.
+    left: usize,
+    /// What it is, when they began, and how many there were, for the timing log.
+    what: String,
+    began: Option<std::time::Instant>,
+    walks: usize,
+}
+
+impl Walking {
+    /// Walk what `menu` has still to come, in the background: each sent back on `sent` as it's
+    /// walked.
+    fn start(
+        &mut self,
+        menu: &Menu,
+        what: &str,
+        sent: &std::sync::mpsc::Sender<(u64, Walk, Option<u64>)>,
+    ) {
+        let walks = pending(&menu.items);
+        self.view += 1;
+        self.left = walks.len();
+        self.walks = walks.len();
+        self.what = what.to_string();
+        self.began = Some(std::time::Instant::now());
+        if walks.is_empty() {
+            return;
+        }
+        let (view, sent) = (self.view, sent.clone());
+        std::thread::spawn(move || {
+            crate::sizes::run(walks, crate::sizes::walkers(), |walk, size, _| {
+                let _ = sent.send((view, walk, size));
+            })
+        });
+    }
+
+    /// One more has come; once they all have, how long they took, if that was slow.
+    fn came(&mut self) {
+        self.left -= 1;
+        if self.left == 0
+            && let Some(began) = self.began.take()
+        {
+            crate::timing::took(
+                &format!(
+                    "{}, its sizes: {} walks, {} at once",
+                    self.what,
+                    self.walks,
+                    crate::sizes::walkers()
+                ),
+                began.elapsed().as_secs_f64(),
+            );
+        }
+    }
+}
+
 /// Show the menu on this terminal until it's left.
 ///
 /// `c` and `!` leave it too, for what they hand you to be carried on in your own shell, not one
@@ -1419,6 +1600,11 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     // Timed up to when it's drawn: from folio's start, then from each key that changed it.
     let shown_as = |view: &View| format!("menu: {}", view.title());
     let mut timed = Some(format!("{}, the first view", shown_as(&view)));
+    // Its sizes still to come, walked in the background, a few at a time, each sent back with
+    // the view it's for: one a key's moved on from is dropped when it comes, its walk let finish.
+    let (sent, came) = std::sync::mpsc::channel::<(u64, Walk, Option<u64>)>();
+    let mut walking = Walking::default();
+    walking.start(&menu, &shown_as(&view), &sent);
     let failed = |e: io::Error| format!("the terminal: {e}");
     let mut screen = enter().map_err(failed)?;
     // What's left to do once the menu's gone, if anything.
@@ -1429,9 +1615,19 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     }
     let shown = (|| -> Result<Option<Then>, String> {
         loop {
+            while let Ok((view_of, walk, size)) = came.try_recv() {
+                if view_of == walking.view {
+                    walked(&mut menu.items, &walk, size);
+                    walking.came();
+                }
+            }
             screen.draw(|f| menu.draw(f)).map_err(failed)?;
             if let Some(what) = timed.take() {
                 crate::timing::report(&what);
+            }
+            // While sizes are to come, a look at the keys now and then, between them.
+            if walking.left > 0 && !event::poll(Duration::from_millis(50)).map_err(failed)? {
+                continue;
             }
             let read = event::read().map_err(failed);
             crate::timing::restart();
@@ -1481,6 +1677,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     let from = std::mem::replace(&mut view, to);
                     menu = viewing(&view)?;
                     timed = Some(shown_as(&view));
+                    walking.start(&menu, &shown_as(&view), &sent);
                     // Up from a repo or a thread, it's the one chosen.
                     if from.up().as_ref() == Some(&view) {
                         menu.select_way_to(&from);
@@ -1493,6 +1690,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             crate::timing::restart();
             menu.reload(items(engine, &view, current)?);
             timed = Some(format!("{}, reloaded", shown_as(&view)));
+            walking.start(&menu, &shown_as(&view), &sent);
         }
     })();
     leave();
@@ -1879,6 +2077,67 @@ mod tests {
         );
     }
 
+    /// A size is drawn as "…" until it's walked, then filled in, and `/` never finds one.
+    #[test]
+    fn sizes_come_later_and_arent_searched() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let walk = |n: &str| Walk {
+            repo: "/repos/bottle".into(),
+            revs: vec![n.into()],
+            excluded: Vec::new(),
+        };
+        let thread = |name: &str, git: Size| Item::Go {
+            view: View::Thread(repo.clone(), name.into()),
+            label: name.into(),
+            note: String::new(),
+            path: None,
+            columns: vec![
+                Cell::Quiet("1.5M 2d ago".into()),
+                Cell::Size(git),
+                Cell::Text("running".into()),
+            ],
+        };
+        let mut m = Menu::new(vec![
+            Item::Columns(
+                ["THREAD", "SNAPSHOT", "GIT", "STATE"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            thread("memory", Size::Pending(walk("a"))),
+            thread("gpu", Size::Pending(walk("b"))),
+            thread("twin", Size::Pending(walk("a"))),
+        ]);
+        // Each walk once, in their order.
+        assert_eq!(pending(&m.items), [walk("a"), walk("b")]);
+        let rows = drawn(&mut m, 50, 7);
+        assert_eq!(
+            rows[2],
+            "│▸ memory  1.5M 2d ago  …    running             │"
+        );
+        walked(&mut m.items, &walk("a"), Some(3 << 20));
+        assert_eq!(pending(&m.items), [walk("b")]);
+        let rows = drawn(&mut m, 50, 8);
+        assert_eq!(
+            rows[2],
+            "│▸ memory  1.5M 2d ago  3.0M  running            │"
+        );
+        assert_eq!(
+            rows[4],
+            "│  twin    1.5M 2d ago  3.0M  running            │"
+        );
+        // Its text is searched, its sizes aren't.
+        for (search, found) in [("running", true), ("3.0M", false), ("1.5M", false)] {
+            m.status.clear();
+            m.searched = search.into();
+            m.find(false);
+            assert_eq!(
+                !m.status.starts_with("Pattern not found"),
+                found,
+                "{search}"
+            );
+        }
+    }
+
     /// The thread you were last in is where you're usually going, so it starts chosen, below
     /// the shared notes.
     #[test]
@@ -1959,7 +2218,17 @@ mod tests {
         git(&["branch", "-D", "-q", "other"]);
         // As fetched: your copy of it keeps nothing of its own.
         git(&["update-ref", "refs/remotes/bottle/t/far-1", &other]);
-        let items = thread_items(&repo, "t").unwrap();
+        // Drawn without its sizes, each still to come.
+        let mut items = thread_items(&repo, "t").unwrap();
+        assert!(items.iter().all(|i| match i {
+            Item::Branch(b) => matches!(b.size, Size::Pending(_)),
+            _ => true,
+        }));
+        walk_all(&mut items);
+        let known = |s: &Size| match s {
+            Size::Known(Some(n)) => *n,
+            other => panic!("{other:?}"),
+        };
         let branches: std::collections::BTreeMap<String, Branch> = items
             .into_iter()
             .filter_map(|i| match i {
@@ -1981,13 +2250,13 @@ mod tests {
         assert_eq!(said("agents"), ("agent", String::new(), true));
         assert_eq!(said("yours"), ("user", "mine".into(), false));
         // Only far-1 has what no other ref has: the commit elsewhere, its tree, and its 50K file.
-        assert!(branches["far-1"].size.unwrap() > 0);
+        assert!(known(&branches["far-1"].size) > 0);
         for name in ["same-1", "ahead-1", "behind-1", "agents", "yours"] {
-            assert_eq!(branches[name].size, Some(0), "{name}");
+            assert_eq!(known(&branches[name].size), 0, "{name}");
         }
         assert_eq!(branches["far-1"].subject, "elsewhere");
         // The thread's, as the repo's view has it, is far-1's and two, which no branch has alone.
-        let far = branches["far-1"].size.unwrap();
+        let far = known(&branches["far-1"].size);
         let all = crate::lanes::own_size(&path, "t").unwrap();
         assert!(all > far, "{all} {far}");
         // Another thread's lanes keep what they share, t-2's too, whose name starts as t's does.
@@ -2000,13 +2269,14 @@ mod tests {
             "refs/namespaces/t-2-out/refs/heads/copy",
         ]);
         git(&["branch", "keep", &other]);
-        let again = thread_items(&repo, "t").unwrap();
+        let mut again = thread_items(&repo, "t").unwrap();
+        walk_all(&mut again);
         let far_1 = again.iter().find_map(|i| match i {
             Item::Branch(b) if b.name == "far-1" => Some(b),
             _ => None,
         });
         assert_eq!(far_1.unwrap().local, ["keep@agent", "mine@user"]);
-        assert_eq!(far_1.unwrap().size, Some(far));
+        assert_eq!(known(&far_1.unwrap().size), far);
         // The thread's counts it as going with it too.
         assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
     }

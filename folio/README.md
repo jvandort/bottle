@@ -118,11 +118,15 @@ deleting it would free once git collects its garbage, and then in brackets your
 own branches at one of its heads, marked `@agent` or `@user` when the lanes
 differ. The size counts those branches as deleted with it, and your fetched copy
 of it too. Another of the thread's branches keeps what it shares. A repo's threads are a table with `folio list`'s columns, most
-recently active first. Its GIT is the disk space of what the thread's lanes
-hold and no other ref of the repo does, your fetched copies of them and your
-branches at their heads aside: what deleting the thread, and those, would free
-once git collects its garbage. NOTES-GIT is the disk space of its notes' own
-repo, which is only its (its proposals to the shared notes aren't counted). Enter only moves between views, into a repo or a thread,
+recently active first, and two more after SNAPSHOT. GIT is the disk space of
+what the thread's lanes hold and no other ref of the repo does, your fetched
+copies of them and your branches at their heads aside: what deleting the
+thread, and those, would free once git collects its garbage. NOTES-SIZE is the
+disk space of its notes' folder, which is only its. Working out a GIT takes a
+walk of the repo, up to half a second in a big one, so the menu is drawn
+without them, `…` in their place, and they fill in as they come, a few walks at
+a time (`FOLIO_WALKS`, 4 unless set). A thread's branches' sizes come the same
+way. `/` doesn't search sizes. Enter only moves between views, into a repo or a thread,
 and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
 you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`
 to a section's end and start (as by paragraph), and Ctrl-d, Ctrl-u, Ctrl-f, and
@@ -221,7 +225,7 @@ and keeps all of it: its snapshot, its notes, and its lane. From then on it's
 out of reach. `folio list`, the thread picker, and every command that takes a
 thread leave it out, and the menu lists it last, under Archived, in a table
 of the size of the snapshot it keeps, of what only it holds in git, and of its
-notes' git (as `folio list`'s SNAPSHOT, GIT, and NOTES-GIT have them), and `x`
+notes (as the threads' SNAPSHOT, GIT, and NOTES-SIZE have them), and `x`
 still opens its notes. Its `bottle/<thread>` remote goes, so a fetch of every
 remote (curate's, say) leaves it alone, though its namespaces stay in your
 repo. Its proposals to the shared notes stay proposed, as a deleted thread's
@@ -745,7 +749,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `folio` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `folio notes [THREAD]` | Open a thread's notes in Obsidian |
 | `folio rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
-| `folio list` (`ls`, `status`) | The repo's threads, most recently active first, where each runs, its sidecar's state, its snapshot's size and age, the size of what only it holds in git and of its notes' git, and its proposals to the shared notes |
+| `folio list` (`ls`, `status`) | The repo's threads, most recently active first, where each runs, its sidecar's state, its snapshot's size and age, and its proposals to the shared notes |
 | `folio delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
 | `folio configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner]` | The repo's spec and runner, or a thread's: features, memory and disk, and where it runs; shown without options |
 | `folio sidecar configure` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar (see Sidecars): `shell`, `exec` and `cp` as for its bottle |
