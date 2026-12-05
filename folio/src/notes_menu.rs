@@ -2459,6 +2459,8 @@ mod tests {
             Item::Open {
                 label: "old  archived 3 days ago".into(),
                 path: "/notes/old".into(),
+                columns: Vec::new(),
+                note: String::new(),
             },
         ]);
         assert_eq!(
