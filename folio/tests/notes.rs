@@ -765,6 +765,21 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
         "extra",
     ]);
     git_in(&f.repo, &["update-ref", &lane("genie/fix-it-2"), &extra]);
+    // Your lane: genie/fix-it-1 handed where the agent's is, which has it, and genie/fix-it-2
+    // handed with a commit the agent's hasn't taken.
+    let handed = |b: &str| format!("refs/namespaces/fix-it-in/refs/heads/{b}");
+    git_in(&f.repo, &["update-ref", &handed("genie/fix-it-1"), "HEAD"]);
+    let untaken = f.git(&[
+        "-C",
+        &repo,
+        "commit-tree",
+        &more_tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "mine, untaken",
+    ]);
+    git_in(&f.repo, &["update-ref", &handed("genie/fix-it-2"), &untaken]);
     // Your own branches: one of its name at its head, one tracking it there, and one moved on.
     git_in(&f.repo, &["branch", "genie/fix-it-1"]);
     git_in(&f.repo, &["branch", "tracking"]);
@@ -808,6 +823,7 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     );
     assert_eq!(code, 0, "{out}");
     assert!(!has(&lane("genie/fix-it-1")), "{out}");
+    assert!(!has(&handed("genie/fix-it-1")), "{out}");
     // Your branches at its head go with it, your main (where it is too) and one moved on don't.
     let yours = git_in(
         &f.repo,
@@ -847,6 +863,8 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
         "{out}"
     );
     assert!(!has(&lane("genie/fix-it-2")));
+    // What you handed it that it hasn't taken is yours still.
+    assert!(has(&handed("genie/fix-it-2")));
 }
 
 #[test]

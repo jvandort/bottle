@@ -500,46 +500,72 @@ fn short(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// Delete `thread`'s branch `branch` from its lane, and your fetched copy of it, as curate's
-/// integrate does, and your own branch of it: one of its name, or tracking it, at its head, so
-/// nothing's lost. Not one that's moved on from it, or that's checked out. The agent's own copy in
-/// its bottle is left as it is. Your branches deleted with it.
-pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<Vec<String>, String> {
-    let lane = format!(
-        "refs/namespaces/{}/refs/heads/{branch}",
-        lanes::namespace(thread, lanes::OUT)
-    );
-    let head = git(&["rev-parse", &lane], Some(&repo.path))?;
-    let yours = format!("{}/{branch}", lanes::remote_name(thread));
-    let local = git(
-        &[
-            "for-each-ref",
-            "--points-at",
-            head.trim(),
-            "--format=%(refname:short) %(upstream)",
-            "refs/heads",
-        ],
-        Some(&repo.path),
-    )?;
-    git(&["update-ref", "-d", &lane], Some(&repo.path))?;
-    let _ = crate::git::succeeds(
-        &["update-ref", "-d", &format!("refs/remotes/{yours}")],
-        Some(&repo.path),
-    );
-    let mut deleted = Vec::new();
-    for line in local.lines() {
+/// What deleting a thread's branch deleted beside the agent's: your lane's, and your own
+/// branches of it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Deleted {
+    pub your_lane: bool,
+    pub yours: Vec<String>,
+}
+
+/// Delete `thread`'s branch `branch` from the agent's lane, and your fetched copy of it, as
+/// curate's integrate does. And from your lane, if what you handed it is in the agent's (one you
+/// pushed it hasn't taken stays), and your own branches of it at the heads deleted (lanes::yours_of),
+/// so nothing's lost that wasn't in it: not one that's moved on, or that's checked out. The
+/// agent's own copy in its bottle is left as it is.
+pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<Deleted, String> {
+    let path = Some(repo.path.as_path());
+    let lane = |direction: &str| {
+        format!(
+            "refs/namespaces/{}/refs/heads/{branch}",
+            lanes::namespace(thread, direction)
+        )
+    };
+    let (out, in_) = (lane(lanes::OUT), lane(lanes::IN));
+    let head = git(&["rev-parse", &out], path)?;
+    let mut heads = vec![(out, head.trim().to_string())];
+    if let Ok(handed) = git(&["rev-parse", "-q", "--verify", &in_], path)
+        && crate::git::succeeds(
+            &["merge-base", "--is-ancestor", handed.trim(), head.trim()],
+            path,
+        )
+    {
+        heads.push((in_, handed.trim().to_string()));
+    }
+    let mut local = String::new();
+    for (_, commit) in &heads {
+        local += &git(
+            &[
+                "for-each-ref",
+                "--points-at",
+                commit,
+                "--format=%(refname:short) %(upstream)",
+                "refs/heads",
+            ],
+            path,
+        )?;
+        local.push('\n');
+    }
+    for (refname, _) in &heads {
+        git(&["update-ref", "-d", refname], path)?;
+    }
+    let fetched = format!("refs/remotes/{}/{branch}", lanes::remote_name(thread));
+    let _ = crate::git::succeeds(&["update-ref", "-d", &fetched], path);
+    let mut deleted = Deleted {
+        your_lane: heads.len() == 2,
+        yours: Vec::new(),
+    };
+    for line in local.lines().filter(|l| !l.is_empty()) {
         let (name, upstream) = line.split_once(' ').unwrap_or((line, ""));
         // git won't delete one that's checked out, here or in a worktree.
         if lanes::yours_of(thread, branch, name, upstream)
-            && crate::git::succeeds(&["branch", "-D", name], Some(&repo.path))
+            && !deleted.yours.iter().any(|d| d == name)
+            && crate::git::succeeds(&["branch", "-D", name], path)
         {
-            deleted.push(name.to_string());
+            deleted.yours.push(name.to_string());
         }
     }
-    crate::log::log!(
-        "threads",
-        "{thread}: deleted branch {branch}, and yours {deleted:?}"
-    );
+    crate::log::log!("threads", "{thread}: deleted branch {branch}: {deleted:?}");
     Ok(deleted)
 }
 

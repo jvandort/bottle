@@ -157,9 +157,10 @@ proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
 one ends. `D` on a thread's branch deletes it
 from the thread's lane, as `curate integrate` does, leaving the agent's own
-copy. Your own branch of it goes too, one of its name or tracking it, if it's at
-the deleted head, so nothing's lost: not one that's moved on, or that's checked
-out. You're asked y/N if all of it is in main already, else to type its name,
+copy. Your lane's goes too if the agent's has all of it: one you handed it that
+it hasn't taken stays. So do your own branches of it, of its name or tracking
+it, at the heads deleted, so nothing's lost that wasn't in it: not one that's
+moved on, or that's checked out. Its size is what that frees. You're asked y/N if all of it is in main already, else to type its name,
 told how many of its commits main has as other commits (a rebased copy
 integrated, say), so a branch superseded by its feature's next is clear.
 `c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`

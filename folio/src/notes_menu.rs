@@ -595,8 +595,12 @@ fn lane_branch(
             }
         }
     };
-    // Yours at its heads, marked by which when the lanes differ. Those of it go with it in its
-    // size, as D deletes them: not your main that's only where it is.
+    // What D deletes: the agent's, and yours if the agent's has all of it (one only yours, D
+    // isn't offered on, all of it).
+    let in_goes = out.is_none() || lanes == "both" || lanes.ends_with(" ahead");
+    let deleted = [out, in_.filter(|_| in_goes)];
+    // Yours at its heads, marked by which when the lanes differ. Those of it at the heads deleted
+    // go with it in its size, as D deletes them: not your main that's only where it is.
     let mut at = Vec::new();
     let mut yours = Vec::new();
     let differ = matches!((out, in_), (Some(o), Some(i)) if o != i);
@@ -605,8 +609,9 @@ fn lane_branch(
         if lane == "user" && !differ && out.is_some() {
             continue;
         }
+        let goes = deleted.contains(&Some(head));
         for (mine, upstream) in local.get(head).into_iter().flatten() {
-            if crate::lanes::yours_of(thread, name, mine, upstream) {
+            if goes && crate::lanes::yours_of(thread, name, mine, upstream) {
                 yours.push(mine.clone());
             }
             at.push(if differ {
@@ -623,12 +628,13 @@ fn lane_branch(
         out: out.is_some(),
         lanes,
         local: at,
-        size: Size::Pending(own_walk(repo, thread, name, [out, in_], &yours)),
+        size: Size::Pending(own_walk(repo, thread, name, deleted, &yours)),
     }
 }
 
-/// The walk for the disk size of what only the thread's branch `name` holds: what no ref has but it, in
-/// either lane, your fetched copy of it, and `yours`, your own branches of it at its heads. Another branch,
+/// The walk for the disk size of what only the thread's branch `name` holds: what no ref has but
+/// its `heads` deleted (the agent's, and yours if it goes too), your fetched copy of it, and
+/// `yours`, your own branches of it at those heads. Another branch,
 /// the thread's own included, keeps what it shares, so this is what deleting it and them would
 /// free, at the next gc.
 fn own_walk(
@@ -639,15 +645,15 @@ fn own_walk(
     yours: &[String],
 ) -> Walk {
     use crate::lanes::{self, IN, OUT};
-    let heads: Vec<String> = heads.into_iter().flatten().cloned().collect();
-    let mut excluded: Vec<String> = [OUT, IN]
-        .map(|lane| {
-            format!(
-                "refs/namespaces/{}/refs/heads/{name}",
-                lanes::namespace(thread, lane)
-            )
-        })
-        .to_vec();
+    // The agent's lane's first, then yours.
+    let deleted = [OUT, IN].into_iter().zip(heads).filter_map(|(lane, head)| {
+        let refname = format!(
+            "refs/namespaces/{}/refs/heads/{name}",
+            lanes::namespace(thread, lane)
+        );
+        Some((refname, head?.clone()))
+    });
+    let (mut excluded, heads): (Vec<String>, Vec<String>) = deleted.unzip();
     excluded.push(format!(
         "refs/remotes/{}/{name}",
         lanes::remote_name(thread)
@@ -1513,8 +1519,19 @@ fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> String {
         return format!("Kept {branch}");
     }
     match threads::delete_branch(repo, thread, branch) {
-        Ok(yours) if yours.is_empty() => format!("Deleted {branch}"),
-        Ok(yours) => format!("Deleted {branch}, and your {}", yours.join(", ")),
+        Ok(deleted) => {
+            let mut also = Vec::new();
+            if deleted.your_lane {
+                also.push("from your lane too".to_string());
+            }
+            if !deleted.yours.is_empty() {
+                also.push(format!("your {}", deleted.yours.join(", ")));
+            }
+            match also.is_empty() {
+                true => format!("Deleted {branch}"),
+                false => format!("Deleted {branch}, {}", also.join(", and ")),
+            }
+        }
         Err(e) => shown(e),
     }
 }
