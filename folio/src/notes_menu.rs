@@ -453,6 +453,7 @@ fn lane_branch(
     };
     // Yours at its heads, marked by which when the lanes differ.
     let mut at = Vec::new();
+    let mut yours = Vec::new();
     let differ = matches!((out, in_), (Some(o), Some(i)) if o != i);
     for (head, lane) in [(out, "agent"), (in_, "user")] {
         let Some(head) = head else { continue };
@@ -460,6 +461,7 @@ fn lane_branch(
             continue;
         }
         for mine in local.get(head).into_iter().flatten() {
+            yours.push(mine.clone());
             at.push(if differ {
                 format!("{mine}@{lane}")
             } else {
@@ -474,14 +476,21 @@ fn lane_branch(
         out: out.is_some(),
         lanes,
         local: at,
-        size: own_size(repo, thread, name, [out, in_]),
+        size: own_size(repo, thread, name, [out, in_], &yours),
     }
 }
 
 /// The disk size of what only the thread's branch `name` holds: what no ref has but it, in
-/// either lane, and your fetched copy of it. Another branch, the thread's own included, keeps
-/// what it shares, so this is what deleting it would free, at the next gc.
-fn own_size(repo: &Repo, thread: &str, name: &str, heads: [Option<&String>; 2]) -> Option<u64> {
+/// either lane, your fetched copy of it, and `yours`, your branches at its heads. Another branch,
+/// the thread's own included, keeps what it shares, so this is what deleting it and them would
+/// free, at the next gc.
+fn own_size(
+    repo: &Repo,
+    thread: &str,
+    name: &str,
+    heads: [Option<&String>; 2],
+    yours: &[String],
+) -> Option<u64> {
     use crate::lanes::{self, IN, OUT};
     let heads: Vec<String> = heads.into_iter().flatten().cloned().collect();
     let mut excluded: Vec<String> = [OUT, IN]
@@ -496,6 +505,7 @@ fn own_size(repo: &Repo, thread: &str, name: &str, heads: [Option<&String>; 2]) 
         "refs/remotes/{}/{name}",
         lanes::remote_name(thread)
     ));
+    excluded.extend(yours.iter().map(|mine| format!("refs/heads/{mine}")));
     lanes::own_disk_usage(&repo.path, &heads, &excluded)
 }
 
@@ -1913,6 +1923,20 @@ mod tests {
         // Another thread's lanes keep what they share, t-2's too, whose name starts as t's does.
         lane("2-out", "copy", &other);
         assert_eq!(crate::lanes::own_size(&path, "t"), Some(all - far));
+        // Your branch at its head counts as going with it: far-1 holds as much as before.
+        git(&[
+            "update-ref",
+            "-d",
+            "refs/namespaces/t-2-out/refs/heads/copy",
+        ]);
+        git(&["branch", "keep", &other]);
+        let again = thread_items(&repo, "t").unwrap();
+        let far_1 = again.iter().find_map(|i| match i {
+            Item::Branch(b) if b.name == "far-1" => Some(b),
+            _ => None,
+        });
+        assert_eq!(far_1.unwrap().local, ["keep@agent", "mine@user"]);
+        assert_eq!(far_1.unwrap().size, Some(far));
     }
 
     #[test]

@@ -114,10 +114,10 @@ in a number are under "No feature". Each says which lanes have it, `agent`,
 differs from yours: `agent 2 ahead`, `agent 1 behind`, `diverged 2/1` (the
 agent's commits, then yours), or `unrelated`, with no history in common. Then
 comes its size, the disk space of what no other ref of the repo has, so what
-deleting it would free once git collects its garbage (another of the thread's
-branches keeps what it shares, and your fetched copy of it doesn't count), and
-in brackets your own branches at one of its heads, marked `@agent` or `@user`
-when the lanes differ. A repo's threads are a table with `folio list`'s columns, most
+deleting it would free once git collects its garbage, and then in brackets your
+own branches at one of its heads, marked `@agent` or `@user` when the lanes
+differ. The size counts those branches as deleted with it, and your fetched copy
+of it too. Another of the thread's branches keeps what it shares. A repo's threads are a table with `folio list`'s columns, most
 recently active first. Its GIT is the disk space of what the thread's lanes
 hold and no other ref of the repo does, your fetched copies of them aside: what
 deleting the thread would free once git collects its garbage. Enter only moves between views, into a repo or a thread,
