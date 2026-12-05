@@ -508,18 +508,20 @@ fn a_slow_command_says_where_its_time_went() {
     let f = Folio::new();
     f.ok(&["new", "t"]);
     // Fast enough: nothing.
-    f.with(&["list"], &[("FOLIO_SLOW", "1000")]);
+    f.with(&["configure"], &[("FOLIO_SLOW", "1000")]);
     assert!(
-        !log(&f).iter().any(|l| l.starts_with("timing folio list")),
+        !log(&f)
+            .iter()
+            .any(|l| l.starts_with("timing folio configure")),
         "{:?}",
         log(&f)
     );
     // Slower than nothing: what it took, and each process, git's among them.
-    f.with(&["list"], &[("FOLIO_SLOW", "0")]);
+    f.with(&["configure"], &[("FOLIO_SLOW", "0")]);
     let log = log(&f);
     let at = log
         .iter()
-        .position(|l| l.starts_with("timing folio list: "))
+        .position(|l| l.starts_with("timing folio configure: "))
         .unwrap_or_else(|| panic!("{log:?}"));
     assert!(log[at].contains("s, processes "), "{}", log[at]);
     let listed: Vec<&String> = log[at + 1..]

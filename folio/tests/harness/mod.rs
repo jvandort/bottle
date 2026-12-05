@@ -507,36 +507,55 @@ impl Folio {
         self.there(thread).join("workspace")
     }
 
-    /// `folio list`'s rows: each thread's columns, by its name.
-    /// `folio list`'s rows, by thread: the words of its STATE, RUNNER, SIDECAR, SNAPSHOT (its
-    /// age, then its size), then ACTIVE, each cell read where its header is.
-    pub fn rows(&self) -> std::collections::BTreeMap<String, Vec<String>> {
-        let out = self.ok(&["list"]);
-        let mut lines = out.lines();
-        let header = lines.next().unwrap();
-        let at = |name: &str| header.find(name).unwrap();
-        let mut starts: Vec<usize> = ["THREAD", "ACTIVE", "STATE", "SNAPSHOT", "RUNNER", "SIDECAR"]
-            .iter()
-            .map(|h| at(h))
-            .collect();
-        starts.sort();
+    /// A table `folio` prints without a terminal, the one whose header starts with `first`
+    /// ("THREAD", "ARCHIVED"): each row's cells by their header's name, in order. Empty if
+    /// there's no such table.
+    pub fn table(&self, first: &str) -> Vec<std::collections::BTreeMap<String, String>> {
+        let out = self.ok(&[]);
+        let mut lines = out
+            .lines()
+            .skip_while(|l| l.split('\t').next() != Some(first));
+        let Some(header) = lines.next() else {
+            return Vec::new();
+        };
+        let header: Vec<&str> = header.split('\t').collect();
         lines
-            .map(|l| {
-                let cell = |name: &str| -> Vec<String> {
-                    let start = at(name);
-                    let end = starts.iter().find(|s| **s > start).copied();
-                    let end = end.unwrap_or(l.len()).min(l.len());
-                    l.get(start.min(l.len())..end)
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .map(String::from)
-                        .collect()
-                };
-                let row = ["STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE"]
+            .map(|l| l.split('\t').collect::<Vec<_>>())
+            .take_while(|cells| cells.len() == header.len())
+            .map(|cells| {
+                header
                     .iter()
-                    .flat_map(|h| cell(h))
+                    .zip(cells)
+                    .map(|(h, c)| (h.to_string(), c.to_string()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The repo's threads, in the menu's order: most recently active first.
+    pub fn threads(&self) -> Vec<String> {
+        self.table("THREAD")
+            .into_iter()
+            .map(|r| r["THREAD"].clone())
+            .collect()
+    }
+
+    /// The threads' table's rows, by thread: the words of its STATE, RUNNER, SIDECAR, SNAPSHOT
+    /// (its age, then its size, under a blank header), then ACTIVE.
+    pub fn rows(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        self.table("THREAD")
+            .into_iter()
+            .map(|r| {
+                let row = ["STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "", "ACTIVE"]
+                    .iter()
+                    .flat_map(|h| {
+                        r[*h]
+                            .split_whitespace()
+                            .map(String::from)
+                            .collect::<Vec<_>>()
+                    })
                     .collect();
-                (cell("THREAD").concat(), row)
+                (r["THREAD"].clone(), row)
             })
             .collect()
     }

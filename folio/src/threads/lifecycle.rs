@@ -375,7 +375,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 }
 
 /// Delete the thread: its bottle, its lane and remote, and its record and snapshot. Not its notes,
-/// unless there's nothing in them: they stay where they are, for `folio notes` to show among what
+/// unless there's nothing in them: they stay where they are, for the menu to show among what
 /// deleted threads left, and a new thread of the same name finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     if !matches!(

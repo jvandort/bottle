@@ -67,7 +67,7 @@ fn a_thread_with_a_bottle_is_paused_first() {
     );
     assert!(out.stderr.contains("folio pause fix-it"), "{}", out.stderr);
     assert_eq!(git_in(&f.repo, &["remote"]), "bottle/fix-it");
-    assert!(f.ok(&["list"]).contains("fix-it"));
+    assert_eq!(f.threads(), ["fix-it"]);
 }
 
 #[test]
@@ -86,12 +86,11 @@ fn its_remote_goes_and_its_lane_stays() {
 #[test]
 fn nothing_reaches_it_by_name() {
     let f = archived();
-    assert!(!f.ok(&["list"]).contains("fix-it"));
+    assert!(f.threads().is_empty());
     for args in [
         &["claude", "fix-it"][..],
         &["shell", "fix-it"],
         &["pause", "fix-it"],
-        &["notes", "fix-it"],
         &["rename", "fix-it", "sort-it"],
         &["delete", "fix-it", "--yes"],
         &["archive", "fix-it"],
@@ -129,17 +128,21 @@ fn the_menu_lists_it_last() {
     let f = archived();
     f.ok(&["new", "other"]);
     let out = f.ok(&[]);
-    let archived = out.find("Archived:\n  fix-it  ").expect(&out);
     // A table's row: the size of the snapshot it keeps, of what only it holds in git (its lane
-    // has nothing your branches haven't), and of its notes' git, and when it was archived.
-    let row = out[archived..].lines().nth(1).unwrap();
-    let cells: Vec<&str> = row.split(": ").next().unwrap().split_whitespace().collect();
-    assert_eq!(cells.len(), 6, "{row}");
-    assert!(cells[1].ends_with('K'), "{row}");
-    assert_eq!(cells[2], "0B", "{row}");
-    assert!(cells[3].ends_with('K'), "{row}");
-    assert_eq!(cells[4..], ["just", "now"], "{row}");
-    assert!(out.find("  other: ").unwrap() < archived, "{out}");
+    // has nothing your branches haven't), and of its notes, and when it was archived.
+    let rows = f.table("ARCHIVED");
+    assert_eq!(rows.len(), 1, "{out}");
+    let row = &rows[0];
+    assert_eq!(row["ARCHIVED"], "fix-it", "{row:?}");
+    assert!(row["SNAPSHOT"].ends_with('K'), "{row:?}");
+    assert_eq!(row["GIT"], "0B", "{row:?}");
+    assert!(row["NOTES"].ends_with('K'), "{row:?}");
+    assert_eq!(row["SINCE"], "just now", "{row:?}");
+    assert_eq!(f.threads(), ["other"]);
+    assert!(
+        out.find("THREAD\t").unwrap() < out.find("ARCHIVED\t").unwrap(),
+        "{out}"
+    );
     // Not among what deleted threads left, though it has notes and no thread by its name.
     assert!(!out.contains("Left by deleted threads"), "{out}");
 }
@@ -165,7 +168,7 @@ fn unarchiving_gives_back_its_remote_and_your_upstream() {
         ),
         "bottle/fix-it/genie/fix-it-1"
     );
-    assert!(f.ok(&["list"]).contains("fix-it"));
+    assert_eq!(f.threads(), ["fix-it"]);
     // Paused, as it was: it resumes.
     f.ok(&["shell", "fix-it"]);
     assert_eq!(f.machine("fix-it")["state"], "running");

@@ -187,15 +187,6 @@ pub(super) fn command() -> Command {
                 ),
         )
         .subcommand(
-            Command::new("notes")
-                .about("open a thread's notes in Obsidian")
-                .long_about(
-                    "Open the thread's notes -- the repo its agent keeps at /notes -- in Obsidian, adding them as a \
-                     vault the first time. A deleted thread's notes are kept, and open the same way.",
-                )
-                .arg(thread_arg(true)),
-        )
-        .subcommand(
             Command::new("rename")
                 .about("rename a paused thread")
                 .long_about(
@@ -216,8 +207,7 @@ pub(super) fn command() -> Command {
                 .about("put a paused thread away")
                 .long_about(
                     "Archive a paused thread you think you're done with, keeping all of it: its snapshot, notes, \
-                     and lane. It's left out of everything after: `folio list`, the menu but for its Archived \
-                     section, and every command that takes a thread. Its bottle/THREAD remote goes, so a fetch \
+                     and lane. It's left out of everything after: the menu but for its Archived section, and every command that takes a thread. Its bottle/THREAD remote goes, so a fetch \
                      of every remote leaves it alone, and comes back when it's unarchived. Its proposals to the \
                      shared notes stay. A new thread can't take its name. A thread with a bottle is paused \
                      first: `folio pause THREAD`.",
@@ -232,12 +222,6 @@ pub(super) fn command() -> Command {
                      of your branches that tracked it.",
                 )
                 .arg(Arg::new("thread").value_name("THREAD").required(true).help("the archived thread")),
-        )
-        .subcommand(
-            Command::new("list")
-                .visible_aliases(["ls", "status"])
-                .about("the repo's threads")
-                .long_about("The repo's threads, most recently active first."),
         )
         .subcommand(
             Command::new("delete")

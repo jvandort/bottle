@@ -174,18 +174,18 @@ fn folio_notes_lists_what_deleted_threads_left_apart() {
     let out = f.ok(&[]);
     // Below the threads there are.
     let left = format!(
-        "  other: {}\nLeft by deleted threads:\n  project  fix-it  ",
+        "\t{}\nLeft by deleted threads\nproject\tfix-it\t",
         notes(&f, "other").display()
     );
     assert!(out.contains(&left), "{out}");
     assert!(
         out.contains(&format!(
-            ", last written just now: {}\n",
+            ", last written just now\t{}\n",
             notes(&f, "fix-it").display()
         )),
         "{out}"
     );
-    assert!(!out.contains("  fix-it: "), "{out}");
+    assert_eq!(f.threads(), ["other"]);
 }
 
 #[test]
@@ -229,44 +229,6 @@ fn a_rename_takes_them_along() {
         git_in(&notes(&f, "sort-it"), &["symbolic-ref", "--short", "HEAD"]),
         "main"
     );
-}
-
-#[test]
-fn folio_notes_opens_them() {
-    let mut f = started();
-    let (opener, log) = (f.tmp.join("open"), f.tmp.join("opened"));
-    fs::write(
-        &opener,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\n", log.display()),
-    )
-    .unwrap();
-    std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&opener)
-        .status()
-        .unwrap();
-    f.set("FOLIO_OPEN", opener.display().to_string());
-    let out = f.ok(&["notes", "fix-it"]);
-    assert!(out.contains("Opened"), "{out}");
-    let vaults = fs::read_to_string(f.tmp.join("obsidian.json")).unwrap();
-    assert!(
-        vaults.contains(
-            &notes(&f, "fix-it")
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string()
-        ),
-        "{vaults}"
-    );
-}
-
-#[test]
-fn no_notes_yet() {
-    let f = started();
-    let out = f.folio(&["notes", "other"]);
-    assert_ne!(out.code, 0);
-    assert!(out.stderr.contains("has no notes yet"), "{}", out.stderr);
 }
 
 /// The repo's notes, which its threads share.
@@ -580,15 +542,17 @@ fn proposing() -> Folio {
 fn folio_notes_in_a_repo_lists_its_view() {
     let f = proposing();
     let out = f.ok(&[]);
-    assert_eq!(
-        out,
-        format!(
-            "  global notes\n  shared notes: {}  1 proposal to review\n  \
-             project  fix-it  genie/notes-1  1 file\nThreads:\n  fix-it: {}\n",
-            repo_notes(&f).display(),
-            notes(&f, "fix-it").display()
-        )
+    // A line each, its fields split by tabs, the threads' table's header before its rows.
+    let start = format!(
+        "global notes\nshared notes\t{}\t1 proposal to review\n\
+         project\tfix-it\tgenie/notes-1\t1 file\nTHREAD\t",
+        repo_notes(&f).display(),
     );
+    assert!(out.starts_with(&start), "{out}");
+    let rows = f.table("THREAD");
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["THREAD"], "fix-it");
+    assert_eq!(rows[0]["PATH"], notes(&f, "fix-it").display().to_string());
 }
 
 #[test]
@@ -604,15 +568,15 @@ fn folio_notes_elsewhere_lists_the_global_view_each_repo_marked() {
     assert_eq!(
         out,
         format!(
-            "  global notes: {}  1 proposal to review\n  global  project/fix-it  genie/notes-2  1 file\n\
-             Repos:\n  project  1 proposal to review\n",
+            "global notes\t{}\t1 proposal to review\nglobal\tproject/fix-it\tgenie/notes-2\t1 file\n\
+             Repos\nproject\t1 proposal to review\n",
             global_notes(&f).display()
         )
     );
     // In the repo, its view says what waits in the global notes, and the global marks it.
     assert!(
         f.ok(&[])
-            .starts_with("  global notes  1 proposal to review\n")
+            .starts_with("global notes\t1 proposal to review\n")
     );
 }
 
@@ -622,7 +586,7 @@ fn its_diff_then_yes_accepts_it_as_the_agents_and_takes_it_from_the_lane() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"shared notes", b"jd"),
+            (b"to review", b"ggjjd"),
             (
                 b"Accept genie/notes-1 from fix-it into project's notes?",
                 b"y\r",
@@ -652,7 +616,7 @@ fn its_diff_then_no_leaves_it() {
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"shared notes", b"jd"),
+            (b"to review", b"ggjjd"),
             (b"Accept genie/notes-1", b"n\r"),
             (b"Left", b"q"),
         ],
@@ -679,16 +643,16 @@ fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
     let f = started();
     fs::remove_dir_all(repo_notes(&f)).unwrap();
     // The global view still has the repo, and its view the shared notes.
-    assert!(f.ok_in(&f.tmp, &[]).contains("Repos:\n  project\n"));
-    assert!(
-        f.ok(&[])
-            .contains(&format!("  shared notes: {}\n", repo_notes(&f).display()))
-    );
+    assert!(f.ok_in(&f.tmp, &[]).contains("Repos\nproject\n"));
+    assert!(f.ok(&[]).contains(&format!(
+        "shared notes\t{}\tno proposals\n",
+        repo_notes(&f).display()
+    )));
     let cd = f.tmp.join("cd");
     let (code, out) = f.on_terminal_in(
         None,
         &[],
-        &[(b"shared notes", b"!")],
+        &[(b"proposals", b"ggj!")],
         &[("FOLIO_CD_FILE", &cd.display().to_string())],
     );
     assert_eq!(code, 0, "{out}");
@@ -756,7 +720,7 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(f.ok(&["list"]).contains("fixed"));
+    assert_eq!(f.threads(), ["fixed"]);
 }
 
 #[test]
@@ -819,13 +783,13 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
 #[test]
 fn bang_leaves_folio_for_your_shell_to_move_to_the_notes() {
     let f = started();
-    // Nothing to review: the first row is the repo's shared notes. shell.sh's function names
+    // The repo's shared notes, below the way up (the menu starts on its first thread). shell.sh's function names
     // the file to say where in, and moves your shell there once folio's gone.
     let cd = f.tmp.join("cd");
     let (code, out) = f.on_terminal_in(
         None,
         &[],
-        &[(b"shared notes", b"!")],
+        &[(b"proposals", b"ggj!")],
         &[("FOLIO_CD_FILE", &cd.display().to_string())],
     );
     assert_eq!(code, 0, "{out}");
@@ -839,7 +803,7 @@ fn bang_leaves_folio_for_your_shell_to_move_to_the_notes() {
 #[test]
 fn bang_isnt_there_without_the_function_to_move_your_shell() {
     let f = started();
-    let (code, out) = f.on_terminal(&[], &[(b"shared notes", b"!q")]);
+    let (code, out) = f.on_terminal(&[], &[(b"proposals", b"ggj!q")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("cd there"), "{out}");
     assert!(!f.tmp.join("cd").exists());
@@ -910,7 +874,7 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     let (code, out) = f.on_terminal_in(
         None,
         &[],
-        &[(b"shared notes", b"jc"), (b"starts at", b"\r")],
+        &[(b"to review", b"ggjjc"), (b"starts at", b"\r")],
         &[("FOLIO_CD_FILE", &cd.display().to_string())],
     );
     assert_eq!(code, 0, "{out}");
@@ -929,7 +893,7 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"shared notes", b"jjd"),
+            (b"to review", b"ggjjjd"),
             (b"Accept genie/notes-2", b"y\r"),
             (b"Accepted", b"q"),
         ],
@@ -937,14 +901,14 @@ fn c_begins_its_review_in_curate_and_leaves_folio_for_your_shell_to_move_there()
     assert_eq!(code, 0, "{out}");
     assert!(git_in(&store, &["show", "main:Test.md"]).contains("Test.md"));
     // c again goes back to the review begun, nothing asked.
-    let (code, out) = f.on_terminal(&[], &[(b"shared notes", b"jc")]);
+    let (code, out) = f.on_terminal(&[], &[(b"to review", b"ggjjc")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
     // And it's accepted from there: the review gone back to, and finished.
     let (code, out) = f.on_terminal(
         &[],
         &[
-            (b"shared notes", b"jd"),
+            (b"to review", b"ggjjd"),
             (b"Accept genie/notes-1", b"y\r"),
             (b"Accepted", b"q"),
         ],

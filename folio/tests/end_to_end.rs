@@ -175,13 +175,16 @@ fn a_thread_end_to_end() {
 }
 
 fn its_running(e: &EndToEnd) {
-    let listed = e.ok(&["list"]);
-    let row = listed
-        .lines()
-        .skip(1)
-        .find(|l| l.split_whitespace().next() == Some(THREAD))
-        .unwrap();
-    assert_eq!(row.split_whitespace().nth(1), Some("running"), "{listed}");
+    // `folio` without a terminal: the threads' table, its fields split by tabs.
+    let listed = e.ok(&[]);
+    let mut lines = listed.lines().skip_while(|l| !l.starts_with("THREAD\t"));
+    let header: Vec<&str> = lines.next().expect(&listed).split('\t').collect();
+    let state = header.iter().position(|h| *h == "STATE").unwrap();
+    let row: Vec<&str> = lines
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .find(|cells| cells[0] == THREAD)
+        .expect(&listed);
+    assert_eq!(row[state], "running", "{listed}");
     let status = e.bottle(&["status", &e.machine]);
     assert_eq!(String::from_utf8_lossy(&status.stdout).trim(), "running");
 }

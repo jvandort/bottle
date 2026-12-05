@@ -401,8 +401,8 @@ fn a_failed_resume_says_why_though_its_sidecar_isnt_deleted() {
 fn its_runner_turned_off_holds_nothing_up() {
     let s = Sidecar::with_one();
     s.desktop.power(false);
-    let line = s.f.ok(&["ls"]).lines().nth(1).unwrap().to_string();
-    assert!(line.contains("desktop (unreachable)"), "{line}");
+    let row = s.f.table("THREAD").remove(0);
+    assert_eq!(row["SIDECAR"], "desktop (unreachable)", "{row:?}");
     let out = s.f.folio(&["claude", "fix-it"]);
     assert!(out.stderr.contains("didn't start"), "{}", out.stderr);
     // A pause leaves it there, and a resume goes on without it.
@@ -441,13 +441,7 @@ fn its_runner_turned_off_holds_nothing_up() {
         1,
         "{deletes:?}"
     );
-    assert!(
-        s.f.ok(&["ls"])
-            .lines()
-            .nth(1)
-            .unwrap()
-            .contains("desktop (running)")
-    );
+    assert_eq!(s.f.table("THREAD")[0]["SIDECAR"], "desktop (running)");
 }
 
 #[test]

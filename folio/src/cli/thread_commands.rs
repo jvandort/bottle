@@ -11,7 +11,7 @@ use crate::repos::Repo;
 use crate::threads::{self, Settings, Thread};
 use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos};
 
-use super::output::{ago, human_size, table};
+use super::output::{ago, human_size};
 use super::{Outcome, arg, args, current, flag};
 
 pub(super) fn exec(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: &str) -> Outcome {
@@ -358,30 +358,6 @@ pub(super) fn menu(engine: &Engine) -> Outcome {
     Ok(0)
 }
 
-pub(super) fn notes_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let name = match arg(matches, "thread") {
-        // A deleted thread's notes too, but not an archived one's: nothing reaches it by name.
-        Some(name) if threads::archived(&repo)?.iter().any(|t| t.name == name) => {
-            return Err(format!(
-                "thread {name} is archived; `folio unarchive {name}` brings it back"
-            ));
-        }
-        Some(name) => name.to_string(),
-        None => match thread_of(engine, matches, &repo, "notes", false)? {
-            Some(thread) => thread.name,
-            None => return Ok(0),
-        },
-    };
-    let path = threads::notes_dir(&repo, &name);
-    if !path.exists() {
-        return Err(format!(
-            "thread {name} has no notes yet: its bottle starts them"
-        ));
-    }
-    open_notes(&path)
-}
-
 pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let repo = current()?;
     let old = arg(matches, "thread").unwrap();
@@ -421,13 +397,8 @@ pub(super) fn unarchive(matches: &ArgMatches) -> Outcome {
     Ok(0)
 }
 
-pub(super) fn list(engine: &Engine) -> Outcome {
-    table(&thread_table(engine, &current()?)?);
-    Ok(0)
-}
-
-/// `folio list`'s table of `repo`'s threads, most recently active first, its header first: what
-/// the menu shows of them too.
+/// The table of `repo`'s threads the menu's repo view shows, most recently active first, its
+/// header first.
 pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<String>>, String> {
     let repo = repo.clone();
     use crate::timing::span;

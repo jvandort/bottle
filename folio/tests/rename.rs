@@ -65,7 +65,7 @@ fn a_thread_with_a_bottle_is_paused_first() {
         refs(&f, "refs/namespaces/fix-it-out/"),
         ["refs/namespaces/fix-it-out/refs/heads/genie/fix-it-1"]
     );
-    assert!(f.ok(&["list"]).contains("fix-it"));
+    assert!(f.threads().contains(&"fix-it".to_string()));
 }
 
 #[test]
@@ -112,9 +112,7 @@ fn everything_moves_and_the_branches_keep_their_names() {
         "-q",
         "bottle/sort-it",
     ]);
-    let listed = f.ok(&["list"]);
-    assert!(listed.contains("sort-it"));
-    assert!(!listed.contains("fix-it "));
+    assert_eq!(f.threads(), ["sort-it"]);
 }
 
 #[test]

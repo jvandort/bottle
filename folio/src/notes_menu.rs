@@ -1,4 +1,4 @@
-//! The notes menu: `folio notes` with no thread. It has two views. A repo's, where `folio notes`
+//! The notes menu: `folio` alone. It has two views. A repo's, where `folio`
 //! starts in a repo, has what its threads propose to its shared notes (review.rs), its shared
 //! notes, its threads' own, and the notes its deleted threads left. The global view, where it
 //! starts elsewhere and `-` goes up to, has the global notes and what threads propose to them, then
@@ -159,7 +159,7 @@ pub enum Item {
         label: String,
         note: String,
         path: Option<PathBuf>,
-        /// A thread's, as `folio list` has it, and its sizes.
+        /// A thread's row in its table (thread_table), and its sizes.
         columns: Vec<Cell>,
     },
     /// A table's header, which starts its section, the blank line before it all that sets it apart
@@ -472,7 +472,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let mut items = vec![way_up(&view, "global notes".into(), note)];
     // There even before a thread has made it: opening it makes it.
     items.extend(shared?);
-    // As `folio list` has them, most recently active first, with what only each holds in git
+    // As thread_table has them, most recently active first, with what only each holds in git
     // after its snapshot, still to come, and its notes' size.
     let mut table = table.into_iter();
     let mut header = table.next().unwrap_or_default();
@@ -745,66 +745,69 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-/// The menu as plain text, for when there's no terminal to show it on.
+/// The menu as text for a program to read, for when there's no terminal to show it on: a line
+/// per item, its fields split by tabs, and each table's header line before its rows, with a PATH
+/// column at the end.
 pub fn listing(items: &[Item]) -> String {
-    let mut text = String::new();
-    for item in items {
+    let path = |p: &Path| p.display().to_string();
+    let lines = items.iter().map(|item| -> Vec<String> {
         match item {
-            Item::Heading(title) => text += &format!("{title}:\n"),
-            Item::Note(note) => text += &format!("  {note}\n"),
-            Item::Proposal(p) => {
-                text += &format!(
-                    "  {}  {}  {}  {}\n",
-                    p.store.label,
-                    p.thread,
-                    p.branch,
-                    changes(p)
-                )
-            }
-            Item::Left(left) => {
-                text += &format!(
-                    "  {}  {}  {}: {}\n",
-                    left.repo.name,
-                    left.thread,
-                    left.summary(),
-                    left.path.display()
-                )
-            }
+            Item::Heading(title) | Item::Note(title) => vec![title.clone()],
+            Item::Proposal(p) => vec![
+                p.store.label.clone(),
+                p.thread.clone(),
+                p.branch.clone(),
+                changes(p),
+            ],
+            Item::Left(left) => vec![
+                left.repo.name.clone(),
+                left.thread.clone(),
+                left.summary(),
+                path(&left.path),
+            ],
             Item::Open {
                 label,
-                path,
+                path: at,
                 columns,
                 note,
             } => {
-                let cells: Vec<String> = columns.iter().map(Cell::shown).collect();
-                let row = [vec![label.clone()], cells].concat().join("  ");
-                let note = if note.is_empty() {
-                    String::new()
-                } else {
-                    format!("  {note}")
-                };
-                text += &format!("  {row}: {}{note}\n", path.display())
+                let mut row = vec![label.clone()];
+                row.extend(columns.iter().map(Cell::shown));
+                row.push(path(at));
+                if !note.is_empty() {
+                    row.push(note.clone());
+                }
+                row
             }
             Item::Go {
                 label,
-                path: Some(path),
+                path: at,
+                columns,
+                note,
                 ..
-            } => text += &format!("  {label}: {}\n", path.display()),
-            Item::Go { label, note, .. } if note.is_empty() => text += &format!("  {label}\n"),
-            Item::Go { label, note, .. } => text += &format!("  {label}  {note}\n"),
-            Item::Branch(b) => {
-                let size = b.size.shown();
-                let local = if b.local.is_empty() {
-                    String::new()
-                } else {
-                    format!("  [{}]", b.local.join(", "))
-                };
-                text += &format!("  {}  {}  {size}{local}  {}\n", b.name, b.lanes, b.subject)
+            } => {
+                let mut row = vec![label.clone()];
+                row.extend(columns.iter().map(Cell::shown));
+                // In a table, its PATH, if only empty.
+                if !columns.is_empty() || at.is_some() {
+                    row.push(at.as_deref().map(path).unwrap_or_default());
+                }
+                if !note.is_empty() {
+                    row.push(note.clone());
+                }
+                row
             }
-            Item::Table { title, .. } => text += &format!("{title}:\n"),
+            Item::Branch(b) => vec![
+                b.name.clone(),
+                b.lanes.clone(),
+                b.size.shown(),
+                b.local.join(","),
+                b.subject.clone(),
+            ],
+            Item::Table { header, .. } => [header.clone(), vec!["PATH".into()]].concat(),
         }
-    }
-    text
+    });
+    lines.map(|fields| fields.join("\t") + "\n").collect()
 }
 
 /// What a proposal changes, in a few words: how many files, and whether rules/ is among them.
@@ -1353,9 +1356,12 @@ impl Menu {
                 ("q", "quit"),
             ],
             Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
-            Some(Item::Branch(b)) if !b.out => {
-                &[("a", "claude"), ("{ }", "features"), ("-", "go up"), ("q", "quit")]
-            }
+            Some(Item::Branch(b)) if !b.out => &[
+                ("a", "claude"),
+                ("{ }", "features"),
+                ("-", "go up"),
+                ("q", "quit"),
+            ],
             Some(Item::Branch(_)) => &[
                 ("a", "claude"),
                 ("c", "review in curate"),
@@ -2567,9 +2573,9 @@ mod tests {
     fn without_a_terminal_it_lists() {
         assert_eq!(
             listing(&menu().items),
-            "To review:\n  global  bottle/memory  genie/notes-1  2 files, rules/\n  \
-             bottle  fix-it  genie/notes-2  1 file\nShared notes:\n  bottle: /open/bottle\n  \
-             global: /open/global\n"
+            "To review\nglobal\tbottle/memory\tgenie/notes-1\t2 files, rules/\n\
+             bottle\tfix-it\tgenie/notes-2\t1 file\nShared notes\nbottle\t/open/bottle\n\
+             global\t/open/global\n"
         );
     }
 }

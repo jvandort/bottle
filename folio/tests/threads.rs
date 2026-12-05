@@ -321,13 +321,7 @@ fn an_unknown_thread_elsewhere() {
 fn attaching_makes_it_most_recently_active_and_leaves_its_configuration() {
     let f = started();
     f.ok(&["new", "other"]);
-    let recent = |f: &Folio| -> Vec<String> {
-        f.ok(&["list"])
-            .lines()
-            .skip(1)
-            .map(|l| l.split_whitespace().next().unwrap().to_string())
-            .collect()
-    };
+    let recent = |f: &Folio| f.threads();
     assert_eq!(recent(&f), ["other", "fix-it"]);
     let slot = current_slot(&f.thread_dir("fix-it"));
     f.ok(&["claude", "fix-it"]);
@@ -337,7 +331,7 @@ fn attaching_makes_it_most_recently_active_and_leaves_its_configuration() {
 }
 
 #[test]
-fn list() {
+fn the_menu_without_a_terminal_lists_the_threads_for_a_program_to_read() {
     let f = started();
     git_in(
         &f.repo,
@@ -347,22 +341,33 @@ fn list() {
             "HEAD",
         ],
     );
-    let out = f.ok(&["list"]);
-    let lines: Vec<Vec<&str>> = out
-        .lines()
-        .map(|l| l.split_whitespace().collect())
-        .collect();
+    // `folio` without a terminal: its tables' fields split by tabs, the threads' header first.
+    let out = f.ok(&[]);
+    let header = out.lines().find(|l| l.starts_with("THREAD\t")).expect(&out);
     assert_eq!(
-        lines[0],
-        ["THREAD", "ACTIVE", "STATE", "SNAPSHOT", "RUNNER", "SIDECAR"]
+        header.split('\t').collect::<Vec<_>>(),
+        [
+            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "RUNNER", "SIDECAR",
+            "PATH"
+        ]
     );
-    // Its branches aren't listed: a thread can have a great many.
+    // Its branches aren't listed: a thread can have a great many. Its lane holds nothing your
+    // main doesn't.
+    let rows = f.table("THREAD");
+    assert_eq!(rows.len(), 1, "{out}");
+    let row = &rows[0];
+    let cells: Vec<&str> = [
+        "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "RUNNER", "SIDECAR",
+    ]
+    .iter()
+    .map(|h| row[*h].as_str())
+    .collect();
     assert_eq!(
-        lines[1],
-        ["fix-it", "just", "now", "running", "-", "local", "-"]
+        cells,
+        ["fix-it", "just now", "running", "-", "", "0B", "local", "-"]
     );
-    assert_eq!(f.ok(&["ls"]), out);
-    assert_eq!(f.ok(&["status"]), out);
+    assert!(row["NOTES"].ends_with('K'), "{row:?}");
+    assert!(row["PATH"].ends_with("notes"), "{row:?}");
 }
 
 // --- deleted -----------------------------------------------------------------------
@@ -1005,7 +1010,7 @@ fn a_home_in_a_newer_folios_format_is_refused() {
     let f = started();
     assert_eq!(fs::read_to_string(f.home.join("format")).unwrap(), "1\n");
     fs::write(f.home.join("format"), "2\n").unwrap();
-    let out = f.folio(&["list"]);
+    let out = f.folio(&["configure"]);
     assert_eq!(out.code, 255);
     assert!(
         out.stderr
