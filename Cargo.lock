@@ -203,25 +203,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bottle-cli"
-version = "0.1.0"
-dependencies = [
- "bottle-agent-client",
- "bottle-agent-proto",
- "bottle-disk",
- "bottle-formats",
- "bottle-net",
- "krun-arch",
- "libc",
- "libkrun",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook 0.4.6",
-]
-
-[[package]]
 name = "bottle-disk"
 version = "0.1.0"
 dependencies = [
@@ -257,6 +238,25 @@ dependencies = [
  "serde_json",
  "sha2",
  "time",
+]
+
+[[package]]
+name = "bottle-vm"
+version = "0.1.0"
+dependencies = [
+ "bottle-agent-client",
+ "bottle-agent-proto",
+ "bottle-disk",
+ "bottle-formats",
+ "bottle-net",
+ "krun-arch",
+ "libc",
+ "libkrun",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook 0.4.6",
 ]
 
 [[package]]

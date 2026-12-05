@@ -68,7 +68,7 @@
 //!              what's there is exactly the stand-in, and nowhere else.
 //!
 //!   A tool in the bottle talks to the host over https as it always would: its machine routes the
-//!   connection to folio serve, bottle-cli taking the TLS off with a certificate from the machine's
+//!   connection to folio serve, bottle-vm taking the TLS off with a certificate from the machine's
 //!   CA, which the bottle trusts for its credentials' and cached hosts and no others, so folio
 //!   serve can read the request and put the credential in place of the stand-in, on the requests
 //!   that present it (see below). A host is a name, an IP address, or `*.` and a name, since the
@@ -93,7 +93,7 @@
 //! the file has no line for gets the one stored by `folio auth set`, if any.
 //! Only the line for a host the feature names ever leaves the file.
 //!
-//! cache names hosts whose downloads bottle-cli keeps on the machine, so the next
+//! cache names hosts whose downloads bottle-vm keeps on the machine, so the next
 //! bottle gets them from there (images.rs): as with a credential's
 //! host, the bottle's TLS to them is terminated with its machine's CA. exclude is
 //! fnmatch patterns over a request's path, for files a host changes after
@@ -110,7 +110,7 @@
 //! directory) in /etc/apt/keyrings, so a bottle can install more from it. A
 //! package is a name, with ${option} for an option's value: one holding a
 //! comma-separated list is a package for each value, and none for an empty one.
-//! bottle-cli keeps every repository's packages for builds and bottles alike, so a
+//! bottle-vm keeps every repository's packages for builds and bottles alike, so a
 //! feature's cache needn't name its repositories' hosts.
 //!
 //!   "customizations": {"bottle": {"apt": {

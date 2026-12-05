@@ -1,6 +1,6 @@
-//! Bottles as bottle-cli's machines: every `bottle-cli` invocation folio makes, but serve's.
+//! Bottles as bottle-vm's machines: every `bottle-vm` invocation folio makes, but serve's.
 //!
-//! bottle-cli runs each machine as a libkrun VM of its own, booting the image's stage disks stacked
+//! bottle-vm runs each machine as a libkrun VM of its own, booting the image's stage disks stacked
 //! by overlayfs, with bottle's agent as its init. folio relies on, and tests/test_krun_contract.py
 //! checks: decided egress (a machine decides each TCP connection by the policy it was made with,
 //! caching what it says, and gives what it routes to folio serve's sockets; it has no UDP); DNS,
@@ -8,9 +8,9 @@
 //! stdout and stderr streamed, and exit status kept; read-only mounts, the image's environment and
 //! -e reaching every exec, and a disk kept across stops.
 //!
-//! Each function takes the bottle-cli it runs (`Cli`): this machine's, or a runner's (which this
-//! program reaches over ssh, `on RUNNER`), a machine named as that bottle-cli names it. This
-//! machine's is $BOTTLE_CLI's, else `bottle-cli` on PATH.
+//! Each function takes the bottle-vm it runs (`Cli`): this machine's, or a runner's (which this
+//! program reaches over ssh, `on RUNNER`), a machine named as that bottle-vm names it. This
+//! machine's is $BOTTLE_VM's, else `bottle-vm` on PATH.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -21,7 +21,7 @@ use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
 use bottle_formats::recipe::{self, Recipe};
 
-/// Where bottle-cli runs: on this machine, or a runner's (reached through this program's `on`).
+/// Where bottle-vm runs: on this machine, or a runner's (reached through this program's `on`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
     Local,
@@ -32,12 +32,12 @@ pub enum Cli {
     },
 }
 
-/// bottle-cli here: $BOTTLE_CLI's, else the one on PATH.
+/// bottle-vm here: $BOTTLE_VM's, else the one on PATH.
 pub fn binary() -> String {
-    std::env::var("BOTTLE_CLI")
+    std::env::var("BOTTLE_VM")
         .ok()
         .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "bottle-cli".into())
+        .unwrap_or_else(|| "bottle-vm".into())
 }
 
 /// This program, as a command line names it: $FOLIO_CLI, if it's set, else the one running.
@@ -50,7 +50,7 @@ pub fn me() -> String {
         .unwrap_or_else(|_| "folio".into())
 }
 
-/// A failure bottle-cli said: no such machine, or anything else.
+/// A failure bottle-vm said: no such machine, or anything else.
 #[derive(Debug)]
 pub enum Error {
     Missing(String),
@@ -73,7 +73,7 @@ impl Cli {
         }
     }
 
-    /// The command line that runs bottle-cli with `args` there.
+    /// The command line that runs bottle-vm with `args` there.
     pub fn command(&self, args: &[String]) -> Vec<String> {
         let mut command = match self {
             Cli::Local => vec![binary()],
@@ -97,14 +97,14 @@ impl Cli {
     pub fn missing(&self) -> String {
         match self {
             Cli::Local => format!(
-                "no bottle-cli at {}: install it, or set BOTTLE_CLI (bin/folio does, from a checkout)",
+                "no bottle-vm at {}: install it, or set BOTTLE_VM (bin/folio does, from a checkout)",
                 binary()
             ),
             Cli::Runner { .. } => format!("no folio at {}: install it, or set FOLIO_CLI", me()),
         }
     }
 
-    /// bottle-cli with `args` there, its output read, `input` its stdin (else nothing).
+    /// bottle-vm with `args` there, its output read, `input` its stdin (else nothing).
     pub fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<Output, String> {
         let command = self.command(args);
         let mut cli = Command::new(&command[0]);
@@ -129,7 +129,7 @@ impl Cli {
         Ok(output)
     }
 
-    /// `bottle-cli image build` of `recipe`, `context` mounted where its mount says, by
+    /// `bottle-vm image build` of `recipe`, `context` mounted where its mount says, by
     /// `network`'s policy, tagged `tag`: its progress on this process's stderr, the disks it made
     /// on stdout.
     pub fn build(
@@ -194,12 +194,12 @@ fn tempdir() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// bottle-cli's or this program's message, from the last line either wrote on stderr
-/// ("bottle-cli: ...", "folio: error: ..."), else stderr as it is.
+/// bottle-vm's or this program's message, from the last line either wrote on stderr
+/// ("bottle-vm: ...", "folio: error: ..."), else stderr as it is.
 pub fn error_of(stderr: &str) -> String {
     let stderr = stderr.trim();
     for line in stderr.lines().rev() {
-        for program in ["bottle-cli: ", "folio: error: "] {
+        for program in ["bottle-vm: ", "folio: error: "] {
             if let Some(message) = line.strip_prefix(program) {
                 return message.to_string();
             }
@@ -218,7 +218,7 @@ fn run(cli: &Cli, args: &[String], input: Option<&[u8]>) -> Result<String, Error
         }
         return Err(Error::Failed(if message.is_empty() {
             format!(
-                "bottle-cli {} failed (exit {})",
+                "bottle-vm {} failed (exit {})",
                 args.iter().take(2).cloned().collect::<Vec<_>>().join(" "),
                 output.status.code().unwrap_or(-1)
             )
@@ -246,19 +246,19 @@ pub struct Create<'a> {
     pub image: &'a str,
     pub mounts: Vec<Mount>,
     pub env: BTreeMap<String, String>,
-    /// MiB; None: bottle-cli's default.
+    /// MiB; None: bottle-vm's default.
     pub memory_mib: Option<u64>,
     pub cpus: u64,
-    /// GiB; None: bottle-cli's default.
+    /// GiB; None: bottle-vm's default.
     pub disk_gib: Option<u64>,
     pub user: Option<&'a str>,
     pub workdir: Option<&'a str>,
     pub labels: BTreeMap<String, String>,
 }
 
-/// Create a stopped machine from `image` (a tag in bottle-cli's store where the machine is), its
+/// Create a stopped machine from `image` (a tag in bottle-vm's store where the machine is), its
 /// mounts read-only. The disk is its own, sparse, where what the machine writes goes. `user` and
-/// `workdir` are who and where its commands run unless they say; `labels`, what `bottle-cli ls`
+/// `workdir` are who and where its commands run unless they say; `labels`, what `bottle-vm ls`
 /// shows of it; `network`, the policy every connection it makes is decided by, kept with it.
 pub fn create(machine: &Create, network: Option<&Policy>, cli: &Cli) -> Result<(), String> {
     let mut args = strings(&["create", machine.name, "--image", machine.image, "--cpus"]);
@@ -332,7 +332,7 @@ pub fn states(cli: &Cli) -> Result<BTreeMap<String, State>, String> {
     } else {
         &listed
     })
-    .map_err(|e| format!("bottle-cli ls: {e}"))?;
+    .map_err(|e| format!("bottle-vm ls: {e}"))?;
     Ok(machines.into_iter().map(|m| (m.name, m.state)).collect())
 }
 
@@ -341,7 +341,7 @@ pub fn state(machine: &str, cli: &Cli) -> Result<Option<State>, String> {
     match run(cli, &strings(&["status", machine, "--json"]), None) {
         Ok(said) => {
             let status: listing::Status =
-                serde_json::from_str(&said).map_err(|e| format!("bottle-cli status: {e}"))?;
+                serde_json::from_str(&said).map_err(|e| format!("bottle-vm status: {e}"))?;
             Ok(Some(status.state))
         }
         Err(Error::Missing(_)) => Ok(None),
@@ -358,7 +358,7 @@ pub struct Exec<'a> {
     pub tty: bool,
 }
 
-/// bottle-cli's exec arguments.
+/// bottle-vm's exec arguments.
 pub fn exec_args(machine: &str, argv: &[String], how: &Exec) -> Vec<String> {
     let mut args = vec!["exec".to_string(), machine.to_string()];
     if how.tty {
@@ -399,18 +399,18 @@ pub fn exec_command(machine: &str, argv: &[String], how: &Exec, cli: &Cli) -> Ve
     cli.command(&exec_args(machine, argv, how))
 }
 
-/// The machine's memory (memory_mib) and cores (cpus), as bottle-cli there sees them.
+/// The machine's memory (memory_mib) and cores (cpus), as bottle-vm there sees them.
 pub fn info(cli: &Cli) -> Result<listing::Info, String> {
     let said = run(cli, &strings(&["info", "--json"]), None)?;
-    serde_json::from_str(&said).map_err(|e| format!("bottle-cli info: {e}"))
+    serde_json::from_str(&said).map_err(|e| format!("bottle-vm info: {e}"))
 }
 
-/// bottle-cli `args` there, its stdout; its failure as images said one: `bottle-cli A B: stderr`.
+/// bottle-vm `args` there, its stdout; its failure as images said one: `bottle-vm A B: stderr`.
 pub fn images_cli(cli: &Cli, args: &[&str]) -> Result<String, String> {
     let output = cli.run(&strings(args), None)?;
     if !output.status.success() {
         return Err(format!(
-            "bottle-cli {}: {}",
+            "bottle-vm {}: {}",
             args.iter().take(2).cloned().collect::<Vec<_>>().join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         ));
@@ -424,12 +424,12 @@ mod tests {
     use crate::tempdir;
 
     #[test]
-    fn the_binary_is_bottle_clis_unless_named_and_a_runners_is_through_this_program() {
+    fn the_binary_is_bottle_vms_unless_named_and_a_runners_is_through_this_program() {
         let env = tempdir::isolated();
-        tempdir::set(&env, "BOTTLE_CLI", "");
-        assert_eq!(binary(), "bottle-cli");
-        tempdir::set(&env, "BOTTLE_CLI", "/opt/bottle-cli");
-        assert_eq!(binary(), "/opt/bottle-cli");
+        tempdir::set(&env, "BOTTLE_VM", "");
+        assert_eq!(binary(), "bottle-vm");
+        tempdir::set(&env, "BOTTLE_VM", "/opt/bottle-vm");
+        assert_eq!(binary(), "/opt/bottle-vm");
         tempdir::set(&env, "FOLIO_CLI", "/opt/folio");
         assert_eq!(
             Cli::runner("box").command(&["ls".into()]),
@@ -447,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn an_exec_as_bottle_cli_takes_it() {
+    fn an_exec_as_bottle_vm_takes_it() {
         let how = Exec {
             user: Some("genie"),
             workdir: Some("/workspace"),
@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn its_message_is_the_last_line_it_said() {
         assert_eq!(
-            error_of("warming up\nbottle-cli: no machine m\n"),
+            error_of("warming up\nbottle-vm: no machine m\n"),
             "no machine m"
         );
         assert_eq!(error_of("something else\n"), "something else");

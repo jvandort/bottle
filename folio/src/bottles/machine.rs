@@ -4,7 +4,7 @@ use crate::runners::{self, Runner};
 
 use bottle_formats::listing;
 
-use crate::bottle_cli::Exec;
+use crate::bottle_vm::Exec;
 use crate::services::{self, HOST_ADDRESS, Network};
 use crate::shell::quote as q;
 use crate::{auth, builds, features, images};
@@ -40,7 +40,7 @@ pub(super) fn sh(script: &str) -> Vec<String> {
 }
 
 /// Start the bottle's machine, folio serve answering what it routes there as this bottle's, its
-/// credentials read now. bottle-cli makes the machine's caching CA as it starts, for its policy's
+/// credentials read now. bottle-vm makes the machine's caching CA as it starts, for its policy's
 /// hosts, and gives it to the bottle to trust (the base image's entrypoint does).
 pub(super) fn start_machine(known: &Known, bottle: &Bottle) -> Result<(), String> {
     known.serve.bind(binding(bottle)?)?;
@@ -198,7 +198,7 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
         crate::log::log!("bottles", "{}: started", bottle.name);
         if given {
             // What's set up in it for its policy, again; one made with this policy has all it needs
-            // on its disk, as bottle-cli's start alone would find it.
+            // on its disk, as bottle-vm's start alone would find it.
             verify_contract(&bottle)?;
             point_at_host(&bottle)?;
             point_remotes(&bottle)?;

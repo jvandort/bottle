@@ -9,7 +9,7 @@ use super::{Profile, agents, beside_cli, cargo, copy, step, target};
 use super::Result;
 
 /// Linux's distributions, each target's into its directory, built on Linux: static, with musl,
-/// their C built by `LinuxC`. One cargo builds the agent for all of them, then one bottle-cli for
+/// their C built by `LinuxC`. One cargo builds the agent for all of them, then one bottle-vm for
 /// all of them, so what they share (build scripts, proc macros, for this machine) is built once and
 /// the rest in parallel, as cargo sees fit; each's mke2fs and kernel meanwhile, on threads of their
 /// own.
@@ -43,7 +43,7 @@ pub(super) fn linux_dists(profile: Profile, dists: &[(String, PathBuf)]) -> Resu
     })
 }
 
-/// Linux's bottle-clis, for each of `dists`' targets, by one cargo, each with its agent built in.
+/// Linux's bottle-vms, for each of `dists`' targets, by one cargo, each with its agent built in.
 pub(super) fn linux_clis(
     profile: Profile,
     dists: &[(String, PathBuf)],
@@ -53,7 +53,7 @@ pub(super) fn linux_clis(
     let agents = agents(profile, arches)?;
     let triples: Vec<&str> = dists.iter().map(|(t, _)| t.as_str()).collect();
     step(&format!(
-        "bottle-cli, for {}, the agent built in",
+        "bottle-vm, for {}, the agent built in",
         triples.join(", ")
     ));
     let mut args = vec!["build"];
@@ -74,8 +74,8 @@ pub(super) fn linux_clis(
     }
     cargo(&args, &env)?;
     let programs: &[&str] = match profile {
-        Profile::Dev => &["bottle-cli"],
-        Profile::Release => &["bottle-cli", "folio", "curate"],
+        Profile::Dev => &["bottle-vm"],
+        Profile::Release => &["bottle-vm", "folio", "curate"],
     };
     for (triple, out) in dists {
         for program in programs {

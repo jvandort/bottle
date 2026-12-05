@@ -1,4 +1,4 @@
-//! The Mac's distribution, built on a Mac: bottle-cli, signed with the hypervisor entitlement.
+//! The Mac's distribution, built on a Mac: bottle-vm, signed with the hypervisor entitlement.
 
 use std::env;
 use std::path::Path;
@@ -28,18 +28,18 @@ pub(super) fn mac_dist(profile: Profile, out: &Path) -> Result<()> {
     })
 }
 
-/// The Mac's bottle-cli, the agent built in, signed.
+/// The Mac's bottle-vm, the agent built in, signed.
 pub(super) fn mac_cli(profile: Profile, out: &Path) -> Result<()> {
     let agent = agents(profile, &[env::consts::ARCH])?.remove(0);
-    step("bottle-cli, the agent built in");
+    step("bottle-vm, the agent built in");
     let mut args = vec!["build"];
     args.extend(profile.packages());
     args.extend(profile.cargo_args());
     cargo(&args, &[("BOTTLE_EMBED_AGENT".into(), agent.into())])?;
-    let built = target().join(profile.dir()).join("bottle-cli");
-    let cli = out.join("bottle-cli");
+    let built = target().join(profile.dir()).join("bottle-vm");
+    let cli = out.join("bottle-vm");
     if copy(&built, &cli)? {
-        step("signing bottle-cli");
+        step("signing bottle-vm");
         let entitlements = root().join("xtask/hypervisor.entitlements");
         run(Command::new("codesign")
             .args(["--force", "-s", "-", "--entitlements"])

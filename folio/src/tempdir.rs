@@ -95,7 +95,7 @@ pub fn folio() -> PathBuf {
 }
 
 /// folio-standin, as `cargo xtask test` built it: the stand-ins for what folio runs, each by the
-/// name it's run as (a link to it named bottle-cli, ssh or security).
+/// name it's run as (a link to it named bottle-vm, ssh or security).
 #[cfg(feature = "integration")]
 pub fn standin() -> PathBuf {
     given("XTASK_FOLIO_STANDIN")

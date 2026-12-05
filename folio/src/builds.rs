@@ -1,9 +1,9 @@
 //! Bottle images, built: Debian, then the base feature (the bottle contract), then a bottle's
-//! features (images.rs works out what to build; this builds it, with bottle-cli, where a bottle is
+//! features (images.rs works out what to build; this builds it, with bottle-vm, where a bottle is
 //! made).
 //!
 //! An image is stages: ext4 disks, each what one build wrote on top of the stages below it, stacked
-//! by overlayfs when a machine boots (see bottle-cli's build). Machines on the same stages share
+//! by overlayfs when a machine boots (see bottle-vm's build). Machines on the same stages share
 //! them, and the host's cache of them: every bottle's image is Debian's stage, base's on it, and its
 //! features' on that.
 //!
@@ -11,11 +11,11 @@
 //! (from: its tag): steps run in a VM, a directory of this repo mounted read-only where they run,
 //! nothing of it copied in.
 //!
-//! Built images are bottle-cli's, in its store where it runs (here, or a runner), by their tags
-//! (`bottle-cli images`); labels are the stage's. A stage's name is a hash of what it was built
-//! from, so rebuilding a tag never replaces a stage a machine was made from; `bottle-cli gc` deletes
+//! Built images are bottle-vm's, in its store where it runs (here, or a runner), by their tags
+//! (`bottle-vm images`); labels are the stage's. A stage's name is a hash of what it was built
+//! from, so rebuilding a tag never replaces a stage a machine was made from; `bottle-vm gc` deletes
 //! those nothing uses, keeping every tagged image and every machine's stages whatever its state.
-//! folio names tags, and nothing of bottle-cli's store itself.
+//! folio names tags, and nothing of bottle-vm's store itself.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ use bottle_formats::listing::Image;
 use bottle_formats::policy::Policy;
 use bottle_formats::recipe::Recipe;
 
-use crate::bottle_cli::{Cli, images_cli};
+use crate::bottle_vm::{Cli, images_cli};
 use crate::features::BASE;
 use crate::features::repo::RepoFeature;
 use crate::features::{self, Feature};
@@ -169,19 +169,19 @@ fn expected_inputs(tag: &str, labels: &BTreeMap<String, String>) -> Option<Strin
         .ok()
 }
 
-/// Whether `image` is built where `cli` runs bottle-cli from what it's built from now.
+/// Whether `image` is built where `cli` runs bottle-vm from what it's built from now.
 fn is_current(image: &str, expected: &str, cli: &Cli) -> Result<bool, String> {
     Ok(built_labels(image, cli)?
         .is_some_and(|labels| labels.get(INPUTS_LABEL).map(String::as_str) == Some(expected)))
 }
 
 /// Build `recipe` into `image`, `context` mounted at its working directory (MOUNT): a stage, in a VM
-/// of bottle-cli's; return its disk.
+/// of bottle-vm's; return its disk.
 ///
 /// The build reaches the public network, with none of the features' credentials, every feature's
 /// apt repositories kept (images::build_cached), and a step asking for BOTTLE_BUILD_CA gets, from
-/// bottle-cli, the CA they're answered behind. `inputs` is the hash of what the image is built from,
-/// recorded as a label. Built where `cli` runs bottle-cli: here, or on a runner, the context sent
+/// bottle-vm, the CA they're answered behind. `inputs` is the hash of what the image is built from,
+/// recorded as a label. Built where `cli` runs bottle-vm: here, or on a runner, the context sent
 /// there with the recipe.
 fn build_recipe(
     context: &Path,
@@ -212,14 +212,14 @@ fn build_recipe(
     let stdout = String::from_utf8_lossy(&result.stdout);
     match stdout.split_whitespace().last() {
         Some(disk) if result.status.success() => Ok(PathBuf::from(disk)),
-        _ => Err("bottle-cli image build failed".into()),
+        _ => Err("bottle-vm image build failed".into()),
     }
 }
 
-/// bottle-cli's images: each tag, its stage, disks and labels.
+/// bottle-vm's images: each tag, its stage, disks and labels.
 fn images_of(cli: &Cli) -> Result<Vec<Image>, String> {
     let listed = images_cli(cli, &["images", "--json"])?;
-    serde_json::from_str(&listed).map_err(|e| format!("bottle-cli images: {e}"))
+    serde_json::from_str(&listed).map_err(|e| format!("bottle-vm images: {e}"))
 }
 
 /// The labels `image` was last built with, or None if it's not built.

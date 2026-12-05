@@ -1,14 +1,14 @@
-//! `bottle-cli image`, `images` and `gc`: images, stages made in VMs, in a store (see bottle-disk's
+//! `bottle-vm image`, `images` and `gc`: images, stages made in VMs, in a store (see bottle-disk's
 //! build); each command that makes one prints the disks of the image it made, bottom first, as
 //! `boot` takes them.
 //!
-//!     bottle-cli image build RECIPE [--tag TAG] [--network FILE | --net-direct]
-//!     bottle-cli image import ARCHIVE [--network FILE | --net-direct]
-//!     bottle-cli image pull REFERENCE [--network FILE | --net-direct]
-//!     bottle-cli image tag IMAGE TAG
-//!     bottle-cli image rm TAG
-//!     bottle-cli images [--json]
-//!     bottle-cli gc [IMAGE]...
+//!     bottle-vm image build RECIPE [--tag TAG] [--network FILE | --net-direct]
+//!     bottle-vm image import ARCHIVE [--network FILE | --net-direct]
+//!     bottle-vm image pull REFERENCE [--network FILE | --net-direct]
+//!     bottle-vm image tag IMAGE TAG
+//!     bottle-vm image rm TAG
+//!     bottle-vm images [--json]
+//!     bottle-vm gc [IMAGE]...
 //!
 //! Its store is $BOTTLE_HOME/stages. RECIPE is a JSON file, steps
 //! run on the stage it's `from` (see bottle_disk::build::Recipe); ARCHIVE an OCI layout archive of
@@ -18,7 +18,7 @@
 //! its reference) or one of the store's (`from`: a tag, or a stage's name; a relative mount source
 //! is beside RECIPE), and tags what it made; `image tag` and `image rm` name and unname stages;
 //! `images` lists the tags. gc keeps every tagged image, every machine's stages, running or not,
-//! and IMAGEs'. Each VM is `bottle-cli boot`, this program again, its console kept for when it
+//! and IMAGEs'. Each VM is `bottle-vm boot`, this program again, its console kept for when it
 //! fails; libkrun and the rest are found as boot finds them, and the network options are boot's: a
 //! build's VM has the network they say. A build's cached https hosts are answered with the caching
 //! CA builds share (BUILDS_CA), whose certificate a step asking for it (an environment variable
@@ -258,7 +258,7 @@ pub fn images(args: impl Iterator<Item = String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("bottle-cli: {e}");
+            eprintln!("bottle-vm: {e}");
             ExitCode::from(FAILED)
         }
     }
@@ -313,7 +313,7 @@ pub fn gc(args: impl Iterator<Item = String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("bottle-cli: {e}");
+            eprintln!("bottle-vm: {e}");
             ExitCode::from(FAILED)
         }
     }
@@ -345,13 +345,13 @@ fn report(disks: io::Result<Vec<PathBuf>>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("bottle-cli: {e}");
+            eprintln!("bottle-vm: {e}");
             ExitCode::from(FAILED)
         }
     }
 }
 
-/// Boots build VMs with `bottle-cli boot`.
+/// Boots build VMs with `bottle-vm boot`.
 struct Boot {
     net: Net,
 }
@@ -377,10 +377,10 @@ struct Downloads {
 fn relay(stderr: impl Read) -> Downloads {
     let mut downloads = Downloads::default();
     for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
-        // "bottle-cli: GET https://host/path stored 200"
+        // "bottle-vm: GET https://host/path stored 200"
         let words: Vec<&str> = line.split(' ').collect();
         match words.as_slice() {
-            ["bottle-cli:", method, _, outcome, _]
+            ["bottle-vm:", method, _, outcome, _]
                 if method.chars().all(|c| c.is_ascii_uppercase()) =>
             {
                 match *outcome {
@@ -489,7 +489,7 @@ impl Vm for Booted {
             && d.kept + d.hit + d.other > 0
         {
             eprintln!(
-                "bottle-cli: cached hosts: {} answered from the cache, {} kept, {} passed on",
+                "bottle-vm: cached hosts: {} answered from the cache, {} kept, {} passed on",
                 d.hit, d.kept, d.other
             );
         }
@@ -516,10 +516,10 @@ mod tests {
 
     #[test]
     fn a_builds_vm_says_what_it_would_but_each_cached_request_is_counted() {
-        let said = "bottle-cli: GET http://deb.example/a.deb stored 200\n\
-                    bottle-cli: GET https://deb.example/b.deb hit 200\n\
-                    bottle-cli: GET http://deb.example/InRelease passed 200\n\
-                    bottle-cli: refused 10.0.0.1:80: not allowed\n";
+        let said = "bottle-vm: GET http://deb.example/a.deb stored 200\n\
+                    bottle-vm: GET https://deb.example/b.deb hit 200\n\
+                    bottle-vm: GET http://deb.example/InRelease passed 200\n\
+                    bottle-vm: refused 10.0.0.1:80: not allowed\n";
         let d = relay(said.as_bytes());
         assert_eq!((d.kept, d.hit, d.other), (1, 1, 1));
     }

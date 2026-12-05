@@ -1,7 +1,7 @@
-//! What bottle-cli says of a connection it routes here: a PROXY protocol header, version 2
+//! What bottle-vm says of a connection it routes here: a PROXY protocol header, version 2
 //! (haproxy's proxy-protocol.txt), first: the address and port the bottle connected to, then, as
-//! fields, the name it asked for (SNI or Host), whether it spoke TLS (which bottle-cli has taken
-//! off, so what follows is the plain conversation), and, in a field of bottle-cli's own, the
+//! fields, the name it asked for (SNI or Host), whether it spoke TLS (which bottle-vm has taken
+//! off, so what follows is the plain conversation), and, in a field of bottle-vm's own, the
 //! machine it's from (bottle-net's lib.rs, PP2_TYPE_MACHINE).
 
 use std::io::{self, Read};
@@ -16,7 +16,7 @@ const PP2_TYPE_SSL: u8 = 0x20;
 const PP2_CLIENT_SSL: u8 = 0x01;
 const PP2_TYPE_MACHINE: u8 = 0xE0;
 
-/// What bottle-cli says of a routed connection.
+/// What bottle-vm says of a routed connection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
     pub address: IpAddr,
@@ -30,7 +30,7 @@ fn invalid(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
 }
 
-/// A PROXY protocol v2 header, as bottle-cli writes one; InvalidData if it isn't one.
+/// A PROXY protocol v2 header, as bottle-vm writes one; InvalidData if it isn't one.
 pub fn read(reader: &mut impl Read) -> io::Result<Header> {
     let mut fixed = [0; 16];
     reader.read_exact(&mut fixed)?;

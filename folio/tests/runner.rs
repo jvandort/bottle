@@ -1,6 +1,6 @@
 //! `folio-cli runner` and `on`, end to end, out of a VM and without root: ssh is a stand-in that
 //! runs each command here, in a home of the runner's own, and makes a forward (-R) a symlink; the
-//! runner's bottle-cli is this workspace's, copied there as from a distribution; a machine's boot
+//! runner's bottle-vm is this workspace's, copied there as from a distribution; a machine's boot
 //! is a stand-in running bottle-agent on the machine's socket, so exec reaches it.
 //!
 //! Linux only: the stand-in runner runs bottle-agent here, and bottle-agent is Linux's.
@@ -48,12 +48,12 @@ impl Fixture {
             .status()
             .unwrap();
         fs::write(dir.join("kvm"), "").unwrap();
-        // The runner's distribution, for its architecture: this workspace's bottle-cli.
+        // The runner's distribution, for its architecture: this workspace's bottle-vm.
         let arch =
             String::from_utf8(Command::new("uname").arg("-m").output().unwrap().stdout).unwrap();
         let dist = dir.join(format!("dists/dist-{}-unknown-linux-musl", arch.trim()));
         fs::create_dir_all(&dist).unwrap();
-        fs::copy(built("bottle-cli"), dist.join("bottle-cli")).unwrap();
+        fs::copy(built("bottle-vm"), dist.join("bottle-vm")).unwrap();
         manifest(&dist);
         // An image: a store's stage, of nothing, which the stand-in boot never mounts.
         fs::create_dir_all(dir.join("store")).unwrap();
@@ -129,18 +129,18 @@ impl Drop for Fixture {
 
 /// A program of bottle's, as `cargo xtask test` built it: run, as folio runs bottle's code.
 fn built(program: &str) -> PathBuf {
-    harness::given(if program == "bottle-cli" {
-        "XTASK_BOTTLE_CLI"
+    harness::given(if program == "bottle-vm" {
+        "XTASK_BOTTLE_VM"
     } else {
         "XTASK_BOTTLE_AGENT"
     })
 }
 
 #[test]
-fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_cli_does() {
+fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_vm_does() {
     let f = Fixture::new("r");
     f.ok(&["runner", "add", "box", "--ssh", "box"]);
-    assert!(f.there().join(".bottle/dist/bottle-cli").exists());
+    assert!(f.there().join(".bottle/dist/bottle-vm").exists());
     assert_eq!(
         f.ok(&["runner", "ls"]),
         "RUNNER  SSH  STATE     BOTTLES  LEFT\nbox     box  attached  -        -\n"
@@ -225,8 +225,8 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_cli_does() {
     let failed = f.cli(&["on", "box", "status", "nope"]);
     assert!(!failed.status.success());
     assert!(
-        String::from_utf8_lossy(&failed.stderr).contains("bottle-cli: "),
-        "bottle-cli's failure, not an unreachable runner"
+        String::from_utf8_lossy(&failed.stderr).contains("bottle-vm: "),
+        "bottle-vm's failure, not an unreachable runner"
     );
 
     // Detached while it runs, with no one to ask: nothing's stopped, and it stays attached.
@@ -254,7 +254,7 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_cli_does() {
     );
     assert!(!f.ok(&["runner", "ls"]).contains("detached"));
 
-    // Anything asked brings the runner's bottle-cli up to date first: an older one may not know
+    // Anything asked brings the runner's bottle-vm up to date first: an older one may not know
     // the command.
     fs::write(dist.join("kernel"), "a newer kernel").unwrap();
     manifest(&dist);
@@ -327,10 +327,10 @@ fn a_forward_makes_sockets_here_reachable_there_until_its_stopped() {
 #[test]
 fn a_build_sends_its_context_with_the_recipe_and_builds_there() {
     let f = Fixture::new("b");
-    // The runner's bottle-cli, for this: says what the build it was given mounts.
+    // The runner's bottle-vm, for this: says what the build it was given mounts.
     let dist = f.dist();
     fs::write(
-        dist.join("bottle-cli"),
+        dist.join("bottle-vm"),
         "#!/bin/sh\ncase \"$1 $2\" in\n  \"image build\") echo \"built from $(cat \"$(dirname \"$3\")/context/install.sh\")\" >&2; exit 1 ;;\n  *) echo '{}' ;;\nesac\n",
     )
     .unwrap();

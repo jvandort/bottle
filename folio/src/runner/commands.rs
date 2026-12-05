@@ -56,7 +56,7 @@ pub fn main(
     match result {
         Ok(()) => ExitCode::SUCCESS,
         // As every folio command fails (but `runner ssh`, which is ssh, and `on`, which is
-        // bottle-cli: theirs).
+        // bottle-vm: theirs).
         Err(e) => {
             eprintln!("folio: error: {e}");
             ExitCode::from(1)
@@ -64,7 +64,7 @@ pub fn main(
     }
 }
 
-/// Checks a machine, copies bottle-cli there, and adds it as runner `name`.
+/// Checks a machine, copies bottle-vm there, and adds it as runner `name`.
 pub(super) fn add(name: &str, destination: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "local"

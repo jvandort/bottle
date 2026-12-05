@@ -54,9 +54,9 @@ folio configure --feature claude
 folio claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
 ```
 
-`bottle` itself is bottle-cli, which runs every bottle's VM, its *machine*: `bottle ls` lists
+`bottle` itself is bottle-vm, which runs every bottle's VM, its *machine*: `bottle ls` lists
 this machine's (a thread's say which, as a label), and `bottle shell MACHINE` opens a shell in
-one. A runner's are its own bottle-cli's, which folio runs there.
+one. A runner's are its own bottle-vm's, which folio runs there.
 
 ## Prerequisites
 
@@ -65,22 +65,22 @@ one. A runner's are its own bottle-cli's, which folio runs there.
   (`rustup target add aarch64-unknown-linux-musl`), and Xcode's command line
   tools
 
-Bottle builds bottle-cli, which runs its VMs, from this repo (`cargo xtask
+Bottle builds bottle-vm, which runs its VMs, from this repo (`cargo xtask
 dist`, into `target/dist`) when it's missing or its sources have changed;
-`BOTTLE_CLI` names another to use instead.
+`BOTTLE_VM` names another to use instead.
 
-bottle-cli is built for Linux too, x86_64 and arm64, static, so it runs on any
+bottle-vm is built for Linux too, x86_64 and arm64, static, so it runs on any
 distribution: what [folio](folio/README.md#runners) copies to a runner, the
 other machines it makes bottles on, where it's all there is of bottle. Your
-Mac builds Linux's in a Linux VM of its own bottle-cli, whenever it builds its
+Mac builds Linux's in a Linux VM of its own bottle-vm, whenever it builds its
 own (in a checkout, `bin/bottle` does; the first time takes a while).
 
 ## Commands
 
-`bottle` is bottle-cli: this machine's machines, by their names. Bottles -- a machine with a
+`bottle` is bottle-vm: this machine's machines, by their names. Bottles -- a machine with a
 repo, served its remotes, its features and credentials -- are [folio](folio/README.md)'s, one for
 each thread (and its sidecar), as are credentials, features, `folio serve`, and runners: other
-machines, where folio runs their bottle-cli over ssh.
+machines, where folio runs their bottle-vm over ssh.
 
 | Command | |
 | --- | --- |
@@ -162,12 +162,12 @@ machine removes them.
 
 **The HTTP cache.** Every bottle starts from its image, so a build in a new
 one downloads every dependency again. A feature can name hosts whose
-downloads are kept: bottle-cli, which carries the bottle's connections,
+downloads are kept: bottle-vm, which carries the bottle's connections,
 terminates the bottle's TLS to them with the machine's CA (above), and answers a GET or HEAD from
 `~/.bottle/cache/http/<host>/<path>` when it has the file, for every bottle.
 Only whole 200s are kept, without headers (a hit has no `Content-Type`), unless
 the server marks them `no-store`, `no-cache` or `private`, from GETs with no query, range,
-`Authorization` or cookie, and bottle-cli fetches them with a request of its own,
+`Authorization` or cookie, and bottle-vm fetches them with a request of its own,
 following redirects, so a file is the same whoever asked first. Anything else
 goes to the host as it was sent, but that a cached host's cookies are never
 passed on: a bottle that sent one back would never be answered from the
@@ -175,7 +175,7 @@ cache. A kept file is never refreshed, so a feature
 excludes the paths a host changes, such as an index of a package's versions; a request
 with `Cache-Control: no-cache` fetches it again. A file no bottle has used for
 a week is removed, when a bottle starts and every 6 hours while it runs; delete
-the directory to empty it sooner. bottle-cli logs each request to a cached host
+the directory to empty it sooner. bottle-vm logs each request to a cached host
 in the machine's `boot.log` (`~/.bottle/krun/machines/<machine>/boot.log`), and
 whether it was a `hit`, `stored`, or `passed` on.
 
@@ -184,7 +184,7 @@ knows Debian's repositories and those features declare, and keeps their
 packages (each repository's `.deb` files, whose names carry their versions;
 never its indexes), for every image built and every bottle, whatever the
 server says about keeping them, since apt checks each against the signed
-index. Debian's are asked over plain http, which bottle-cli answers without
+index. Debian's are asked over plain http, which bottle-vm answers without
 terminating anything and fetches over https. An https repository at build
 time is answered behind a caching CA builds share (`bottle-builds`), which the
 build's apt step trusts for those hosts alone; a bottle trusts its machine's
@@ -196,7 +196,7 @@ CA for them, as for any cached host.
 
 The tests are Rust's. `cargo test` runs those that need nothing but their own
 package, once libkrun's made (below). The rest run another package's program
-(the agent, bottle-cli, folio, folio's stand-ins), which cargo doesn't hand a
+(the agent, bottle-vm, folio, folio's stand-ins), which cargo doesn't hand a
 test; `cargo xtask test` builds those first and runs them all:
 
 ```sh
@@ -218,16 +218,16 @@ format-patch --zero-commit --no-signature -o ../xtask/libkrun v1.19.8`. Each
 patch is an upstream pull request's commit, ported to the release, its message
 naming the request: it goes when a release has it.
 
-`bin/bottle` and `bin/folio`, shell scripts, build bottle-cli from the
+`bin/bottle` and `bin/folio`, shell scripts, build bottle-vm from the
 checkout first when its sources have changed since it was (`libexec/bottle-build`:
 a hash of their contents, `sha256sum`'s, against the one the last build left,
 then one `cargo xtask dist` for every distribution whose sources differ,
 which builds and copies only what's changed: this machine's and the ones
 runners take, on a Mac Linux's two, by one cargo in a Linux VM, and on Linux
 the other architecture's, by the same cargo as its own, with Debian's cross
-gcc), then run bottle-cli, or folio with `BOTTLE_CLI` naming it. `bin/folio`
+gcc), then run bottle-vm, or folio with `BOTTLE_VM` naming it. `bin/folio`
 builds folio-cli too, the same way (`libexec/folio-build`, its own sources' hash),
-and sets `FOLIO_CLI`. Nothing else builds them: folio runs `$BOTTLE_CLI`, else
-`bottle-cli` on `PATH`, and `$FOLIO_CLI`, else `folio-cli` on `PATH`. folio's tests,
-the suites that drive bottle-cli from folio's side among them, are in
+and sets `FOLIO_CLI`. Nothing else builds them: folio runs `$BOTTLE_VM`, else
+`bottle-vm` on `PATH`, and `$FOLIO_CLI`, else `folio-cli` on `PATH`. folio's tests,
+the suites that drive bottle-vm from folio's side among them, are in
 [folio](folio/README.md#development).

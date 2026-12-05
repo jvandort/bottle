@@ -1,7 +1,7 @@
 #!/bin/sh
-# The dev shim: folio from this checkout, with bottle-cli from it, each built first if its sources
+# The dev shim: folio from this checkout, with bottle-vm from it, each built first if its sources
 # have changed since it was (libexec/folio-build; libexec/bottle-build, with every runner's), unless
-# $FOLIO_CLI or $BOTTLE_CLI names one.
+# $FOLIO_CLI or $BOTTLE_VM names one.
 set -eu
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
 self=$0
@@ -10,9 +10,9 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
-if [ -z "${BOTTLE_CLI:-}" ]; then
+if [ -z "${BOTTLE_VM:-}" ]; then
   "$root/libexec/bottle-build"
-  export BOTTLE_CLI="$root/target/dist/bottle-cli"
+  export BOTTLE_VM="$root/target/dist/bottle-vm"
 fi
 if [ -n "${FOLIO_CLI:-}" ]; then
   exec "$FOLIO_CLI" "$@"

@@ -1,4 +1,4 @@
-//! `cargo xtask libkrun`: libkrun as bottle-cli links it, at .libkrun, where the workspace's
+//! `cargo xtask libkrun`: libkrun as bottle-vm links it, at .libkrun, where the workspace's
 //! Cargo.toml takes it from: upstream's release, pinned below, with this repo's patches (xtask/libkrun,
 //! applied with `git am`, in their names' order).
 //!

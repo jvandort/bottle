@@ -3,6 +3,6 @@ __pycache__/
 .idea/
 /target/
 /xtask/target/
-# libkrun as bottle-cli links it, made by `cargo xtask libkrun`.
+# libkrun as bottle-vm links it, made by `cargo xtask libkrun`.
 /.libkrun/
 /.libkrun.*

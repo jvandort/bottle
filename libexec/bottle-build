@@ -1,7 +1,7 @@
 #!/bin/sh
-# Every distribution of bottle-cli this machine builds, each built if its sources have changed since
-# it was: this machine's own (target/dist), and beside it each other one bottle-cli is built for
-# (target/dist-TARGET), whether any runner needs it or not, which is where bottle-cli takes a
+# Every distribution of bottle-vm this machine builds, each built if its sources have changed since
+# it was: this machine's own (target/dist), and beside it each other one bottle-vm is built for
+# (target/dist-TARGET), whether any runner needs it or not, which is where bottle-vm takes a
 # runner's from. On a Mac, Linux's two; on Linux, the other architecture's. Whether they have is a
 # hash of their contents and names, without starting cargo, against the one each distribution's last
 # build left beside it (.sources); a build is one `cargo xtask dist` for every one that's changed,
@@ -18,7 +18,7 @@ done
 root=$(cd "$(dirname "$self")/.." && pwd)
 cd "$root"
 
-# What bottle-cli is built from. A compiled sha256sum where there's one (Linux; recent macOS), else
+# What bottle-vm is built from. A compiled sha256sum where there's one (Linux; recent macOS), else
 # shasum. In a fixed order, whatever the locale.
 if command -v sha256sum >/dev/null 2>&1; then sum=sha256sum; else sum="shasum -a 256"; fi
 sources=$(find Cargo.toml Cargo.lock .cargo vm/agent vm/agent-client vm/agent-proto vm/cli vm/disk vm/formats vm/net xtask \
@@ -31,14 +31,14 @@ case $(uname -s)/$(uname -m) in
     others="aarch64-unknown-linux-musl x86_64-unknown-linux-musl" ;;
   Linux/x86_64) own=x86_64-unknown-linux-musl; others=aarch64-unknown-linux-musl ;;
   Linux/aarch64) own=aarch64-unknown-linux-musl; others=x86_64-unknown-linux-musl ;;
-  *) echo "bottle-build: bottle-cli isn't built for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
+  *) echo "bottle-build: bottle-vm isn't built for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
 esac
 # Those whose sources have changed since they were built, all in one `cargo xtask dist`: Linux's by
 # one cargo, which builds what they share once.
 stale=""
 for target in $own $others; do
   if [ "$target" = "$own" ]; then dist=target/dist; else dist=target/dist-$target; fi
-  if [ ! -f "$dist/bottle-cli" ] || [ "$(cat "$dist/.sources" 2>/dev/null)" != "$sources" ]; then
+  if [ ! -f "$dist/bottle-vm" ] || [ "$(cat "$dist/.sources" 2>/dev/null)" != "$sources" ]; then
     stale="$stale $target"
   fi
 done

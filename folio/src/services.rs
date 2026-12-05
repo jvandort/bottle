@@ -3,7 +3,7 @@
 //! A machine's policy (its network.json, given when bottle makes it: see network()) routes some of
 //! its connections to a unix socket of folio serve's, one for each service: git (its repos'
 //! remotes), messages (to other bottles), bottles (the list of them), ssh (to the bottles it may
-//! reach), and credentials (each credential's host). bottle-cli decides everything else itself, and gives folio
+//! reach), and credentials (each credential's host). bottle-vm decides everything else itself, and gives folio
 //! serve each routed connection with a PROXY protocol header saying what it was for and which
 //! machine it's from (serve/proxy.rs and serve/service.rs).
 
@@ -63,7 +63,7 @@ impl Service {
     }
 }
 
-/// A machine's network policy as folio has it: bottle-cli's (Policy), but for its routes, which
+/// A machine's network policy as folio has it: bottle-vm's (Policy), but for its routes, which
 /// say the service of folio serve's they go to, for with_sockets to fill in where it's made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Network {
@@ -106,7 +106,7 @@ pub fn network(credentials: &[(String, u16)], cache: Vec<Cached>) -> Network {
     Network { cache, routes }
 }
 
-/// `network` as bottle-cli takes it: each route to its service's socket among `sockets`.
+/// `network` as bottle-vm takes it: each route to its service's socket among `sockets`.
 pub fn with_sockets(
     network: &Network,
     sockets: &BTreeMap<String, String>,

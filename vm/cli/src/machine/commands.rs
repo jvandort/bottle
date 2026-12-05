@@ -274,11 +274,11 @@ pub(super) fn status(machine: &Machine, args: &[String]) -> io::Result<()> {
 /// passed on.
 pub(super) fn exec(machine: &Machine, rest: Vec<String>) -> ExitCode {
     if machine.state().is_none() {
-        eprintln!("bottle-cli: no machine {}", machine.name);
+        eprintln!("bottle-vm: no machine {}", machine.name);
         return ExitCode::from(FAILED);
     }
     if !machine.running() {
-        eprintln!("bottle-cli: {} isn't running", machine.name);
+        eprintln!("bottle-vm: {} isn't running", machine.name);
         return ExitCode::from(FAILED);
     }
     // Its creator's user and directory, unless the command says.

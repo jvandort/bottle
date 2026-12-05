@@ -9,7 +9,7 @@ if [ "$(id -u)" = 0 ]; then
   [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
   mkdir -p /run/sshd
 
-  # The machine's CA, which bottle-cli takes TLS off with for the hosts it caches and routes by name,
+  # The machine's CA, which bottle-vm takes TLS off with for the hosts it caches and routes by name,
   # given at /run/bottle/ca.crt as it boots (none: it takes off none), trusted for them: in the
   # system store, whose bundle NODE_EXTRA_CA_CERTS names too. Rebuilt only when it's changed.
   trusted=/usr/local/share/ca-certificates/bottle-egress-cache.crt

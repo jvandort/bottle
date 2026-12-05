@@ -220,7 +220,7 @@ pub fn serve(
             Ok(Some(head)) => head,
             Ok(None) | Err(Refused(None, _)) => return Ok(()),
             Err(Refused(Some((status, reason)), why)) => {
-                eprintln!("bottle-cli: a request to {name} refused: {why}");
+                eprintln!("bottle-vm: a request to {name} refused: {why}");
                 let _ = respond(bottle.get_mut(), status, reason, &[], Some(b""), false);
                 return Ok(());
             }
@@ -230,7 +230,7 @@ pub fn serve(
             Ok(false) => return Ok(()),
             Err(Refused(Some((status, reason)), why)) => {
                 eprintln!(
-                    "bottle-cli: {} {scheme}://{name}{} refused: {why}",
+                    "bottle-vm: {} {scheme}://{name}{} refused: {why}",
                     head.method, head.target
                 );
                 let body = format!("{status} {reason}: {why}\n");
@@ -246,7 +246,7 @@ pub fn serve(
             }
             Err(Refused(None, why)) => {
                 eprintln!(
-                    "bottle-cli: {} {scheme}://{name}{}: {why}",
+                    "bottle-vm: {} {scheme}://{name}{}: {why}",
                     head.method, head.target
                 );
                 return Ok(());

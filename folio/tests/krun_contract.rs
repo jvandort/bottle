@@ -1,8 +1,8 @@
-//! What folio relies on bottle-cli for (bottle_cli.rs says), against a real bottle-cli: only where
-//! it can run VMs, a Mac, and only with `cargo xtask test --vm` (harness::real_bottle_cli). Checks it as
+//! What folio relies on bottle-vm for (bottle_vm.rs says), against a real bottle-vm: only where
+//! it can run VMs, a Mac, and only with `cargo xtask test --vm` (harness::real_bottle_vm). Checks it as
 //! folio drives it, word for word, with a stand-in for folio serve's services socket, on one alpine
 //! machine made for the test and deleted after, its BOTTLE_HOME a temporary directory. Run it
-//! after changing bottle-cli, the agent or libkrun.
+//! after changing bottle-vm, the agent or libkrun.
 //!
 //! One test, its checks in order: they share the machine, which is deleted however it ends.
 
@@ -40,7 +40,7 @@ struct Flow {
     first: Vec<u8>,
 }
 
-/// folio serve's services socket, as little as bottle-cli needs: what the machine's policy routes
+/// folio serve's services socket, as little as bottle-vm needs: what the machine's policy routes
 /// here is answered as folio serve answers git, and each connection recorded.
 fn stand_in(path: &Path) -> Arc<Mutex<Vec<Flow>>> {
     let flows = Arc::new(Mutex::new(Vec::new()));
@@ -111,7 +111,7 @@ struct Contract {
 }
 
 impl Contract {
-    /// bottle-cli with `args`, its stdout; its own message, if it fails.
+    /// bottle-vm with `args`, its stdout; its own message, if it fails.
     fn run(&self, args: &[&str], input: &str) -> Result<String, String> {
         let mut child = Command::new(&self.cli)
             .args(args)
@@ -135,7 +135,7 @@ impl Contract {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .trim_start_matches("bottle-cli: ")
+                .trim_start_matches("bottle-vm: ")
                 .to_string());
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -143,7 +143,7 @@ impl Contract {
 
     fn ok(&self, args: &[&str]) -> String {
         self.run(args, "")
-            .unwrap_or_else(|e| panic!("bottle-cli {args:?}: {e}"))
+            .unwrap_or_else(|e| panic!("bottle-vm {args:?}: {e}"))
     }
 
     /// A machine's policy, as folio makes one: git by its name, and ssh to bottles, routed to the stand-in,
@@ -322,8 +322,8 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn bottle_cli_does_what_folio_relies_on() {
-    let Some(cli) = harness::real_bottle_cli() else {
+fn bottle_vm_does_what_folio_relies_on() {
+    let Some(cli) = harness::real_bottle_vm() else {
         return;
     };
     let work = std::env::temp_dir().join(format!("krun-contract-{}", std::process::id()));
@@ -379,7 +379,7 @@ fn bottle_cli_does_what_folio_relies_on() {
     stop_and_start_keep_the_disk(&c);
 }
 
-/// folio builds images with bottle-cli (builds.rs): a recipe's steps in a VM on a registry's image,
+/// folio builds images with bottle-vm (builds.rs): a recipe's steps in a VM on a registry's image,
 /// its directory mounted where they run, its connections decided; then a machine boots the stage it
 /// made, with the environment the recipe set.
 fn a_built_image_boots(c: &Contract, _alpine: &str) {
@@ -390,7 +390,7 @@ fn a_built_image_boots(c: &Contract, _alpine: &str) {
         "#!/bin/sh\nset -e\nwget -q -T 10 -O /dev/null https://example.com\ncat message > /hello\n",
     )
     .unwrap();
-    fs::write(context.join("message"), "built by bottle-cli\n").unwrap();
+    fs::write(context.join("message"), "built by bottle-vm\n").unwrap();
     let recipe = json!({"pull": "alpine", "mount": {"source": context, "target": MOUNT},
                         "labels": {"bottle.inputs": "probe"},
                         "steps": [{"env": {"PROBE": "set by the recipe"}}, {"run": ["/bin/sh", "./install.sh"], "cwd": MOUNT}]});
@@ -429,7 +429,7 @@ fn a_built_image_boots(c: &Contract, _alpine: &str) {
     c.ok(&["start", &name]);
     assert_eq!(
         c.exec(&name, &["cat", "/hello"], None, None, &[]).unwrap(),
-        "built by bottle-cli\n"
+        "built by bottle-vm\n"
     );
     assert_eq!(
         c.exec(&name, &["sh", "-c", "echo \"$PROBE\""], None, None, &[])
@@ -461,7 +461,7 @@ fn decided_egress(c: &Contract) {
         .cloned()
         .collect();
     assert_eq!(flows.len(), 1, "{flows:?}");
-    // Where the bottle connected, the name it asked for, and the machine: what bottle-cli says first.
+    // Where the bottle connected, the name it asked for, and the machine: what bottle-vm says first.
     let flow = &flows[0];
     assert_eq!(
         (
@@ -568,7 +568,7 @@ fn exec(c: &Contract) {
             Some(status)
         );
     }
-    // bottle-cli's own failures say so.
+    // bottle-vm's own failures say so.
     let none = format!("no-such-{m}");
     assert_eq!(c.state(&none), None);
     let failed = c.exec(&none, &["true"], None, None, &[]).unwrap_err();
@@ -638,7 +638,7 @@ fn an_unread_stream_holds_up_nothing_else(c: &Contract) {
             .unwrap()
     };
     let mut held = spawn(&["cat", "/tmp/held"]);
-    // Its pipe, and bottle-cli's reading of the agent behind it, full.
+    // Its pipe, and bottle-vm's reading of the agent behind it, full.
     std::thread::sleep(Duration::from_secs(3));
 
     let mut other = spawn(&["echo", "answered"]);

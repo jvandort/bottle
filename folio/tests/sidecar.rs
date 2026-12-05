@@ -1,5 +1,5 @@
 //! A thread's sidecar: a bottle of its own on a runner of its own, made and deleted with the
-//! thread's, which that one ssh-es to. On the stand-in bottle-cli, here and on runner desktop.
+//! thread's, which that one ssh-es to. On the stand-in bottle-vm, here and on runner desktop.
 
 mod harness;
 

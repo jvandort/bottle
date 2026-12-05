@@ -1,9 +1,9 @@
-//! Stand-ins for the programs folio runs, for folio's tests: bottle-cli, ssh and macOS's
+//! Stand-ins for the programs folio runs, for folio's tests: bottle-vm, ssh and macOS's
 //! `security`. One program, which is the one it's run as: a test links it under each name.
 
 use std::process::ExitCode;
 
-mod bottle_cli;
+mod bottle_vm;
 mod security;
 mod ssh;
 
@@ -16,11 +16,11 @@ fn main() -> ExitCode {
         .unwrap_or_default();
     let args: Vec<String> = args.collect();
     match name.as_str() {
-        "bottle-cli" => bottle_cli::main(args),
+        "bottle-vm" => bottle_vm::main(args),
         "ssh" => ssh::main(args),
         "security" => security::main(args),
         _ => {
-            eprintln!("folio-standin: run as bottle-cli, ssh or security, not {name}");
+            eprintln!("folio-standin: run as bottle-vm, ssh or security, not {name}");
             ExitCode::from(2)
         }
     }

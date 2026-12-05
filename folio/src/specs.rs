@@ -6,7 +6,7 @@
 //!
 //! A spec can also give the bottle permissions, what folio serve lets it do beyond what every bottle
 //! may (see PERMISSIONS), and labels: its creator's names for it, which bottle doesn't read (folio's
-//! say which thread it's for), shown with its machine (`bottle-cli ls`) and to bottles with
+//! say which thread it's for), shown with its machine (`bottle-vm ls`) and to bottles with
 //! list-bottles:
 //!
 //! ```json
@@ -57,7 +57,7 @@ impl Spec {
         )
     }
 
-    /// Its disk in GiB; None: bottle-cli's default (64G, sparse).
+    /// Its disk in GiB; None: bottle-vm's default (64G, sparse).
     pub fn disk_gib(&self) -> Option<u64> {
         self.disk
             .as_deref()

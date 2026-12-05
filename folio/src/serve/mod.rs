@@ -2,7 +2,7 @@
 //!
 //!     folio-cli serve --control PATH --service NAME=PATH... [--restore]
 //!
-//! bottle-cli decides a bottle's connections itself, by the policy its machine was made with, and
+//! bottle-vm decides a bottle's connections itself, by the policy its machine was made with, and
 //! gives folio serve the ones that policy routes here, on a unix socket per service (--service
 //! NAME=PATH), each starting with a PROXY header saying which machine it's from and what it was for
 //! (proxy.rs). Each socket is one service's, which answers it as the bottle the machine was bound
@@ -105,15 +105,15 @@ impl Bottle {
 }
 
 /// The command line, for this machine, that runs `argv` in `bottle`'s machine as `user`, its stdin
-/// attached: bottle-cli's exec, here ($BOTTLE_CLI, else bottle-cli on PATH), or a runner's, through
+/// attached: bottle-vm's exec, here ($BOTTLE_VM, else bottle-vm on PATH), or a runner's, through
 /// this program's `on`.
 pub fn exec_command(bottle: &Bottle, argv: &[&str], user: &str) -> Vec<String> {
     let mut command: Vec<String> = if bottle.runner == LOCAL {
         vec![
-            std::env::var("BOTTLE_CLI")
+            std::env::var("BOTTLE_VM")
                 .ok()
                 .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| "bottle-cli".into()),
+                .unwrap_or_else(|| "bottle-vm".into()),
         ]
     } else {
         let me = std::env::current_exe()

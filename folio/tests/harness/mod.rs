@@ -1,10 +1,10 @@
 //! What folio's user-facing tests share: folio, run as a person runs it, in a directory of its
-//! own, against stand-ins for what it runs (folio-standin: bottle-cli, ssh, macOS's `security`),
+//! own, against stand-ins for what it runs (folio-standin: bottle-vm, ssh, macOS's `security`),
 //! and the files folio keeps, read as they are, without folio's own code.
 //!
 //! Each test's [`Folio`] has its own temporary directory with a repo in it to work in, its own
 //! FOLIO_HOME (so its own folio serve, stopped when it's dropped), git's config isolated from the
-//! user's, a bottle-cli whose machines are directories there, an empty Keychain, and no Obsidian.
+//! user's, a bottle-vm whose machines are directories there, an empty Keychain, and no Obsidian.
 #![allow(dead_code)]
 
 use std::fs;
@@ -160,7 +160,7 @@ pub struct Folio {
     pub home: PathBuf,
     /// The repo it works in, made with one commit on main.
     pub repo: PathBuf,
-    /// The stand-in bottle-cli's state, for this machine.
+    /// The stand-in bottle-vm's state, for this machine.
     pub cli_state: PathBuf,
     pub env: Vec<(String, String)>,
 }
@@ -177,7 +177,7 @@ impl Folio {
         let tmp = made.canonicalize().unwrap();
         let bin = tmp.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        for name in ["bottle-cli", "security"] {
+        for name in ["bottle-vm", "security"] {
             std::os::unix::fs::symlink(standin(), bin.join(name)).unwrap();
         }
         let home = tmp.join("folio-home");
@@ -185,7 +185,7 @@ impl Folio {
         let s = |p: &Path| p.display().to_string();
         let env = vec![
             ("FOLIO_HOME", s(&home)),
-            ("BOTTLE_CLI", s(&bin.join("bottle-cli"))),
+            ("BOTTLE_VM", s(&bin.join("bottle-vm"))),
             ("FAKE_CLI_STATE", s(&cli_state)),
             ("BOTTLE_HOME", s(&tmp.join("bottle-home"))),
             (
@@ -425,7 +425,7 @@ impl Folio {
         format!("{}-{thread}", self.key())
     }
 
-    /// The stand-in bottle-cli's state, here.
+    /// The stand-in bottle-vm's state, here.
     pub fn cli(&self) -> Value {
         read_json(&self.cli_state).unwrap_or_else(
             || json!({"machines": {}, "images": [], "calls": [], "execs": [], "builds": []}),
@@ -441,7 +441,7 @@ impl Folio {
         self.cli()["machines"][self.bottle(thread)].clone()
     }
 
-    /// Change a thread's machine, here, as if bottle-cli had.
+    /// Change a thread's machine, here, as if bottle-vm had.
     pub fn set_machine(&self, thread: &str, fields: Value) {
         let mut state = self.cli();
         let machine = &mut state["machines"][self.bottle(thread)];
@@ -476,7 +476,7 @@ impl Folio {
             .collect()
     }
 
-    /// bottle-cli's calls here of `command`, each its arguments.
+    /// bottle-vm's calls here of `command`, each its arguments.
     pub fn calls(&self, command: &str) -> Vec<Vec<String>> {
         self.cli()["calls"]
             .as_array()
@@ -542,7 +542,7 @@ impl Folio {
     }
 
     /// A runner added, `name`: ssh to it the stand-in, running "there" here, in a home of its own,
-    /// and the bottle-cli folio copies there the stand-in, with a state of its own.
+    /// and the bottle-vm folio copies there the stand-in, with a state of its own.
     pub fn add_runner(&mut self, name: &str) -> Runner {
         let short = self.tmp.join("runner");
         if !short.exists() {
@@ -560,18 +560,18 @@ impl Folio {
             fs::create_dir_all(&dist).unwrap();
             // Each runner's own state: its home is $HOME there.
             fs::create_dir_all(short.join("bin")).unwrap();
-            std::os::unix::fs::symlink(standin(), short.join("bin").join("bottle-cli")).unwrap();
+            std::os::unix::fs::symlink(standin(), short.join("bin").join("bottle-vm")).unwrap();
             fs::write(
-                dist.join("bottle-cli"),
+                dist.join("bottle-vm"),
                 format!(
                     "#!/bin/sh\nFAKE_CLI_STATE=\"$HOME/.standin/state.json\" exec {} \"$@\"\n",
-                    short.join("bin").join("bottle-cli").display()
+                    short.join("bin").join("bottle-vm").display()
                 ),
             )
             .unwrap();
             Command::new("chmod")
                 .arg("+x")
-                .arg(dist.join("bottle-cli"))
+                .arg(dist.join("bottle-vm"))
                 .status()
                 .unwrap();
             manifest(&dist);
@@ -618,7 +618,7 @@ impl Runner {
         self.home.join(".standin").join("state.json")
     }
 
-    /// Its stand-in bottle-cli's state.
+    /// Its stand-in bottle-vm's state.
     pub fn cli(&self) -> Value {
         read_json(&self.state_path()).unwrap_or_else(
             || json!({"machines": {}, "images": [], "calls": [], "execs": [], "builds": []}),
@@ -823,7 +823,7 @@ impl Folio {
 }
 
 impl Runner {
-    /// Its stand-in bottle-cli's calls of `command`, each its arguments.
+    /// Its stand-in bottle-vm's calls of `command`, each its arguments.
     pub fn calls(&self, command: &str) -> Vec<Vec<String>> {
         self.cli()["calls"]
             .as_array()
@@ -908,7 +908,7 @@ impl Folio {
 }
 
 /// A TCP server on 127.0.0.1 standing in for a bottle's machine: each connection carried to folio
-/// serve's socket at `socket` as bottle-cli carries one the machine routes there, after a PROXY
+/// serve's socket at `socket` as bottle-vm carries one the machine routes there, after a PROXY
 /// header saying it was to git.bottle.internal (at 192.0.2.1:80) from `machine`. Its port.
 pub fn bridge(socket: PathBuf, machine: String) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -940,7 +940,7 @@ fn carry(client: std::net::TcpStream, socket: &Path, machine: &str) {
     let _ = up.join();
 }
 
-/// A PROXY protocol v2 header, as bottle-cli writes one: to git.bottle.internal, from `machine`.
+/// A PROXY protocol v2 header, as bottle-vm writes one: to git.bottle.internal, from `machine`.
 pub fn proxy_header(machine: &str) -> Vec<u8> {
     header(
         [192, 0, 2, 1],
@@ -951,19 +951,19 @@ pub fn proxy_header(machine: &str) -> Vec<u8> {
     )
 }
 
-/// The bottle-cli the tests with real VMs run: this checkout's distribution, as `cargo xtask test
+/// The bottle-vm the tests with real VMs run: this checkout's distribution, as `cargo xtask test
 /// --vm` built it. None, said why, without --vm, or but on a Mac: they boot VMs, and the first build
 /// takes minutes.
-pub fn real_bottle_cli() -> Option<PathBuf> {
+pub fn real_bottle_vm() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
-        eprintln!("skipped: boots VMs, which a Mac's bottle-cli does");
+        eprintln!("skipped: boots VMs, which a Mac's bottle-vm does");
         return None;
     }
-    if std::env::var_os("XTASK_VM_BOTTLE_CLI").is_none() {
+    if std::env::var_os("XTASK_VM_BOTTLE_VM").is_none() {
         eprintln!("skipped: boots VMs; run with `cargo xtask test --vm`");
         return None;
     }
-    Some(given("XTASK_VM_BOTTLE_CLI"))
+    Some(given("XTASK_VM_BOTTLE_VM"))
 }
 
 /// A terminal of `rows` by `cols`, as a person would run folio in: its master side, for the test,

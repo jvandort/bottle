@@ -1,6 +1,6 @@
 //! Pausing a thread (its agent asked to get ready, its bottle snapshotted, then deleted) and
 //! resuming it (a new bottle, the snapshot restored), and deleting a paused one, on the stand-in
-//! bottle-cli, whose machines' workspaces are real checkouts.
+//! bottle-vm, whose machines' workspaces are real checkouts.
 
 mod harness;
 

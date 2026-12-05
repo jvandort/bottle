@@ -1,4 +1,4 @@
-//! folio's own bottles, end to end through `folio`: the stand-in bottle-cli, and folio serve for
+//! folio's own bottles, end to end through `folio`: the stand-in bottle-vm, and folio serve for
 //! real. What a thread's bottle is made of, in what order, what's rolled back when a step fails,
 //! how it's started again, listed and deleted, the images it's built from, its credentials, and a
 //! thread's bottle on a runner.
@@ -1296,7 +1296,7 @@ fn a_combination_is_on_base_by_its_tag_and_says_its_features() {
     let recipe = builds(&f)[1]["recipe"].clone();
     assert_eq!(recipe["from"], "localhost/bottle/base:latest");
     assert_eq!(recipe["labels"]["bottle.features"], "tools");
-    // Not bottle-cli's, and what it's built on runs, then.
+    // Not bottle-vm's, and what it's built on runs, then.
     assert!(recipe.get("features").is_none() && recipe.get("entrypoint").is_none());
 }
 

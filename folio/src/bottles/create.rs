@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::bottle_cli::Create;
+use crate::bottle_vm::Create;
 use crate::control::Remote;
 use crate::git::bottle_git;
 use crate::repos::{self, Repo};
@@ -47,7 +47,7 @@ pub struct MountRequest {
     /// Remote specs.
     pub remotes: Vec<String>,
     /// Its objects fetched over its remotes, rather than mounted: for a small repo, so it costs
-    /// the machine no device (a VM has few on x86_64; see bottle-cli's boot).
+    /// the machine no device (a VM has few on x86_64; see bottle-vm's boot).
     pub fetched: bool,
     /// The remote whose branch of the same name the checked-out branch tracks, so `git pull` and
     /// `git push` know where; None: it tracks nothing.
@@ -332,7 +332,7 @@ pub(super) fn run_machine(
             memory_mib: Some(memory_mib(bottle.memory())?),
             cpus: 0,
             disk_gib: bottle.spec.disk_gib(),
-            // What bottle-cli's exec and shell use unless told, and what its ls shows.
+            // What bottle-vm's exec and shell use unless told, and what its ls shows.
             user: Some(USER),
             workdir: Some(bottle.workdir()),
             labels: bottle.spec.labels.clone(),

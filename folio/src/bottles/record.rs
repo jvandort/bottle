@@ -191,7 +191,7 @@ impl Bottle {
         self.mounts.first().map_or(HOME, |m| m.path.as_str())
     }
 
-    /// Its machine's name, as bottle-cli there lists it: the bottle's own.
+    /// Its machine's name, as bottle-vm there lists it: the bottle's own.
     pub fn machine(&self) -> &str {
         &self.name
     }

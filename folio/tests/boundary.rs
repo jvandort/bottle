@@ -1,5 +1,5 @@
-//! folio runs bottle's code by running bottle-cli, never by linking it: folio depends on none of
-//! bottle's crates but bottle-formats, the types of the JSON bottle-cli takes and gives. Libraries
+//! folio runs bottle's code by running bottle-vm, never by linking it: folio depends on none of
+//! bottle's crates but bottle-formats, the types of the JSON bottle-vm takes and gives. Libraries
 //! both use (serde, sha2) are fine.
 
 #[test]
@@ -16,7 +16,7 @@ fn folio_depends_on_none_of_bottles_crates_but_its_formats() {
             let name = line.split(['=', '.', ' ']).next().unwrap_or_default();
             assert!(
                 !name.starts_with("bottle") || name == "bottle-formats",
-                "folio depends on {name}: run bottle-cli instead"
+                "folio depends on {name}: run bottle-vm instead"
             );
         }
     }

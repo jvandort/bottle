@@ -1,4 +1,4 @@
-//! folio serve started as folio starts it, and driven as bottle-cli and folio drive it: what
+//! folio serve started as folio starts it, and driven as bottle-vm and folio drive it: what
 //! serve.rs and credentials.rs test it with.
 
 use std::fs;
@@ -94,7 +94,7 @@ impl Serve {
         );
     }
 
-    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-cli gives it here, to
+    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-vm gives it here, to
     /// carry on.
     pub fn connect(
         &self,
@@ -112,7 +112,7 @@ impl Serve {
         s
     }
 
-    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-cli gives it here; what
+    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-vm gives it here; what
     /// came back.
     #[allow(clippy::too_many_arguments)]
     pub fn flow(
@@ -149,7 +149,7 @@ impl Drop for Serve {
     }
 }
 
-/// A PROXY protocol v2 header, as bottle-cli writes one.
+/// A PROXY protocol v2 header, as bottle-vm writes one.
 pub fn header(
     address: [u8; 4],
     port: u16,

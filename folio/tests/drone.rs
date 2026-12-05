@@ -1,6 +1,6 @@
 //! A drone: a thread's bottle on a runner, its machine answered by folio serve here, through the
 //! forward folio serve keeps to the runner (the stand-in ssh makes one a symlink there to the
-//! socket here). The test is the runner's bottle-cli: it gives the socket the machine's routes name
+//! socket here). The test is the runner's bottle-vm: it gives the socket the machine's routes name
 //! a connection its guest opened, PROXY header and all. And a runner detached to be turned off, and
 //! attached again.
 
@@ -59,7 +59,7 @@ impl Drone {
             .to_string()
     }
 
-    /// A connection from the machine's guest to git.bottle.internal, as bottle-cli there gives it to the
+    /// A connection from the machine's guest to git.bottle.internal, as bottle-vm there gives it to the
     /// socket its routes name, from the machine its PROXY header says (its own, unless `said`);
     /// what came back. One closed unanswered may be reset, if it hadn't read all that was sent.
     fn guest_connects(&self, first: &[u8], said: Option<&str>) -> Vec<u8> {

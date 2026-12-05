@@ -1,6 +1,6 @@
-//! Linux's distribution, built on a Mac: in a Linux VM of this Mac's bottle-cli.
+//! Linux's distribution, built on a Mac: in a Linux VM of this Mac's bottle-vm.
 //!
-//! First this Mac's own distribution (target/dist), whose bottle-cli then builds the builder, an
+//! First this Mac's own distribution (target/dist), whose bottle-vm then builds the builder, an
 //! image of Debian with what `cargo xtask dist` takes on Linux to build for both of Linux's
 //! targets (the `cc` and `rust` features, as a bottle's are installed, and what this repo's own
 //! feature, .folio/feature, says its build needs: the C toolchains, the VM's own and a cross one for
@@ -8,7 +8,7 @@
 //! read-only at /src. There one `cargo xtask dist --target TRIPLE...` builds the distributions
 //! asked for, by one cargo, and each comes out as a tar, over exec, into its directory here.
 //!
-//! The builder's machines and images are bottle-cli's in their own home, target/builder, apart from
+//! The builder's machines and images are bottle-vm's in their own home, target/builder, apart from
 //! bottle's: the machine is kept, stopped, between builds, its disk with cargo's builds and
 //! xtask's downloads (WORK), so the next build builds only what's changed. An image built from
 //! other scripts is a new machine, as is one with other memory or CPUs: $BOTTLE_BUILDER_MEM (MiB,
@@ -48,21 +48,21 @@ const MEM_MIB: &str = "4096";
 pub fn dist(profile: Profile, dists: &[(String, PathBuf)]) -> Result<()> {
     let mac = root().join("target/dist");
     mac_dist(Profile::Dev, &mac)?;
-    let cli = mac.join("bottle-cli");
+    let cli = mac.join("bottle-vm");
     // Its own home, so its images are in its own default store.
     let home = target().join("builder");
-    let bottle_cli = |args: &[&str]| {
+    let bottle_vm = |args: &[&str]| {
         let mut command = Command::new(&cli);
         command.args(args).env("BOTTLE_HOME", &home);
         command
     };
 
     step(&format!("the builder, {DEBIAN} with what builds for Linux"));
-    let debian = last_line(bottle_cli(&["image", "pull", DEBIAN, "--net-direct"]))?;
+    let debian = last_line(bottle_vm(&["image", "pull", DEBIAN, "--net-direct"]))?;
     let recipe = recipe(stem(&debian)?)?;
     let file = home.join("builder.json");
     fs::write(&file, serde_json::to_string_pretty(&recipe).unwrap()).map_err(|e| e.to_string())?;
-    let image = last_line(bottle_cli(&[
+    let image = last_line(bottle_vm(&[
         "image",
         "build",
         file.to_str().unwrap(),
@@ -80,38 +80,38 @@ pub fn dist(profile: Profile, dists: &[(String, PathBuf)]) -> Result<()> {
     // (-cargo: one with cargo's home mounted, not one from before it was.)
     let machine = format!("builder-{}-{mem}m-{cpus}c-cargo", &stem(&image)?[..12]);
     let listed: Vec<bottle_formats::listing::Machine> =
-        serde_json::from_slice(&output(bottle_cli(&["ls", "--json"]))?)
-            .map_err(|e| format!("bottle-cli ls: {e}"))?;
+        serde_json::from_slice(&output(bottle_vm(&["ls", "--json"]))?)
+            .map_err(|e| format!("bottle-vm ls: {e}"))?;
     let machines: Vec<&str> = listed.iter().map(|m| m.name.as_str()).collect();
     for old in machines
         .iter()
         .filter(|name| name.starts_with("builder-") && **name != machine)
     {
-        run(&mut bottle_cli(&["delete", old, "-f"]))?;
+        run(&mut bottle_vm(&["delete", old, "-f"]))?;
     }
     if !machines.contains(&machine.as_str()) {
         let source = format!("{}:{SOURCE}:ro", root().display());
         let cargo = home.join("cargo");
         fs::create_dir_all(&cargo).map_err(|e| format!("{}: {e}", cargo.display()))?;
         let cargo = format!("{}:{CARGO}:rw", cargo.display());
-        run(&mut bottle_cli(&[
+        run(&mut bottle_vm(&[
             "create", &machine, "--image", &image, "--cpus", &cpus, "--mem", &mem, "-v", &source,
             "-v", &cargo,
         ]))?;
     }
-    run(&mut bottle_cli(&["start", &machine, "--net-direct"]))?;
-    let built = build_in(profile, &bottle_cli, &machine, dists);
-    let stopped = run(&mut bottle_cli(&["stop", &machine]));
+    run(&mut bottle_vm(&["start", &machine, "--net-direct"]))?;
+    let built = build_in(profile, &bottle_vm, &machine, dists);
+    let stopped = run(&mut bottle_vm(&["stop", &machine]));
     built.and(stopped)?;
     // The stages the builder's machine isn't made of.
-    run(&mut bottle_cli(&["gc", &image]))
+    run(&mut bottle_vm(&["gc", &image]))
 }
 
 /// One `cargo xtask dist` in the builder, for every target of `dists`; each distribution, out of
 /// it, into its directory.
 fn build_in(
     profile: Profile,
-    bottle_cli: &dyn Fn(&[&str]) -> Command,
+    bottle_vm: &dyn Fn(&[&str]) -> Command,
     machine: &str,
     dists: &[(String, PathBuf)],
 ) -> Result<()> {
@@ -133,7 +133,7 @@ fn build_in(
             "--",
         ];
         args.extend_from_slice(argv);
-        bottle_cli(&args)
+        bottle_vm(&args)
     };
     let targets: String = triples.iter().map(|t| format!(" --target {t}")).collect();
     // Its progress on stderr: stdout is the tars, after.

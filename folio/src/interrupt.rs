@@ -1,7 +1,7 @@
 //! Ctrl-C as a failure, as Java has a thread's interrupt: what folio is doing stops at the next step,
 //! failing with "interrupted", and whatever undoes it on failure runs, as it would for any other.
 //!
-//! The terminal sends SIGINT to folio and to whatever it's running at the time, a bottle-cli or a
+//! The terminal sends SIGINT to folio and to whatever it's running at the time, a bottle-vm or a
 //! git: that one dies of it, and its failure is "interrupted" (check). folio itself only records
 //! it, so a command doesn't die between steps: each step it starts after that is refused (guard),
 //! but for the steps of an undoing (shielded), which run to the end, each in a process group of its

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# What bottle-cli takes and gives as JSON, as Rust types: serde's, nothing else. folio's to depend
+# What bottle-vm takes and gives as JSON, as Rust types: serde's, nothing else. folio's to depend
 # on, as bottle's own crates do (folio/tests/boundary.rs allows it, of bottle's crates, alone).
 [dependencies]
 serde.workspace = true

@@ -4,18 +4,18 @@
 //!
 //! Beside the commands a person types (`folio --help`), it's its own helper, as folio runs it:
 //!
-//!     folio on [--connect-timeout SECONDS] NAME COMMAND [ARG]...   (bottle-cli on a runner)
+//!     folio on [--connect-timeout SECONDS] NAME COMMAND [ARG]...   (bottle-vm on a runner)
 //!     folio serve --control PATH --service NAME=PATH... [--restore]   (folio serve itself)
 //!     folio hook pre-receive|post-receive   (git's, for a push folio serve takes)
 //!
-//! It runs bottle's code only by running bottle-cli: here ($BOTTLE_CLI, else bottle-cli on PATH),
+//! It runs bottle's code only by running bottle-vm: here ($BOTTLE_VM, else bottle-vm on PATH),
 //! for the distributions beside it, and on a runner, over ssh. Its state is in folio's home,
 //! $FOLIO_HOME, else ~/.folio. Its own failures say why on stderr, a line starting `folio: error: `.
 
 mod activity;
 mod advice;
 mod auth;
-mod bottle_cli;
+mod bottle_vm;
 mod bottles;
 mod broker;
 mod builds;
@@ -57,7 +57,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// What this program exits when it fails, as bottle-cli does.
+/// What this program exits when it fails, as bottle-vm does.
 const FAILED: u8 = 255;
 
 fn main() -> ExitCode {

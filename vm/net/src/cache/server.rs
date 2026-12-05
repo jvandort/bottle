@@ -53,7 +53,7 @@ pub(super) struct Server<'a> {
 impl Server<'_> {
     pub(super) fn log(&self, method: &str, path: &str, outcome: &str, status: u16) {
         let (scheme, name) = (self.scheme, self.name);
-        eprintln!("bottle-cli: {method} {scheme}://{name}{path} {outcome} {status}");
+        eprintln!("bottle-vm: {method} {scheme}://{name}{path} {outcome} {status}");
     }
 
     /// Answers one request: whether the connection takes another.

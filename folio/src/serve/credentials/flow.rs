@@ -29,7 +29,7 @@ pub(super) struct Request {
     injected: bool,
 }
 
-/// Is the far end of `stream`, a flow bottle-cli gave here unwrapped, for `injection`'s host.
+/// Is the far end of `stream`, a flow bottle-vm gave here unwrapped, for `injection`'s host.
 pub fn serve(bottle: &Bottle, injection: &Injection, header: &Header, stream: UnixStream) -> Flow {
     let name = header.name.clone().unwrap_or_default();
     let mut served = Flow {
@@ -99,7 +99,7 @@ pub fn serve(bottle: &Bottle, injection: &Injection, header: &Header, stream: Un
     })();
     if let Err(refused) = result {
         served.outcome = refused.outcome.into();
-        // Answered in plain http: bottle-cli wraps it for the bottle, which spoke TLS.
+        // Answered in plain http: bottle-vm wraps it for the bottle, which spoke TLS.
         http::respond_refused(&mut writer, &refused);
     }
     served

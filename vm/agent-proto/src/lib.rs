@@ -468,7 +468,7 @@ pub mod net {
 
 /// What a bottle is given past its disks, as a file (`bottle-agent init --config`), which libkrun
 /// serves from memory in its first root: the kernel's command line has room for only so much.
-/// bottle-cli's boot writes it; the agent, as init, reads it.
+/// bottle-vm's boot writes it; the agent, as init, reads it.
 pub mod init {
     use serde::{Deserialize, Serialize};
 

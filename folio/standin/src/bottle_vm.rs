@@ -1,4 +1,4 @@
-//! bottle-cli, for tests that drive folio: $BOTTLE_CLI is this, linked as `bottle-cli`.
+//! bottle-vm, for tests that drive folio: $BOTTLE_VM is this, linked as `bottle-vm`.
 //!
 //! Its machines, images and every call are in $FAKE_CLI_STATE, a JSON file. A machine is what it
 //! was made with (its arguments, environment, mounts, labels and network policy), its state, and a
@@ -17,10 +17,10 @@
 //! Anything else runs, its paths in the machine made its directory's. An image build records its
 //! recipe and policy, and the image is then built, with the recipe's labels.
 //!
-//! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-cli would: create,
+//! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-vm would: create,
 //! configure, start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
 //! delete for one machine alone as create:NAME, delete:NAME); failures
-//! look like bottle-cli's, `bottle-cli: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
+//! look like bottle-vm's, `bottle-vm: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
 //! $FAKE_CLI_SLOW_SECONDS (default 30), to be interrupted. An exec whose command has
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
 //! 3. One with $FAKE_CLI_CHANGED in it fails as tar does on a file that changes as it reads it,
@@ -106,8 +106,8 @@ impl State {
     }
 }
 
-/// `text`, from `path`, if it's what bottle-cli takes as a `T` (bottle-formats': refused as
-/// bottle-cli would refuse it, a key it doesn't know too); kept as it was given.
+/// `text`, from `path`, if it's what bottle-vm takes as a `T` (bottle-formats': refused as
+/// bottle-vm would refuse it, a key it doesn't know too); kept as it was given.
 fn taken<T: DeserializeOwned>(path: &str, text: &str) -> Result<Value, ExitCode> {
     match serde_json::from_str::<T>(text) {
         Ok(_) => Ok(serde_json::from_str(text).unwrap()),
@@ -115,9 +115,9 @@ fn taken<T: DeserializeOwned>(path: &str, text: &str) -> Result<Value, ExitCode>
     }
 }
 
-/// bottle-cli's own failure.
+/// bottle-vm's own failure.
 fn fail(message: &str) -> ExitCode {
-    eprintln!("bottle-cli: {message}");
+    eprintln!("bottle-vm: {message}");
     ExitCode::from(1)
 }
 
@@ -195,7 +195,7 @@ fn step_of(argv: &[String]) -> &'static str {
 }
 
 pub fn main(args: Vec<String>) -> ExitCode {
-    // Not bottle-cli's: the agent answering, as event() starts it.
+    // Not bottle-vm's: the agent answering, as event() starts it.
     if let [first, socket, machine, from, texts @ ..] = args.as_slice()
         && first == ANSWER
     {
@@ -812,7 +812,7 @@ fn event(machine: &str, command: &[&str]) -> ExitCode {
         );
         let mut answering = Command::new(std::env::current_exe().unwrap());
         answering
-            .arg0("bottle-cli")
+            .arg0("bottle-vm")
             .args([ANSWER, &socket, machine, from])
             .args(answers.split('|'))
             .stdin(Stdio::null())
@@ -850,7 +850,7 @@ fn answer(socket: &str, machine: &str, to: &str, texts: &[String]) {
     }
 }
 
-/// A PROXY protocol v2 header, as bottle-cli's router writes one for a flow from `machine`'s guest
+/// A PROXY protocol v2 header, as bottle-vm's router writes one for a flow from `machine`'s guest
 /// to messages.bottle.internal: its address and port, the name asked for, and the machine.
 fn proxy_header(machine: &str) -> Vec<u8> {
     let mut fields = Vec::new();
@@ -914,7 +914,7 @@ fn run(
     let mut child = match child.spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("bottle-cli: {}: {e}", argv[0]);
+            eprintln!("bottle-vm: {}: {e}", argv[0]);
             return ExitCode::from(127);
         }
     };
@@ -939,7 +939,7 @@ fn side(arg: &str) -> Result<(PathBuf, Option<(String, Paths)>), String> {
         if let Some(machine) = state.machine(name) {
             let machine = machine.clone();
             let paths = Paths::of(name, &machine);
-            // Relative, from its workdir, as bottle-cli's exec runs there.
+            // Relative, from its workdir, as bottle-vm's exec runs there.
             let workdir = machine["workdir"]
                 .as_str()
                 .unwrap_or("/")
@@ -958,7 +958,7 @@ fn side(arg: &str) -> Result<(PathBuf, Option<(String, Paths)>), String> {
     Ok((PathBuf::from(arg), None))
 }
 
-/// As bottle-cli's cp: into DST if it's a directory, else as DST; where it went said, NAME:PATH
+/// As bottle-vm's cp: into DST if it's a directory, else as DST; where it went said, NAME:PATH
 /// (absolute) if it's in a machine.
 fn copy(src: &str, dst: &str) -> ExitCode {
     let result = (|| -> Result<String, String> {

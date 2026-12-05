@@ -1,11 +1,11 @@
 //! What builds a bottle's image: Debian, then the base feature (the bottle contract), then a
-//! bottle's features, each a stage bottle-cli builds from a recipe (bottle_disk::build::Recipe):
+//! bottle's features, each a stage bottle-vm builds from a recipe (bottle_disk::build::Recipe):
 //! a step for what the features install with apt, all at once, then each feature's install.sh, run
 //! in its own directory, the features directory mounted read-only in the build, then its
 //! containerEnv. Every image records what it was built from (its inputs, a hash), so one whose
 //! inputs have changed is rebuilt when next needed; builds.rs builds them.
 //!
-//! What's kept of what bottles download (the HTTP cache bottle-cli keeps): the hosts features name,
+//! What's kept of what bottles download (the HTTP cache bottle-vm keeps): the hosts features name,
 //! and every apt repository an image has, its packages, the .deb files under its URI.
 
 use std::collections::BTreeMap;
@@ -320,7 +320,7 @@ fn split(uri: &str) -> (&str, String, &str) {
 
 /// The shell that installs `repositories` (each with where its key is in the build), adds
 /// `architectures`, then installs `packages`: each repository's key in /etc/apt/keyrings and its sources signed by it; a build's
-/// https repositories answered from bottle-cli's cache, behind the CA in $BOTTLE_BUILD_CA, which
+/// https repositories answered from bottle-vm's cache, behind the CA in $BOTTLE_BUILD_CA, which
 /// apt trusts for their hosts alone, from a file in /run that doesn't stay in the image.
 fn install_script(
     repositories: &[(String, &Repository)],
@@ -450,7 +450,7 @@ pub fn cached_for(features: &[Feature]) -> Vec<Cached> {
 }
 
 /// What a build keeps of what it downloads: every apt repository, Debian's and every feature's, so
-/// every build's policy is the same, and so is the caching CA bottle-cli answers its https ones
+/// every build's policy is the same, and so is the caching CA bottle-vm answers its https ones
 /// with.
 pub fn build_cached() -> Result<Vec<Cached>> {
     let mut repositories = debian();

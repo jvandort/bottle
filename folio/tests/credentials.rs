@@ -1,5 +1,5 @@
 //! `folio-cli serve`'s credentials, end to end: a bottle's request to a credential's host, as
-//! bottle-cli gives it here (its TLS taken off), reaching the host over TLS, with the credential
+//! bottle-vm gives it here (its TLS taken off), reaching the host over TLS, with the credential
 //! where the request presents the stand-in, and never on what the feature forbids. The host is a
 //! TLS server here, with a CA of the test's own, that says what it was sent.
 

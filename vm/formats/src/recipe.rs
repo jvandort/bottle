@@ -1,4 +1,4 @@
-//! What `bottle-cli image build RECIPE` builds: steps run on a stage, making a new one.
+//! What `bottle-vm image build RECIPE` builds: steps run on a stage, making a new one.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<String>,
     /// The image it's built on: a tag in the store, or a stage's name; on nothing if None (and no
-    /// `pull`). Once bottle-cli has it, always the stage's name.
+    /// `pull`). Once bottle-vm has it, always the stage's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// A directory of the host's, read-only in the build's VM at its target, for its steps: what

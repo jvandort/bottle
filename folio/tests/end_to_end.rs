@@ -1,7 +1,7 @@
-//! A real thread, end to end: made by folio, as you make one, on bottle-cli's machines, with folio
+//! A real thread, end to end: made by folio, as you make one, on bottle-vm's machines, with folio
 //! serve answering what its machine routes to it; run in through `folio exec`, and bin/bottle for
-//! its machine. Only where bottle-cli can run VMs, a Mac, and only with `cargo xtask test
-//! --vm` (harness::real_bottle_cli).
+//! its machine. Only where bottle-vm can run VMs, a Mac, and only with `cargo xtask test
+//! --vm` (harness::real_bottle_vm).
 //!
 //! Makes one thread, `e2e`, from a clone of this repo, its spec `tools` and 8G, and deletes it after.
 //! Its BOTTLE_HOME is $BOTTLE_E2E_HOME (default /tmp/bottle-e2e), kept between runs so the images it
@@ -118,7 +118,7 @@ impl Drop for EndToEnd {
 
 #[test]
 fn a_thread_end_to_end() {
-    let Some(cli) = harness::real_bottle_cli() else {
+    let Some(cli) = harness::real_bottle_vm() else {
         return;
     };
     let home = PathBuf::from(
@@ -135,7 +135,7 @@ fn a_thread_end_to_end() {
     let env = vec![
         ("BOTTLE_HOME".to_string(), s(&home)),
         ("FOLIO_HOME".into(), s(&home.join("folio"))),
-        ("BOTTLE_CLI".into(), s(&cli)),
+        ("BOTTLE_VM".into(), s(&cli)),
     ];
     let mut e = EndToEnd {
         env,

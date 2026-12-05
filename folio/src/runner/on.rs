@@ -1,4 +1,4 @@
-//! `on NAME COMMAND...`: bottle-cli's COMMAND there; an image build's recipe and what it mounts sent with it.
+//! `on NAME COMMAND...`: bottle-vm's COMMAND there; an image build's recipe and what it mounts sent with it.
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -12,7 +12,7 @@ use crate::FAILED;
 use super::ssh::Runner;
 use super::{CONNECT_TIMEOUT, DIST, USAGE, other};
 
-/// `on [--connect-timeout SECONDS] NAME COMMAND [ARG]...`: bottle-cli's COMMAND on runner NAME
+/// `on [--connect-timeout SECONDS] NAME COMMAND [ARG]...`: bottle-vm's COMMAND on runner NAME
 /// (see the module's doc): its exit status.
 pub fn on(mut args: impl Iterator<Item = String>) -> ExitCode {
     let mut name = args.next();
@@ -160,7 +160,7 @@ pub(super) fn build_there(
         .collect();
     let script = format!(
         "set -e; d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; tar -xf - -C \"$d\"; \
-         \"$HOME/{DIST}/bottle-cli\" {}",
+         \"$HOME/{DIST}/bottle-vm\" {}",
         quoted.join(" ")
     );
     let mut ssh = runner.ssh(Some(false));

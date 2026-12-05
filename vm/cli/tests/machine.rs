@@ -1,4 +1,4 @@
-//! `bottle-cli machine` end to end, out of a VM: $BOTTLE_BOOT is a stand-in for `bottle-cli boot`
+//! `bottle-vm machine` end to end, out of a VM: $BOTTLE_BOOT is a stand-in for `bottle-vm boot`
 //! (a script, written here) that runs the agent in PID, mount and UTS namespaces of its own on loop
 //! devices, its socket linked to where boot's would be. The image is a store's stage "host", which
 //! the stand-in takes to be this machine's own root.
@@ -110,7 +110,7 @@ impl Fixture {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bottle-cli"))
+        Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
             .args(args)
             .env("BOTTLE_HOME", self.dir.join("home"))
             .env("BOTTLE_BOOT", self.dir.join("boot"))

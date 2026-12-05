@@ -1,4 +1,4 @@
-//! What bottle-cli says of its machines, images and machine with `--json`: `ls`, `status`,
+//! What bottle-vm says of its machines, images and machine with `--json`: `ls`, `status`,
 //! `images`, `info`.
 
 use std::collections::BTreeMap;
@@ -32,14 +32,14 @@ impl fmt::Display for State {
     }
 }
 
-/// `bottle-cli status NAME --json`.
+/// `bottle-vm status NAME --json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub name: String,
     pub state: State,
 }
 
-/// A row of `bottle-cli ls --json`: a machine, and how it was made (None for one whose config
+/// A row of `bottle-vm ls --json`: a machine, and how it was made (None for one whose config
 /// can't be read).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -61,7 +61,7 @@ pub struct Made {
     pub labels: BTreeMap<String, String>,
 }
 
-/// A row of `bottle-cli images --json`: a tag, the stage it names, the stage's disks (bottom
+/// A row of `bottle-vm images --json`: a tag, the stage it names, the stage's disks (bottom
 /// first; none if the stage is gone) and its labels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
@@ -73,7 +73,7 @@ pub struct Image {
     pub labels: BTreeMap<String, String>,
 }
 
-/// `bottle-cli info --json`: the machine bottle-cli runs on, as its VMs can have it.
+/// `bottle-vm info --json`: the machine bottle-vm runs on, as its VMs can have it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub memory_mib: u64,

@@ -1,10 +1,10 @@
 #!/bin/sh
-# The dev shim: bottle-cli from this checkout, built first if its sources have changed since it was
-# (libexec/bottle-build, with every runner's), then run with these arguments; or the one $BOTTLE_CLI
+# The dev shim: bottle-vm from this checkout, built first if its sources have changed since it was
+# (libexec/bottle-build, with every runner's), then run with these arguments; or the one $BOTTLE_VM
 # names, as it is.
 set -eu
-if [ -n "${BOTTLE_CLI:-}" ]; then
-  exec "$BOTTLE_CLI" "$@"
+if [ -n "${BOTTLE_VM:-}" ]; then
+  exec "$BOTTLE_VM" "$@"
 fi
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
 self=$0
@@ -14,4 +14,4 @@ while [ -L "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
 "$root/libexec/bottle-build"
-exec "$root/target/dist/bottle-cli" "$@"
+exec "$root/target/dist/bottle-vm" "$@"

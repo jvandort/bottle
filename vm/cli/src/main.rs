@@ -1,6 +1,6 @@
-//! bottle-cli: this machine's machines, libkrun VMs, kept, started and stopped by name
+//! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name
 //! (machine.rs), and the images they boot (build.rs). `boot`, a machine's VM, is its own process.
-//! Another machine's are its bottle-cli's, there: whoever reaches it runs that (folio does, over
+//! Another machine's are its bottle-vm's, there: whoever reaches it runs that (folio does, over
 //! ssh). Its state is in $BOTTLE_HOME, else ~/.bottle (home).
 
 use std::process::ExitCode;
@@ -13,7 +13,7 @@ mod libkrun;
 mod machine;
 mod upkeep;
 
-/// A failure of bottle-cli's own, not a command's: as ssh has it.
+/// A failure of bottle-vm's own, not a command's: as ssh has it.
 const FAILED: u8 = 255;
 
 /// How long a VM gets to start answering.
@@ -49,16 +49,16 @@ fn main() -> ExitCode {
 /// Says what's wrong with the command line of one of its own processes (`boot`, `exec --socket`),
 /// and how that goes.
 fn own_usage_error(problem: &str, usage: &str) -> ExitCode {
-    eprintln!("bottle-cli: {problem}");
-    eprintln!("usage: bottle-cli {usage}");
+    eprintln!("bottle-vm: {problem}");
+    eprintln!("usage: bottle-vm {usage}");
     ExitCode::from(FAILED)
 }
 
 /// Says what's wrong with the command line, and how it goes.
 fn usage_error(problem: &str) -> ExitCode {
-    eprintln!("bottle-cli: {problem}");
-    eprintln!("usage: bottle-cli {}", machine::USAGE);
-    eprintln!("   or: bottle-cli {}", build::USAGE);
+    eprintln!("bottle-vm: {problem}");
+    eprintln!("usage: bottle-vm {}", machine::USAGE);
+    eprintln!("   or: bottle-vm {}", build::USAGE);
     ExitCode::from(FAILED)
 }
 

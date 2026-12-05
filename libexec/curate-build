@@ -2,7 +2,7 @@
 # curate from this checkout (target/release/curate), built if its sources have changed since it was.
 # Whether they have is a hash of their contents and names, without starting cargo, against the one
 # its last build left beside it (target/release/.curate-sources), as libexec/bottle-build does
-# bottle-cli's. A build is `cargo build`, its progress on stderr, and leaves the hash once it's done.
+# bottle-vm's. A build is `cargo build`, its progress on stderr, and leaves the hash once it's done.
 #
 #   curate-build
 set -eu

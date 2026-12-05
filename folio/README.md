@@ -262,17 +262,17 @@ A runner needs:
   Keychain (`ssh-add --apple-use-keychain`, `UseKeychain yes`), since folio
   runs ssh in batch mode
 
-Nothing else, and no root: folio copies bottle-cli there, the build for the
-runner's architecture that comes with the bottle-cli it runs here (static, so
+Nothing else, and no root: folio copies bottle-vm there, the build for the
+runner's architecture that comes with the bottle-vm it runs here (static, so
 it runs on any distribution), and runs it over ssh. It's all a runner has of
 bottle. (Untested on a real runner yet.)
 
 - **`folio runner add RUNNER --ssh DESTINATION`** checks a machine and adds
   it under that name. `DESTINATION` is what you'd give ssh: a `Host` from
   `~/.ssh/config`, or `user@host`. It says what the machine lacks that folio
-  can't set up itself, and copies bottle-cli over. Before each use of the
+  can't set up itself, and copies bottle-vm over. Before each use of the
   runner, what differs of it is copied again, file by file: each file's
-  sha256, from the manifest bottle-cli's build wrote beside it, against what
+  sha256, from the manifest bottle-vm's build wrote beside it, against what
   the runner's `sha256sum` says of its copy, and only the files that differ
   are sent.
 - **`folio runner ls`** lists them: each one's state (attached, or detached
@@ -301,17 +301,17 @@ bottle. (Untested on a real runner yet.)
 - **`folio runner rm RUNNER`** forgets a runner folio has no bottles on.
   Nothing on the machine is touched.
 
-Runners are listed in `~/.folio/runners.json`. On a runner, bottle-cli keeps
+Runners are listed in `~/.folio/runners.json`. On a runner, bottle-vm keeps
 everything of its own in `~/.bottle`: its distribution (`~/.bottle/dist`),
 the images built there, the machines and the HTTP cache; and folio keeps a
 bare mirror there of each repo its bottles use, in `~/.folio/git`, which your
 Mac pushes into as a drone is made, so its checkout borrows objects from the
-runner's disk. A drone's machine is its runner's bottle-cli's, by its own
+runner's disk. A drone's machine is its runner's bottle-vm's, by its own
 name there (`bottle ls` here lists only this machine's).
 
 A drone works as a local bottle does, with these differences:
 
-- **Its connections are decided on the runner**, by bottle-cli there and its
+- **Its connections are decided on the runner**, by bottle-vm there and its
   machine's policy, so public destinations go straight from the runner, and
   "private" means the runner's network: a drone doesn't get your Mac's VPN
   routes. DNS is the runner's. The cached hosts are answered on the runner.
@@ -444,7 +444,7 @@ a Develocity user without administrative permissions.
 
 Tools in the bottle talk to those hosts over HTTPS as usual. TLS is opaque, so
 for those hosts only, the bottle's machine routes the connection to folio serve:
-bottle-cli, which carries the machine's connections, completes the bottle's TLS
+bottle-vm, which carries the machine's connections, completes the bottle's TLS
 handshake with a certificate from the machine's **CA**, and gives folio serve the
 plain request, after a PROXY protocol header saying where it was going and
 from which machine. folio serve attaches the credential and makes its own verified
@@ -453,7 +453,7 @@ it was headed, untouched. The host is also reachable when it's a private
 address, since configuring it is what naming it means; nothing else about that
 host opens up.
 
-The machine's CA, and what it may answer for, are bottle-cli's: see bottle's README, "A machine's network".
+The machine's CA, and what it may answer for, are bottle-vm's: see bottle's README, "A machine's network".
 
 A CLI doesn't know its token is being attached for it, and usually won't make a
 request until it thinks it's logged in, so a bottle gets a **stand-in**: a fake
@@ -706,7 +706,7 @@ too. Bottle doesn't start it: start both. The two may push into the same
 namespaces, as two people share a branch: a push that lost a race is refused,
 not lost.
 
-bottle-cli keeps its state (machines, images, the HTTP cache) in
+bottle-vm keeps its state (machines, images, the HTTP cache) in
 `~/.bottle`, and folio its own (threads, bottles' records, runners) in `~/.folio`; `BOTTLE_HOME` and `FOLIO_HOME`
 name others.
 
@@ -824,7 +824,7 @@ cargo xtask test -- -p folio
 ```
 
 folio is a Rust program (this directory, in bottle's Cargo workspace; `bin/folio` builds and runs it from a
-checkout). It runs bottle's code only by running bottle-cli, never by linking bottle's crates
+checkout). It runs bottle's code only by running bottle-vm, never by linking bottle's crates
 (`tests/boundary.rs` checks). What a thread is, is `src/threads.rs`'s; its bottle,
 `src/bottles.rs`'s, through `src/engine.rs`; what you type, `src/cli.rs`'s; folio
 serve, `src/serve/`'s; features, `src/features.rs`'s (which says what a feature's
@@ -838,17 +838,17 @@ with a repo to work in and a folio home of its own (so a folio serve of its own)
 stand-ins for what folio runs, in `standin/` (folio-standin, one program that's each by the name
 it's run as):
 
-- **bottle-cli**: its machines are directories, where what runs in a machine runs, its repos,
+- **bottle-vm**: its machines are directories, where what runs in a machine runs, its repos,
   home and mounts that directory's, so a thread's workspace is a real checkout, and a pause and
-  resume real snapshots of it; what bottle-cli did is in a JSON file a test reads.
+  resume real snapshots of it; what bottle-vm did is in a JSON file a test reads.
 - **ssh**: a runner is a home on this machine, each command run there, a forward a symlink, so a
   thread's bottle on a runner is tested end to end (`drone.rs`).
 - **security**: the Keychain, as files.
 
-On a Mac, `cargo xtask test --vm` adds two that run real machines, on this checkout's bottle-cli
+On a Mac, `cargo xtask test --vm` adds two that run real machines, on this checkout's bottle-vm
 (its distribution, built first), and take minutes the first time, while they pull and build images:
 
-- `tests/krun_contract.rs`: what folio relies on bottle-cli for, asked as folio asks it.
-  Run it after changing bottle-cli, the agent or libkrun.
+- `tests/krun_contract.rs`: what folio relies on bottle-vm for, asked as folio asks it.
+  Run it after changing bottle-vm, the agent or libkrun.
 - `tests/end_to_end.rs`: a real thread, made and used through folio and `bin/bottle`, in its
   own `BOTTLE_HOME` (`BOTTLE_E2E_HOME`, default `/tmp/bottle-e2e`).

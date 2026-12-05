@@ -1,7 +1,7 @@
-//! `bottle-cli cp SRC DST`: a file or a directory copied into, out of, or between machines, as
+//! `bottle-vm cp SRC DST`: a file or a directory copied into, out of, or between machines, as
 //! cp -r would: into DST if it's a directory, else as DST. MACHINE:PATH is a path in that machine
 //! (a relative one from its workdir, as `exec` runs there); `-` is a tar of it on stdin (SRC) or
-//! stdout (DST), as another's cp makes or takes it (another machine's bottle-cli's, over ssh); any
+//! stdout (DST), as another's cp makes or takes it (another machine's bottle-vm's, over ssh); any
 //! other is a path here. One side at least is in a machine, or `-`. A shorthand, as `shell` is,
 //! for what `exec` does: a tar, packed by tar on one side and unpacked by it on the other, by way
 //! of this machine.
@@ -85,7 +85,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("bottle-cli: {e}");
+            eprintln!("bottle-vm: {e}");
             ExitCode::from(FAILED)
         }
     }

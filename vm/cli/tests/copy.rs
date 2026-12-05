@@ -1,4 +1,4 @@
-//! `bottle-cli cp`, end to end, out of a VM and without root: a machine's boot is a stand-in running
+//! `bottle-vm cp`, end to end, out of a VM and without root: a machine's boot is a stand-in running
 //! bottle-agent on the machine's socket, so exec, which cp is a shorthand for, reaches it.
 //!
 //! Linux only: bottle-agent is Linux's.
@@ -47,7 +47,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-vm"));
         command.args(args).envs(self.env());
         command
     }

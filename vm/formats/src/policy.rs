@@ -1,4 +1,4 @@
-//! A machine's network policy (`bottle-cli create --network FILE`, kept as its network.json): which
+//! A machine's network policy (`bottle-vm create --network FILE`, kept as its network.json): which
 //! hosts' downloads are kept on the host, which connections a service on the host answers (routes,
 //! each to a unix socket), and the private addresses the bottle may reach by name.
 

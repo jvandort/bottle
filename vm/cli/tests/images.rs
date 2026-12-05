@@ -1,4 +1,4 @@
-//! `bottle-cli image tag|rm`, `images` and `gc` end to end, on a store of stages made here: none
+//! `bottle-vm image tag|rm`, `images` and `gc` end to end, on a store of stages made here: none
 //! of them needs a VM (`image build` does; see bottle-disk's tests and the e2e ones).
 
 use std::fs;
@@ -29,7 +29,7 @@ impl Store {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bottle-cli"))
+        Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
             .args(args)
             .env("BOTTLE_HOME", &self.home)
             .env_remove("BOTTLE_MKE2FS")

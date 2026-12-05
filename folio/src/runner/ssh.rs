@@ -127,16 +127,16 @@ impl Runner {
         ssh
     }
 
-    /// bottle-cli there, with `args`.
+    /// bottle-vm there, with `args`.
     pub(super) fn cli(&self, args: &[String], tty: Option<bool>) -> Command {
         let mut ssh = self.ssh(tty);
         let quoted: Vec<String> = args.iter().map(|a| crate::shell::quote(a)).collect();
-        ssh.arg(format!("\"$HOME/{DIST}/bottle-cli\" {}", quoted.join(" ")));
+        ssh.arg(format!("\"$HOME/{DIST}/bottle-vm\" {}", quoted.join(" ")));
         ssh
     }
 
     /// `script` run in its shell, `input` its stdin: refused as unreachable if ssh couldn't get
-    /// there. bottle-cli's own failures exit 255 too, told apart by what it says.
+    /// there. bottle-vm's own failures exit 255 too, told apart by what it says.
     pub(super) fn run(&self, script: &str, input: Option<&[u8]>) -> io::Result<Output> {
         let mut ssh = self.ssh(Some(false));
         ssh.arg(script)
@@ -164,9 +164,9 @@ impl Runner {
     }
 
     /// Refused as unreachable if what exited `code`, having said `said`, was ssh failing to get
-    /// there, not bottle-cli there failing.
+    /// there, not bottle-vm there failing.
     pub(super) fn reached_by(&self, code: Option<i32>, said: &[&str]) -> io::Result<()> {
-        if code != Some(SSH_FAILED) || said.iter().any(|l| l.starts_with("bottle-cli: ")) {
+        if code != Some(SSH_FAILED) || said.iter().any(|l| l.starts_with("bottle-vm: ")) {
             return Ok(());
         }
         let mut why = said.last().copied().unwrap_or("ssh failed").to_string();
@@ -183,7 +183,7 @@ impl Runner {
         )))
     }
 
-    /// bottle-cli there, the build for its architecture of the one here: what differs of it copied
+    /// bottle-vm there, the build for its architecture of the one here: what differs of it copied
     /// over, file by file, by each file's sha256: that distribution's manifest (MANIFEST) against
     /// what sha256sum says of the runner's copy.
     /// Where it's recorded that the runner's distribution was found current, on the shared
@@ -247,7 +247,7 @@ impl Runner {
             "aarch64" => "aarch64-unknown-linux-musl",
             _ => {
                 return Err(other(format!(
-                    "runner {} is {}: bottle-cli is built for x86_64 and arm64",
+                    "runner {} is {}: bottle-vm is built for x86_64 and arm64",
                     self.name,
                     if arch.is_empty() { "unknown" } else { &arch }
                 )));
@@ -258,7 +258,7 @@ impl Runner {
             .map(|listed| sums(listed.lines()))
             .map_err(|_| {
                 other(format!(
-                    "this bottle-cli has no distribution for {target} (in {}) to copy to runner {}",
+                    "this bottle-vm has no distribution for {target} (in {}) to copy to runner {}",
                     dist.display(),
                     self.name
                 ))
@@ -324,7 +324,7 @@ impl Runner {
         )?;
         if !copied.status.success() {
             return Err(other(format!(
-                "copying bottle-cli to runner {} failed: {}",
+                "copying bottle-vm to runner {} failed: {}",
                 self.name,
                 String::from_utf8_lossy(&copied.stderr).trim()
             )));

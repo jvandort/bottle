@@ -6,7 +6,7 @@
 //! whatever parts exist, so it also cleans up a bottle that was left half-made.
 //!
 //! Each bottle has:
-//!   - a machine, <name> (see bottle_cli.rs), with each of its mounts' repos' objects mounted
+//!   - a machine, <name> (see bottle_vm.rs), with each of its mounts' repos' objects mounted
 //!     read-only, and the network policy it decides its connections by (network), which routes
 //!     some to folio serve: its services (git: each mount's git remotes, at git.bottle.internal;
 //!     messages; the bottles running), ssh to bottles, and its credentials' hosts (see
@@ -54,7 +54,7 @@ const CONTEXT_FILE: &str = "BOTTLE.md";
 const ORIGIN: &str = "origin";
 /// The version of the policy network() makes: 1, its routes to folio serve's one socket; 2, folio
 /// serve's, by service; 3, on a runner, to folio serve's forwarded there (services_sockets), not
-/// bottle-cli's; 4, a socket for each service, git, messages and the bottles routed by their names
+/// bottle-vm's; 4, a socket for each service, git, messages and the bottles routed by their names
 /// under bottle.internal (bottle.host's paths before). A bottle given 4 has its names and remotes
 /// pointed there again (machine.rs's ensure_running).
 const NETWORK: u32 = 4;

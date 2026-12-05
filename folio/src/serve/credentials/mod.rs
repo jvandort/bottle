@@ -4,7 +4,7 @@
 //! A feature declares which hosts its credential belongs to (features.rs's doc says how); folio
 //! serve reads the credential when a bottle is bound, from its properties file's line for the host,
 //! else the Keychain, so it goes no further than here. For those hosts and ports a bottle's machine
-//! routes its connections here, bottle-cli completing the TLS handshake with a certificate from the
+//! routes its connections here, bottle-vm completing the TLS handshake with a certificate from the
 //! machine's CA, which the bottle trusts for its credentials' and cached hosts alone; folio serve
 //! reads each request and sends it on over its own verified TLS connection, to the addresses the
 //! host's name leads to (never the one the bottle chose), private ones included but never this
@@ -32,7 +32,7 @@ use crate::auth::{self, STANDIN, destination};
 use crate::features::{self, Credential, Rewrite};
 use crate::routes::Route;
 
-/// The credentials service: a bottle's flow to one of its credentials' hosts, over TLS bottle-cli
+/// The credentials service: a bottle's flow to one of its credentials' hosts, over TLS bottle-vm
 /// took off, with that credential put in.
 pub struct Credentials;
 

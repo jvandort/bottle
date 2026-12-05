@@ -1,7 +1,7 @@
 //! Embeds the agent bottle's VMs run, if $BOTTLE_EMBED_AGENT_<TARGET> (the target's triple, its
 //! dashes underscores, as cc's CC_<TARGET>: one cargo builds for several targets, each with its
 //! own agent), or else $BOTTLE_EMBED_AGENT, names one (a static Linux build of bottle-agent, as
-//! `cargo xtask dist` makes): boot then serves it from bottle-cli's own bytes. Without it, boot
+//! `cargo xtask dist` makes): boot then serves it from bottle-vm's own bytes. Without it, boot
 //! reads the agent from a file (see boot.rs).
 
 use std::env;

@@ -1,4 +1,4 @@
-//! `bottle-cli exec` end to end, against the agent listening on a unix socket.
+//! `bottle-vm exec` end to end, against the agent listening on a unix socket.
 //!
 //! The agent is another package's binary, which cargo doesn't hand a test: it's built here (cargo
 //! does nothing if it's up to date), and found beside this test's own profile directory.
@@ -49,7 +49,7 @@ impl Agent {
     fn start_with(open_files: Option<u64>) -> Agent {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "bottle-cli-test-{}-{}",
+            "bottle-vm-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
@@ -84,9 +84,9 @@ impl Agent {
         self.dir.join("exec.sock")
     }
 
-    /// `bottle-cli exec`, for this agent, with `args` after the socket.
+    /// `bottle-vm exec`, for this agent, with `args` after the socket.
     fn exec(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-vm"));
         command
             .arg("exec")
             .arg("--socket")
@@ -185,24 +185,24 @@ fn exits_255_saying_why_when_the_command_cant_run() {
     let out = agent.output(&["/no/such/program"], b"");
     assert_eq!(out.status.code(), Some(255));
     assert!(
-        text(&out.stderr).starts_with("bottle-cli: /no/such/program: "),
+        text(&out.stderr).starts_with("bottle-vm: /no/such/program: "),
         "{}",
         text(&out.stderr)
     );
 
-    let out = Command::new(env!("CARGO_BIN_EXE_bottle-cli"))
+    let out = Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
         .args(["exec", "--socket", "/no/such/socket", "true"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(255));
-    assert!(text(&out.stderr).starts_with("bottle-cli: "));
+    assert!(text(&out.stderr).starts_with("bottle-vm: "));
 
-    let out = Command::new(env!("CARGO_BIN_EXE_bottle-cli"))
+    let out = Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
         .args(["exec", "--socket", "/s"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(255));
-    assert!(text(&out.stderr).contains("bottle-cli exec --socket SOCKET"));
+    assert!(text(&out.stderr).contains("bottle-vm exec --socket SOCKET"));
 }
 
 #[test]
@@ -245,8 +245,8 @@ fn read_until(r: &mut impl Read, seen: &mut Vec<u8>, wanted: &str) {
     }
 }
 
-/// A terminal, as a person would run bottle-cli in: its master side for the test, and the side
-/// bottle-cli gets.
+/// A terminal, as a person would run bottle-vm in: its master side for the test, and the side
+/// bottle-vm gets.
 fn terminal(rows: u16, cols: u16) -> (OwnedFd, OwnedFd) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
@@ -290,7 +290,7 @@ fn has_none(fd: &OwnedFd, modes: LocalModes) -> bool {
 }
 
 /// The terminal on stdin made the controlling terminal of a session of its own, as a person's
-/// shell has it: bottle-cli's own.
+/// shell has it: bottle-vm's own.
 fn in_terminal(command: &mut Command) {
     // SAFETY: setsid and TIOCSCTTY between fork and exec, system calls with no allocation.
     unsafe {
@@ -322,7 +322,7 @@ fn gives_the_command_this_terminal_raw_and_sized_and_sets_it_back() {
     // Raw while the command runs: typing goes to it as it is.
     assert!(has_none(&slave, LocalModes::ICANON | LocalModes::ECHO));
 
-    // Bottle-cli, in the foreground, gets SIGWINCH.
+    // Bottle-vm, in the foreground, gets SIGWINCH.
     resize(&master, 40, 120);
     thread::sleep(Duration::from_millis(300));
     screen.write_all(b"go\r").unwrap();

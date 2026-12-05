@@ -27,7 +27,7 @@ pub(super) const KERNEL_X86_64_SIZE: usize = 0x16b_0000;
 /// The kernel for `arch`, into `out`, by way of `cache`.
 pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
     fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    // What an older dist had beside bottle-cli, which libkrun loaded.
+    // What an older dist had beside bottle-vm, which libkrun loaded.
     let _ = fs::remove_file(out.join("libkrunfw.so.5"));
     match arch {
         "aarch64" => {

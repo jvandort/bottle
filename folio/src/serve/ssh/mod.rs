@@ -1,5 +1,5 @@
 //! The ssh service: ssh to the bottles a bottle may reach: a flow to port 22 of an address it was granted is joined
-//! to `sshd -i` in the bottle granted there, run by bottle-cli's exec as root, wherever that bottle
+//! to `sshd -i` in the bottle granted there, run by bottle-vm's exec as root, wherever that bottle
 //! runs (here, or on a runner, through folio-cli on), until sshd is done. Only ever that: an address
 //! granted to nothing, or to a bottle gone or made again since, reaches nothing.
 

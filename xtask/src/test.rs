@@ -4,22 +4,22 @@
 //!
 //! `cargo test` alone runs the tests that need nothing but their own package (once libkrun's made:
 //! see libkrun.rs; this makes it first). The others run another
-//! package's program, which cargo doesn't hand a test: they're the `integration` feature's (bottle-cli's,
+//! package's program, which cargo doesn't hand a test: they're the `integration` feature's (bottle-vm's,
 //! bottle-disk's and folio's), and this builds those programs, as whoever runs it, and gives them
 //! to the tests by their paths, in XTASK_* variables:
 //!
 //! ```text
-//! XTASK_BOTTLE_AGENT        bottle-agent, for this machine (the agent as a process: bottle-cli's
+//! XTASK_BOTTLE_AGENT        bottle-agent, for this machine (the agent as a process: bottle-vm's
 //!                           exec, copy and machine tests; folio's runner)
-//! XTASK_BOTTLE_CLI          bottle-cli (folio's runner)
+//! XTASK_BOTTLE_VM          bottle-vm (folio's runner)
 //! XTASK_FOLIO               folio (folio's own tests that run it as another program would)
-//! XTASK_FOLIO_STANDIN       folio-standin (folio's tests: bottle-cli, ssh and `security` stood in for)
+//! XTASK_FOLIO_STANDIN       folio-standin (folio's tests: bottle-vm, ssh and `security` stood in for)
 //! XTASK_MKE2FS              mke2fs, for this machine, from the e2fsprogs a distribution ships (see
-//!                           mke2fs.rs): what bottle-cli makes disks with (its copy test; folio's
+//!                           mke2fs.rs): what bottle-vm makes disks with (its copy test; folio's
 //!                           runner). Built once, with this machine's cc and make
 //! XTASK_BOTTLE_GUEST_AGENT  with --root, on Linux: bottle-agent as a VM gets it, a static build
 //!                           (bottle-disk's build)
-//! XTASK_VM_BOTTLE_CLI       with --vm, on a Mac: this checkout's distribution's bottle-cli, for
+//! XTASK_VM_BOTTLE_VM       with --vm, on a Mac: this checkout's distribution's bottle-vm, for
 //!                           folio's tests with real VMs (krun_contract, end_to_end); minutes, the
 //!                           first time
 //! ```
@@ -36,7 +36,7 @@ use std::process::Command;
 use crate::{Profile, Result, cargo, dist, libkrun, mke2fs, root, step, target};
 
 /// The packages with an `integration` feature.
-const INTEGRATION: [&str; 3] = ["bottle-cli", "bottle-disk", "folio"];
+const INTEGRATION: [&str; 3] = ["bottle-vm", "bottle-disk", "folio"];
 
 pub fn test(args: &[String]) -> Result<()> {
     let (mut as_root, mut vm) = (false, false);
@@ -59,7 +59,7 @@ pub fn test(args: &[String]) -> Result<()> {
         return Err("--root is Linux's: the tests that need root are Linux's".into());
     }
     if vm && !cfg!(target_os = "macos") {
-        return Err("--vm is a Mac's: its bottle-cli runs the VMs".into());
+        return Err("--vm is a Mac's: its bottle-vm runs the VMs".into());
     }
 
     libkrun()?;
@@ -70,7 +70,7 @@ pub fn test(args: &[String]) -> Result<()> {
             "-p",
             "bottle-agent",
             "-p",
-            "bottle-cli",
+            "bottle-vm",
             "-p",
             "folio",
             "-p",
@@ -84,7 +84,7 @@ pub fn test(args: &[String]) -> Result<()> {
             "XTASK_BOTTLE_AGENT".into(),
             debug.join("bottle-agent").into(),
         ),
-        ("XTASK_BOTTLE_CLI".into(), debug.join("bottle-cli").into()),
+        ("XTASK_BOTTLE_VM".into(), debug.join("bottle-vm").into()),
         ("XTASK_FOLIO".into(), debug.join("folio").into()),
         (
             "XTASK_FOLIO_STANDIN".into(),
@@ -114,8 +114,8 @@ pub fn test(args: &[String]) -> Result<()> {
     if vm {
         dist(Profile::Dev, vec![], None)?;
         env.push((
-            "XTASK_VM_BOTTLE_CLI".into(),
-            target().join("dist").join("bottle-cli").into(),
+            "XTASK_VM_BOTTLE_VM".into(),
+            target().join("dist").join("bottle-vm").into(),
         ));
     }
 

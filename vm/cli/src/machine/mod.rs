@@ -1,19 +1,19 @@
-//! bottle-cli's machines: bottles' VMs, kept: made once, started and stopped any number of times,
+//! bottle-vm's machines: bottles' VMs, kept: made once, started and stopped any number of times,
 //! their disks kept between. By name, each command's first argument:
 //!
-//!     bottle-cli create NAME --image IMAGE [--cpus N] [--mem MIB] [--storage GIB]
+//!     bottle-vm create NAME --image IMAGE [--cpus N] [--mem MIB] [--storage GIB]
 //!                       [-v SOURCE:TARGET[:ro|:rw]]... [-e NAME=VALUE]... [--user USER]
 //!                       [--workdir DIR] [--label NAME=VALUE]... [--network FILE|-]
-//!     bottle-cli start NAME [--net-direct]
-//!     bottle-cli stop NAME
-//!     bottle-cli status NAME [--json]
-//!     bottle-cli exec NAME [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
-//!     bottle-cli shell NAME
-//!     bottle-cli configure NAME --network FILE|-
-//!     bottle-cli rename NAME NEW
-//!     bottle-cli delete NAME [-f]
-//!     bottle-cli ls [--json]
-//!     bottle-cli info [--json]
+//!     bottle-vm start NAME [--net-direct]
+//!     bottle-vm stop NAME
+//!     bottle-vm status NAME [--json]
+//!     bottle-vm exec NAME [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
+//!     bottle-vm shell NAME
+//!     bottle-vm configure NAME --network FILE|-
+//!     bottle-vm rename NAME NEW
+//!     bottle-vm delete NAME [-f]
+//!     bottle-vm ls [--json]
+//!     bottle-vm info [--json]
 //!
 //! IMAGE is a tag in the store ($BOTTLE_HOME/stages, see build.rs), or a stage's disk
 //! (as `image build` prints them, the last): the image is it and the stages below it; its
@@ -21,7 +21,7 @@
 //! command, is started at each start. Mounts are read-only, unless one says :rw. A machine is a
 //! directory, $BOTTLE_HOME/krun/machines/NAME: its config, its own disk (sparse, --storage GIB at
 //! most), and, while it runs, its pid, its agent's socket and its console's log. Started, it runs
-//! in the background, as `bottle-cli boot` ($BOTTLE_BOOT instead, a program taking boot's
+//! in the background, as `bottle-vm boot` ($BOTTLE_BOOT instead, a program taking boot's
 //! arguments, to try this without VMs); start returns once its agent answers. Its network is the
 //! policy it was made with (--network: kept as its network.json, see bottle-net's policy),
 //! every connection decided by it, cached and routed hosts' TLS answered with its own caching CA,
@@ -136,7 +136,7 @@ fn done(result: io::Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("bottle-cli: {e}");
+            eprintln!("bottle-vm: {e}");
             ExitCode::from(FAILED)
         }
     }

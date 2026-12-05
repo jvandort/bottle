@@ -1,5 +1,5 @@
 //! Threads: started, attached to, listed, deleted and configured, as a person does each, on the
-//! stand-in bottle-cli.
+//! stand-in bottle-vm.
 
 mod harness;
 

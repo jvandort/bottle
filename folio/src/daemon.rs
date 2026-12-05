@@ -1,7 +1,7 @@
 //! folio serve, as folio talks to it: on its control socket in folio's home, a JSON line per
 //! request (serve/mod.rs says what it answers). bind() has it answer a bottle's machine (starting it,
 //! if it isn't running), release() stops that, and start() and stop() are `folio serve start` and
-//! `stop`. bottle-cli decides a bottle's connections itself, by the policy its machine was made with
+//! `stop`. bottle-vm decides a bottle's connections itself, by the policy its machine was made with
 //! (services::network), and gives folio serve the ones that policy routes to it, on a socket per
 //! service (services_sockets).
 //!
@@ -348,7 +348,7 @@ fn launch(restore: Restore, background: bool) -> Result<Child, String> {
         .map(|bind| Request::Bind(Box::new(bind)))
         .collect();
     let restore = serde_json::to_string(&restore).unwrap();
-    let mut command = Command::new(crate::bottle_cli::me());
+    let mut command = Command::new(crate::bottle_vm::me());
     command
         .args(["serve", "--control"])
         .arg(control())
@@ -361,7 +361,7 @@ fn launch(restore: Restore, background: bool) -> Result<Child, String> {
     command
         .env("FOLIO_HOME", crate::home())
         .env("FOLIO_FEATURES", crate::features::dir())
-        .env("BOTTLE_CLI", crate::bottle_cli::binary())
+        .env("BOTTLE_VM", crate::bottle_vm::binary())
         .stdin(Stdio::piped());
     if background {
         let log = crate::log::open(LOG).map_err(|e| format!("{}: {e}", log_path().display()))?;

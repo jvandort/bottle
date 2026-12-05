@@ -8,7 +8,7 @@
 #     `bottle delete`'s check for unpushed work
 #   - sshd, for IDEs
 #   - ca-certificates, so the entrypoint can trust the machine's CA, which
-#     bottle-cli gives at /run/bottle/ca.crt, when the bottle starts;
+#     bottle-vm gives at /run/bottle/ca.crt, when the bottle starts;
 #     NODE_EXTRA_CA_CERTS points at the store's bundle, so Node tools (Claude
 #     Code among them) trust it too
 # bottle verifies it whenever a bottle starts (CONTRACT in folio/folio/bottle/bottles.py);

@@ -103,7 +103,7 @@ pub fn serve(listener: UnixListener, network: Option<Network>) -> io::Result<()>
                     Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::ENOBUFS)
                 ) =>
             {
-                eprintln!("bottle-cli: the bottle's network: {e}; waiting");
+                eprintln!("bottle-vm: the bottle's network: {e}; waiting");
                 thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -117,7 +117,7 @@ pub fn serve(listener: UnixListener, network: Option<Network>) -> io::Result<()>
                     e.kind(),
                     io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
                 ) {
-                    eprintln!("bottle-cli: the bottle's network: {e}");
+                    eprintln!("bottle-vm: the bottle's network: {e}");
                 }
             }
         });
@@ -202,7 +202,7 @@ fn connect(mut conn: UnixStream, to: SocketAddr, network: Option<&Network>) -> i
             let ctx = network.cache();
             if !plain && !ctx.terminates(&name) {
                 eprintln!(
-                    "bottle-cli: {name} is cached, but {} has no caching CA for it: not cached",
+                    "bottle-vm: {name} is cached, but {} has no caching CA for it: not cached",
                     network.machine.as_deref().unwrap_or("this machine")
                 );
                 return direct(conn, to, &first);
@@ -216,7 +216,7 @@ fn connect(mut conn: UnixStream, to: SocketAddr, network: Option<&Network>) -> i
         Local::Deny | Local::Unread => {
             let name = crate::policy::name_in(&first);
             eprintln!(
-                "bottle-cli: refused {to}{}: not allowed",
+                "bottle-vm: refused {to}{}: not allowed",
                 name.map_or(String::new(), |n| format!(" ({n})"))
             );
             refuse(conn)
@@ -257,7 +257,7 @@ fn route(
         match name.as_deref().filter(|n| ctx.terminates(n)) {
             Some(n) => Some(ctx.server_config(n)?),
             None => {
-                eprintln!("bottle-cli: refused {described}: no certificate for it to be routed");
+                eprintln!("bottle-vm: refused {described}: no certificate for it to be routed");
                 return refuse(conn);
             }
         }
@@ -267,7 +267,7 @@ fn route(
     let mut service = match UnixStream::connect(socket) {
         Ok(service) => service,
         Err(e) => {
-            eprintln!("bottle-cli: refused {described}: {}: {e}", socket.display());
+            eprintln!("bottle-vm: refused {described}: {}: {e}", socket.display());
             return refuse(conn);
         }
     };

@@ -1,8 +1,8 @@
-//! `bottle-cli exec`: runs one command through a bottle's agent, as `smolvm machine exec -i` does,
+//! `bottle-vm exec`: runs one command through a bottle's agent, as `smolvm machine exec -i` does,
 //! and exits with its status (128 and the signal for one a signal killed), or 255 if it couldn't be
 //! run.
 //!
-//!     bottle-cli exec --socket SOCKET [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
+//!     bottle-vm exec --socket SOCKET [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
 //!
 //! With -t the command gets a terminal, as big as this one; this terminal, if stdin is one, is
 //! raw while it runs, and set back after. SIGINT, SIGTERM and SIGHUP sent here are passed on to
@@ -68,7 +68,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(Args { socket, start, tty })
 }
 
-/// Runs `bottle-cli exec` with `args`, those after `exec`.
+/// Runs `bottle-vm exec` with `args`, those after `exec`.
 pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let mut args = match parse(args) {
         Ok(args) => args,
@@ -78,7 +78,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let signals = match Signals::new(FORWARDED.into_iter().chain([SIGWINCH])) {
         Ok(signals) => signals,
         Err(e) => {
-            eprintln!("bottle-cli: catching signals: {e}");
+            eprintln!("bottle-vm: catching signals: {e}");
             return ExitCode::from(FAILED);
         }
     };
@@ -102,7 +102,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     match result {
         Ok(exit) => ExitCode::from(status(exit) as u8),
         Err(e) => {
-            eprintln!("bottle-cli: {e}");
+            eprintln!("bottle-vm: {e}");
             ExitCode::from(FAILED)
         }
     }

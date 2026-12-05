@@ -1,14 +1,14 @@
-//! `bottle-cli boot`: boots a bottle's VM on libkrun, in this process, until the VM ends; the
+//! `bottle-vm boot`: boots a bottle's VM on libkrun, in this process, until the VM ends; the
 //! guest's console is this process's output.
 //!
-//!     bottle-cli boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] [--size GIB]
+//!     bottle-vm boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] [--size GIB]
 //!                     [--hostname NAME] [--console FILE] [--env NAME=VALUE]...
 //!                     [--mount SOURCE:TARGET]...
 //!                     [--network FILE | --net-direct] [--ca NAME]
 //!
-//! DISKs are the bottle's stage disks, bottom first, as `bottle-cli disk` prints them; UPPER is its
+//! DISKs are the bottle's stage disks, bottom first, as `bottle-vm disk` prints them; UPPER is its
 //! own, read-write, made (--size GIB, sparse) if it isn't there. SOCKET is where the agent is
-//! reached, for `bottle-cli exec`. Everything run in it gets --env's variables; each --mount is a
+//! reached, for `bottle-vm exec`. Everything run in it gets --env's variables; each --mount is a
 //! host directory, read-only at TARGET (virtio-fs). With --network, the bottle has a network,
 //! every connection it makes decided by FILE's policy (see bottle-net's policy): cached
 //! hosts answered here and routed ones given to their services, their TLS with NAME's caching CA
@@ -68,7 +68,7 @@ const ROOT_TAG: &std::ffi::CStr = c"/dev/root";
 
 /// The kernel the VM boots (see KERNEL_FORMAT): $BOTTLE_KERNEL, else `kernel` beside this program
 /// (see `cargo xtask dist`). Without one, libkrun loads libkrunfw, as it would anyway, if it can
-/// (a static bottle-cli can't load a library).
+/// (a static bottle-vm can't load a library).
 fn kernel() -> io::Result<Option<CString>> {
     let path = match env::var_os("BOTTLE_KERNEL") {
         Some(path) => PathBuf::from(path),
@@ -229,7 +229,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     })
 }
 
-/// Runs `bottle-cli boot` with `args`, those after `boot`. Returns only if the VM couldn't start:
+/// Runs `bottle-vm boot` with `args`, those after `boot`. Returns only if the VM couldn't start:
 /// once it has, its end is this process's, with the guest's exit status.
 pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let args = match parse(args) {
@@ -237,7 +237,7 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
         Err(e) => return crate::own_usage_error(&e, USAGE),
     };
     let Err(e) = boot(&args);
-    eprintln!("bottle-cli: {e}");
+    eprintln!("bottle-vm: {e}");
     ExitCode::from(FAILED)
 }
 
@@ -474,13 +474,13 @@ pub fn policy(path: &Path) -> io::Result<bottle_net::policy::Policy> {
     serde_json::from_slice(&json).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))
 }
 
-/// The agent bottle-cli was built with, if it was (see build.rs).
+/// The agent bottle-vm was built with, if it was (see build.rs).
 #[cfg(embedded_agent)]
 const EMBEDDED_AGENT: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/agent")));
 #[cfg(not(embedded_agent))]
 const EMBEDDED_AGENT: Option<&[u8]> = None;
 
-/// The agent the VM runs: $BOTTLE_GUEST_AGENT, else the one bottle-cli was built with, else
+/// The agent the VM runs: $BOTTLE_GUEST_AGENT, else the one bottle-vm was built with, else
 /// `bottle-agent` beside this program. libkrun serves it from this memory for as long as the VM
 /// runs, which is as long as this process does.
 fn guest_agent() -> io::Result<&'static [u8]> {
