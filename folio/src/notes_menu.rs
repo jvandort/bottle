@@ -429,10 +429,48 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
 fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let view = View::Repo(repo.clone());
     use crate::timing::span;
-    let waiting = span("global notes' proposals", || {
-        review::global_store().waiting()
-    })?
-    .len();
+    // What it reads, all at once: none of it waits on the rest. The threads' table here, as it
+    // asks the engine, which stays on this thread.
+    let (waiting, shared, table, refs, left, archived) = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            span("global notes' proposals", || {
+                review::global_store().waiting()
+            })
+        });
+        let shared = scope.spawn(|| {
+            span("shared notes' proposals", || {
+                store_items("Shared notes", "shared notes", &review::repo_store(repo))
+            })
+        });
+        let refs = scope.spawn(|| span("refs", || crate::lanes::Refs::read(&repo.path)));
+        let left = scope.spawn(|| span("deleted threads' notes", || threads::left_notes(repo)));
+        let archived = scope.spawn(|| span("archived threads", || threads::archived(repo)));
+        let table = span("threads' table", || crate::cli::thread_table(engine, repo));
+        (
+            waiting.join().unwrap(),
+            shared.join().unwrap(),
+            table,
+            refs.join().unwrap().ok(),
+            left.join().unwrap(),
+            archived.join().unwrap(),
+        )
+    });
+    let (table, archived) = (table?, archived?);
+    // Each thread's notes' size, archived or not, all at once too.
+    let notes_of = |name: &str| threads::notes_dir(repo, name);
+    let mut notes: Vec<PathBuf> = table.iter().skip(1).map(|row| notes_of(&row[0])).collect();
+    notes.extend(archived.iter().map(|t| notes_of(&t.name)));
+    let notes_sizes: std::collections::HashMap<PathBuf, Option<u64>> = span("notes' sizes", || {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = notes
+                .into_iter()
+                .map(|path| scope.spawn(move || (path.clone(), crate::sizes::dir_size(&path))))
+                .collect();
+            running.into_iter().map(|r| r.join().unwrap()).collect()
+        })
+    });
+    let notes_size = |path: &Path| Size::Known(notes_sizes.get(path).copied().flatten());
+    let waiting = waiting?.len();
     let note = if waiting > 0 {
         format!("{} to review", count(waiting, "proposal"))
     } else {
@@ -440,15 +478,12 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     };
     let mut items = vec![way_up(&view, "global notes".into(), note)];
     // There even before a thread has made it: opening it makes it.
-    items.extend(span("shared notes' proposals", || {
-        store_items("Shared notes", "shared notes", &review::repo_store(repo))
-    })?);
+    items.extend(shared?);
     // As `folio list` has them, most recently active first, with what only each holds in git
     // after its snapshot, still to come, and its notes' size.
-    let mut table = span("threads' table", || crate::cli::thread_table(engine, repo))?.into_iter();
+    let mut table = table.into_iter();
     let mut header = table.next().unwrap_or_default();
     let rows: Vec<Vec<String>> = table.collect();
-    let refs = span("refs", || crate::lanes::Refs::read(&repo.path)).ok();
     let snapshot = header.iter().position(|h| h == "SNAPSHOT");
     if !rows.is_empty() {
         // After the snapshot's age and size.
@@ -472,15 +507,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 Size::Pending(r.walk(&repo.path, &thread))
             });
             let at = snapshot.map_or(columns.len(), |n| n + 1);
-            columns.splice(
-                at..at,
-                [
-                    Cell::Size(git),
-                    Cell::Size(Size::Known(span("notes' size", || {
-                        crate::sizes::dir_size(&notes)
-                    }))),
-                ],
-            );
+            columns.splice(at..at, [Cell::Size(git), Cell::Size(notes_size(&notes))]);
             Item::Go {
                 view: View::Thread(repo.clone(), thread.clone()),
                 path: Some(notes),
@@ -490,7 +517,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             }
         }));
     }
-    let left: Vec<Item> = span("deleted threads' notes", || threads::left_notes(repo))
+    let left: Vec<Item> = left
         .into_iter()
         .map(|(thread, path)| Item::Left(Left::found(repo, thread, path)))
         .collect();
@@ -499,7 +526,6 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         items.extend(left);
     }
     // Last, out of the way: there's nothing to go into, only their notes to read.
-    let archived = span("archived threads", || threads::archived(repo))?;
     if !archived.is_empty() {
         items.push(Item::Heading("Archived".into()));
         // A table: the size of the snapshot it keeps, of what only it holds in git (still to
@@ -518,9 +544,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             let columns = vec![
                 Cell::Size(Size::Known(threads::snapshot_size(repo, &thread))),
                 Cell::Size(git),
-                Cell::Size(Size::Known(span("notes' size", || {
-                    crate::sizes::dir_size(&path)
-                }))),
+                Cell::Size(notes_size(&path)),
                 Cell::Text(ago(when)),
             ];
             items.push(if path.join(".git").exists() {
