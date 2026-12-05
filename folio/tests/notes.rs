@@ -745,7 +745,54 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
         "-m",
         "more",
     ]);
-    git_in(&f.repo, &["update-ref", &lane("genie/fix-it-2"), &more]);
+    // And another commit on it, so that once main has the first as another commit of its own,
+    // it has one of genie/fix-it-2's two.
+    fs::write(f.repo.join("extra.txt"), "extra\n").unwrap();
+    git_in(&f.repo, &["add", "extra.txt"]);
+    git_in(&f.repo, &["read-tree", "-m", &more_tree]);
+    git_in(&f.repo, &["add", "extra.txt"]);
+    let extra_tree = git_in(&f.repo, &["write-tree"]);
+    git_in(&f.repo, &["read-tree", "HEAD"]);
+    fs::remove_file(f.repo.join("extra.txt")).unwrap();
+    let extra = f.git(&[
+        "-C",
+        &repo,
+        "commit-tree",
+        &extra_tree,
+        "-p",
+        &more,
+        "-m",
+        "extra",
+    ]);
+    git_in(&f.repo, &["update-ref", &lane("genie/fix-it-2"), &extra]);
+    // Your own branches: one of its name at its head, one tracking it there, and one moved on.
+    git_in(&f.repo, &["branch", "genie/fix-it-1"]);
+    git_in(&f.repo, &["branch", "tracking"]);
+    git_in(
+        &f.repo,
+        &[
+            "update-ref",
+            "refs/remotes/bottle/fix-it/genie/fix-it-1",
+            "HEAD",
+        ],
+    );
+    git_in(
+        &f.repo,
+        &[
+            "branch",
+            "--set-upstream-to=bottle/fix-it/genie/fix-it-1",
+            "tracking",
+        ],
+    );
+    git_in(&f.repo, &["branch", "moved-on", &more]);
+    git_in(
+        &f.repo,
+        &[
+            "branch",
+            "--set-upstream-to=bottle/fix-it/genie/fix-it-1",
+            "moved-on",
+        ],
+    );
     let workspace = f.workspace("fix-it");
     git_in(&workspace, &["branch", "genie/fix-it-1"]);
     let has = |r: &str| git_in(&f.repo, &["for-each-ref", r]).contains(r);
@@ -761,9 +808,27 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     );
     assert_eq!(code, 0, "{out}");
     assert!(!has(&lane("genie/fix-it-1")), "{out}");
+    // Your branches at its head go with it, your main (where it is too) and one moved on don't.
+    let yours = git_in(
+        &f.repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    );
+    assert_eq!(yours.lines().collect::<Vec<_>>(), ["main", "moved-on"]);
     // The agent's copy is the agent's, as curate's integrate leaves it.
     assert!(git_in(&workspace, &["branch", "--list", "genie/fix-it-1"]).contains("fix-it-1"));
-    // Not in main: its name typed, or it stays.
+    // Not in main: its name typed, or it stays. Told how much of it main has, as other commits.
+    let again = f.git(&[
+        "-C",
+        &repo,
+        "commit-tree",
+        &more_tree,
+        "-p",
+        "HEAD",
+        "-m",
+        "more, again",
+    ]);
+    git_in(&f.repo, &["update-ref", "refs/heads/main", &again]);
+    git_in(&f.repo, &["reset", "-q", "--hard"]);
     let (code, out) = f.on_terminal(
         &[],
         &[
@@ -777,6 +842,10 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     );
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("it would change"), "{out}");
+    assert!(
+        out.contains("though 1 of its 2 commits is in main already"),
+        "{out}"
+    );
     assert!(!has(&lane("genie/fix-it-2")));
 }
 

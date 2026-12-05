@@ -156,7 +156,11 @@ proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
 one ends. `D` on a thread's branch deletes it
 from the thread's lane, as `curate integrate` does, leaving the agent's own
-copy: you're asked y/N if all of it is in main already, else to type its name.
+copy. Your own branch of it goes too, one of its name or tracking it, if it's at
+the deleted head, so nothing's lost: not one that's moved on, or that's checked
+out. You're asked y/N if all of it is in main already, else to type its name,
+told how many of its commits main has as other commits (a rebased copy
+integrated, say), so a branch superseded by its feature's next is clear.
 `c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`
 deletes it, once you've typed its thread's name. Without a terminal, `folio` prints the view it would start in for a program to read, a line per row, its fields split by tabs, each table's header line before its rows with a PATH column last.
 

@@ -1502,7 +1502,8 @@ fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> String {
         return format!("Kept {branch}");
     }
     match threads::delete_branch(repo, thread, branch) {
-        Ok(()) => format!("Deleted {branch}"),
+        Ok(yours) if yours.is_empty() => format!("Deleted {branch}"),
+        Ok(yours) => format!("Deleted {branch}, and your {}", yours.join(", ")),
         Err(e) => shown(e),
     }
 }

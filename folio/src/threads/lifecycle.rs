@@ -456,8 +456,9 @@ pub fn unmerged(repo: &Repo, thread: &str, branch: &str) -> Result<Option<String
         .next()
         .unwrap_or_default()
         .to_string();
+    let (main_short, already) = (short(&main), in_main_already(repo, &main, &lane)?);
     if !merged.status.success() {
-        return Ok(Some(format!("it conflicts with {}", short(&main))));
+        return Ok(Some(format!("it conflicts with {main_short}{already}")));
     }
     if tree
         == git(
@@ -469,10 +470,27 @@ pub fn unmerged(repo: &Repo, thread: &str, branch: &str) -> Result<Option<String
     }
     let stat = git(&["diff", "--shortstat", &main, &tree], Some(&repo.path))?;
     Ok(Some(format!(
-        "into {}, it would change {}",
-        short(&main),
+        "into {main_short}, it would change {}{already}",
         stat.trim()
     )))
+}
+
+/// How many of `branch`'s commits `main` has already, as the same change (git cherry's, so a
+/// rebased copy counts, as one integrated from a later branch of its feature is): ", though 16 of
+/// its 17 commits are in main already", or nothing if none are.
+fn in_main_already(repo: &Repo, main: &str, branch: &str) -> Result<String, String> {
+    let cherry = git(&["cherry", main, branch], Some(&repo.path))?;
+    let all = cherry.lines().count();
+    let there = cherry.lines().filter(|l| l.starts_with('-')).count();
+    Ok(match there {
+        0 => String::new(),
+        _ => format!(
+            ", though {there} of its {all} commit{} {} in {} already",
+            if all == 1 { "" } else { "s" },
+            if there == 1 { "is" } else { "are" },
+            short(main)
+        ),
+    })
 }
 
 /// A ref's short name: `origin/main` for refs/remotes/origin/main.
@@ -482,18 +500,47 @@ fn short(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// Delete `thread`'s branch `branch` from its lane, and your copy of it, as curate's integrate
-/// does: the agent's own copy in its bottle is left as it is.
-pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<(), String> {
+/// Delete `thread`'s branch `branch` from its lane, and your fetched copy of it, as curate's
+/// integrate does, and your own branch of it: one of its name, or tracking it, at its head, so
+/// nothing's lost. Not one that's moved on from it, or that's checked out. The agent's own copy in
+/// its bottle is left as it is. Your branches deleted with it.
+pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<Vec<String>, String> {
     let lane = format!(
         "refs/namespaces/{}/refs/heads/{branch}",
         lanes::namespace(thread, lanes::OUT)
     );
+    let head = git(&["rev-parse", &lane], Some(&repo.path))?;
+    let yours = format!("{}/{branch}", lanes::remote_name(thread));
+    let local = git(
+        &[
+            "for-each-ref",
+            "--points-at",
+            head.trim(),
+            "--format=%(refname:short) %(upstream:short)",
+            "refs/heads",
+        ],
+        Some(&repo.path),
+    )?;
     git(&["update-ref", "-d", &lane], Some(&repo.path))?;
-    let yours = format!("refs/remotes/{}/{branch}", lanes::remote_name(thread));
-    let _ = crate::git::succeeds(&["update-ref", "-d", &yours], Some(&repo.path));
-    crate::log::log!("threads", "{thread}: deleted branch {branch}");
-    Ok(())
+    let _ = crate::git::succeeds(
+        &["update-ref", "-d", &format!("refs/remotes/{yours}")],
+        Some(&repo.path),
+    );
+    let mut deleted = Vec::new();
+    for line in local.lines() {
+        let (name, upstream) = line.split_once(' ').unwrap_or((line, ""));
+        // git won't delete one that's checked out, here or in a worktree.
+        if (name == branch || upstream == yours)
+            && crate::git::succeeds(&["branch", "-D", name], Some(&repo.path))
+        {
+            deleted.push(name.to_string());
+        }
+    }
+    crate::log::log!(
+        "threads",
+        "{thread}: deleted branch {branch}, and yours {deleted:?}"
+    );
+    Ok(deleted)
 }
 
 /// The notes deleted threads left in `repo`, by name: a thread's directory with notes and no
