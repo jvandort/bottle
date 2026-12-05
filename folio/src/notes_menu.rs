@@ -566,7 +566,7 @@ fn lane_branch(
     name: &str,
     out: Option<&String>,
     in_: Option<&String>,
-    local: &std::collections::BTreeMap<String, Vec<String>>,
+    local: &std::collections::BTreeMap<String, Vec<(String, String)>>,
 ) -> Branch {
     let path = Some(repo.path.as_path());
     let head = out.or(in_).expect("in a lane");
@@ -595,7 +595,8 @@ fn lane_branch(
             }
         }
     };
-    // Yours at its heads, marked by which when the lanes differ.
+    // Yours at its heads, marked by which when the lanes differ. Those of it go with it in its
+    // size, as D deletes them: not your main that's only where it is.
     let mut at = Vec::new();
     let mut yours = Vec::new();
     let differ = matches!((out, in_), (Some(o), Some(i)) if o != i);
@@ -604,8 +605,10 @@ fn lane_branch(
         if lane == "user" && !differ && out.is_some() {
             continue;
         }
-        for mine in local.get(head).into_iter().flatten() {
-            yours.push(mine.clone());
+        for (mine, upstream) in local.get(head).into_iter().flatten() {
+            if crate::lanes::yours_of(thread, name, mine, upstream) {
+                yours.push(mine.clone());
+            }
             at.push(if differ {
                 format!("{mine}@{lane}")
             } else {
@@ -625,7 +628,7 @@ fn lane_branch(
 }
 
 /// The walk for the disk size of what only the thread's branch `name` holds: what no ref has but it, in
-/// either lane, your fetched copy of it, and `yours`, your branches at its heads. Another branch,
+/// either lane, your fetched copy of it, and `yours`, your own branches of it at its heads. Another branch,
 /// the thread's own included, keeps what it shares, so this is what deleting it and them would
 /// free, at the next gc.
 fn own_walk(
@@ -677,18 +680,26 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
         items.push(Item::Note("No branches in its lanes yet.".into()));
         return Ok(items);
     }
-    // Your own branches, by the commit they're at.
-    let mut local: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // Your own branches, by the commit they're at, with what they track.
+    let mut local: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
     let heads = git::git(
         &[
             "for-each-ref",
-            "--format=%(objectname) %(refname:lstrip=2)",
+            "--format=%(objectname) %(refname:lstrip=2) %(upstream)",
             "refs/heads",
         ],
         Some(&repo.path),
     )?;
-    for (commit, name) in heads.lines().filter_map(|l| l.split_once(' ')) {
-        local.entry(commit.into()).or_default().push(name.into());
+    for line in heads.lines() {
+        let mut words = line.splitn(3, ' ');
+        let (Some(commit), Some(name)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let upstream = words.next().unwrap_or_default();
+        local
+            .entry(commit.into())
+            .or_default()
+            .push((name.into(), upstream.into()));
     }
     // Each takes a git process or a few, the size a walk of what only it has: all at once.
     let found: std::collections::BTreeMap<String, Branch> = std::thread::scope(|scope| {
@@ -2317,25 +2328,45 @@ mod tests {
         // Another thread's lanes keep what they share, t-2's too, whose name starts as t's does.
         lane("2-out", "copy", &other);
         assert_eq!(crate::lanes::own_size(&path, "t"), Some(all - far));
-        // Your branch at its head counts as going with it: far-1 holds as much as before.
+        // Your own branch of it at its head, of its name or tracking it, counts as going with
+        // it: far-1 holds as much as before. Another of yours there keeps what it has.
         git(&[
             "update-ref",
             "-d",
             "refs/namespaces/t-2-out/refs/heads/copy",
         ]);
-        git(&["branch", "keep", &other]);
-        let mut again = thread_items(&repo, "t").unwrap();
-        walk_all(&mut again);
-        let far_1 = again.iter().find_map(|i| match i {
-            Item::Branch(b) if b.name == "far-1" => Some(b),
-            _ => None,
-        });
-        assert_eq!(far_1.unwrap().local, ["keep@agent", "mine@user"]);
-        assert_eq!(known(&far_1.unwrap().size), far);
-        // The thread's counts it as going with it too.
+        git(&["branch", "far-1", &other]);
+        git(&["branch", "tracking", &other]);
+        git(&["remote", "add", "bottle/t", "/nowhere"]);
+        git(&["config", "branch.tracking.remote", "bottle/t"]);
+        git(&["config", "branch.tracking.merge", "refs/heads/far-1"]);
+        let far_size = |p: &Path| {
+            let mut items = thread_items(&Repo::new("project", p), "t").unwrap();
+            walk_all(&mut items);
+            items.into_iter().find_map(|i| match i {
+                Item::Branch(b) if b.name == "far-1" => Some((b.local, known(&b.size))),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            far_size(&path),
+            Some((
+                vec![
+                    "far-1@agent".into(),
+                    "tracking@agent".into(),
+                    "mine@user".into()
+                ],
+                far
+            ))
+        );
+        // The thread's counts them as going with it too.
         assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
+        git(&["branch", "keep", &other]);
+        assert_eq!(far_size(&path).unwrap().1, 0);
+        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all - far));
+        git(&["branch", "-D", "-q", "keep"]);
         // Checked out, it goes with it all the same: HEAD's no ref of its own.
-        git(&["switch", "-q", "keep"]);
+        git(&["switch", "-q", "far-1"]);
         let mut checked_out = thread_items(&repo, "t").unwrap();
         walk_all(&mut checked_out);
         let far_1 = checked_out.iter().find_map(|i| match i {

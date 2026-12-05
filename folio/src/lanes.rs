@@ -199,16 +199,24 @@ pub fn branches(
         .collect())
 }
 
+/// Whether your branch `local` (its short name), tracking `upstream` (a full refname, or
+/// empty), is your own of the thread's branch `branch`: of its name, or tracking your fetched
+/// copy of it. One at its head goes with it, as `D` deletes it, and isn't counted as keeping
+/// what it holds. Not main, say, that's only where it is.
+pub fn yours_of(thread: &str, branch: &str, local: &str, upstream: &str) -> bool {
+    local == branch || upstream == format!("refs/remotes/{}/{branch}", remote_name(thread))
+}
+
 /// The repo's branches and every lane's refs, read once for all the threads they're asked of:
-/// (commit, refname).
-pub struct Refs(Vec<(String, String)>);
+/// (commit, refname, upstream, empty if none).
+pub struct Refs(Vec<(String, String, String)>);
 
 impl Refs {
     pub fn read(repo: &Path) -> Result<Refs, String> {
         let out = git(
             &[
                 "for-each-ref",
-                "--format=%(objectname) %(refname)",
+                "--format=%(objectname) %(refname) %(upstream)",
                 "refs/heads/",
                 "refs/namespaces/",
             ],
@@ -216,30 +224,43 @@ impl Refs {
         )?;
         Ok(Refs(
             out.lines()
-                .filter_map(|l| l.split_once(' '))
-                .map(|(c, r)| (c.to_string(), r.to_string()))
+                .filter_map(|l| {
+                    let mut words = l.splitn(3, ' ');
+                    let (c, r) = (words.next()?, words.next()?);
+                    Some((c.into(), r.into(), words.next().unwrap_or("").into()))
+                })
                 .collect(),
         ))
     }
 
     /// The walk for the disk size of what only the thread holds: what its lanes have and no
-    /// other ref of the repo does, your fetched copies of them and your branches at their heads
-    /// aside. What deleting it, and those, would free, at the next gc.
+    /// other ref of the repo does, your fetched copies of them and your own branches of them at
+    /// their heads (yours_of) aside. What deleting it, and those, would free, at the next gc.
     pub fn walk(&self, repo: &Path, thread: &str) -> crate::sizes::Walk {
         let lanes = [OUT, IN].map(|lane| format!("refs/namespaces/{}/", namespace(thread, lane)));
-        let heads: std::collections::BTreeSet<&str> = self
+        // Its branches' heads: (commit, branch).
+        let heads: Vec<(&str, &str)> = self
             .0
             .iter()
-            .filter(|(_, r)| lanes.iter().any(|l| r.starts_with(l.as_str())))
-            .map(|(c, _)| c.as_str())
+            .filter_map(|(c, r, _)| {
+                let rest = lanes.iter().find_map(|l| r.strip_prefix(l.as_str()))?;
+                Some((c.as_str(), rest.strip_prefix("refs/heads/").unwrap_or(rest)))
+            })
             .collect();
         let mut excluded: Vec<String> = lanes.iter().map(|l| format!("{l}*")).collect();
         excluded.push(format!("refs/remotes/{}/*", remote_name(thread)));
         excluded.extend(
             self.0
                 .iter()
-                .filter(|(c, r)| r.starts_with("refs/heads/") && heads.contains(c.as_str()))
-                .map(|(_, r)| r.clone()),
+                .filter(|(c, r, upstream)| {
+                    let Some(local) = r.strip_prefix("refs/heads/") else {
+                        return false;
+                    };
+                    heads.iter().any(|(head, branch)| {
+                        head == c && yours_of(thread, branch, local, upstream)
+                    })
+                })
+                .map(|(_, r, _)| r.clone()),
         );
         crate::sizes::Walk::Git {
             repo: repo.to_path_buf(),
@@ -254,7 +275,7 @@ impl Refs {
         let mut threads: Vec<String> = self
             .0
             .iter()
-            .filter_map(|(_, r)| r.strip_prefix("refs/namespaces/")?.split_once('/'))
+            .filter_map(|(_, r, _)| r.strip_prefix("refs/namespaces/")?.split_once('/'))
             .filter_map(|(ns, _)| ns.strip_suffix("-out").or(ns.strip_suffix("-in")))
             .map(String::from)
             .collect();

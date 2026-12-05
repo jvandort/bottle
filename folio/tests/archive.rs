@@ -128,14 +128,15 @@ fn the_menu_lists_it_last() {
     let f = archived();
     f.ok(&["new", "other"]);
     let out = f.ok(&[]);
-    // A table's row: the size of the snapshot it keeps, of what only it holds in git (its lane
-    // has nothing your branches haven't), and of its notes, and when it was archived.
+    // A table's row: the size of the snapshot it keeps, of what only it holds in git (the agent's
+    // commit: your genie/fix-it-1 at it, checked out or not, goes with it), and of its notes, and
+    // when it was archived.
     let rows = f.table("ARCHIVED");
     assert_eq!(rows.len(), 1, "{out}");
     let row = &rows[0];
     assert_eq!(row["ARCHIVED"], "fix-it", "{row:?}");
     assert!(row["SNAPSHOT"].ends_with('K'), "{row:?}");
-    assert_eq!(row["GIT"], "0B", "{row:?}");
+    assert!(row["GIT"].ends_with('B') && row["GIT"] != "0B", "{row:?}");
     assert!(row["NOTES"].ends_with('K'), "{row:?}");
     assert_eq!(row["SINCE"], "just now", "{row:?}");
     assert_eq!(f.threads(), ["other"]);

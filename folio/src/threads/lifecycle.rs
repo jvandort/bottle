@@ -516,7 +516,7 @@ pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<Vec<Stri
             "for-each-ref",
             "--points-at",
             head.trim(),
-            "--format=%(refname:short) %(upstream:short)",
+            "--format=%(refname:short) %(upstream)",
             "refs/heads",
         ],
         Some(&repo.path),
@@ -530,7 +530,7 @@ pub fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> Result<Vec<Stri
     for line in local.lines() {
         let (name, upstream) = line.split_once(' ').unwrap_or((line, ""));
         // git won't delete one that's checked out, here or in a worktree.
-        if (name == branch || upstream == yours)
+        if lanes::yours_of(thread, branch, name, upstream)
             && crate::git::succeeds(&["branch", "-D", name], Some(&repo.path))
         {
             deleted.push(name.to_string());

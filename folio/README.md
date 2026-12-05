@@ -116,11 +116,12 @@ agent's commits, then yours), or `unrelated`, with no history in common. Then
 comes its size, the disk space of what no other ref of the repo has, so what
 deleting it would free once git collects its garbage, and then in brackets your
 own branches at one of its heads, marked `@agent` or `@user` when the lanes
-differ. The size counts those branches as deleted with it, and your fetched copy
-of it too. Another of the thread's branches keeps what it shares. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
+differ. The size counts your own branches of it among them as deleted with it,
+those of its name or tracking it, as `D` deletes them (not your main, say, that's
+only where it is), checked out or not, and your fetched copy of it too. Another of the thread's branches keeps what it shares. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
 STATE, SNAPSHOT (its age, then its size), GIT, NOTES, RUNNER, and SIDECAR. GIT is the disk space of
 what the thread's lanes hold and no other ref of the repo does, your fetched
-copies of them and your branches at their heads aside: what deleting the
+copies of them and your own branches of them at their heads aside: what deleting the
 thread, and those, would free once git collects its garbage. NOTES is the
 disk space of its notes' folder, which is only its. Working out a GIT takes a
 walk of the repo, up to half a second in a big one, and the NOTES a few
