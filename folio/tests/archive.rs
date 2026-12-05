@@ -129,9 +129,10 @@ fn the_menu_lists_it_last() {
     let f = archived();
     f.ok(&["new", "other"]);
     let out = f.ok(&[]);
-    let archived = out
-        .find("Archived:\n  fix-it  archived just now: ")
-        .expect(&out);
+    let archived = out.find("Archived:\n  fix-it  ").expect(&out);
+    // With the size of the snapshot it keeps.
+    let row = out[archived..].lines().nth(1).unwrap();
+    assert!(row.contains("K  archived just now: "), "{out}");
     assert!(out.find("  other: ").unwrap() < archived, "{out}");
     // Not among what deleted threads left, though it has notes and no thread by its name.
     assert!(!out.contains("Left by deleted threads"), "{out}");

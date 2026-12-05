@@ -32,7 +32,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use ratatui::{Frame, Terminal};
 
-use crate::cli::output::ago;
+use crate::cli::output::{ago, human_size};
 use crate::engine::Engine;
 use crate::repos::{self, Repo};
 use crate::review::{self, Proposal};
@@ -350,9 +350,19 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             .map(|t| t.name.chars().count())
             .max()
             .unwrap_or(0);
-        for thread in archived {
+        // The size of the snapshot it keeps, as `folio list` gives a thread's, lined up.
+        let sizes: Vec<String> = archived
+            .iter()
+            .map(|t| threads::snapshot_size(repo, t).map_or("-".into(), human_size))
+            .collect();
+        let size_width = sizes.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+        for (thread, size) in archived.into_iter().zip(sizes) {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
-            let label = format!("{:<width$}  archived {}", thread.name, ago(when));
+            let label = format!(
+                "{:<width$}  {size:>size_width$}  archived {}",
+                thread.name,
+                ago(when)
+            );
             let path = threads::notes_dir(repo, &thread.name);
             items.push(if path.join(".git").exists() {
                 Item::Open { label, path }

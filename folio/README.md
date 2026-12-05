@@ -206,8 +206,8 @@ runner's other bottles are untouched: once it's attached they're used as before.
 `folio archive THREAD` puts away a paused thread you think you're done with,
 and keeps all of it: its snapshot, its notes, and its lane. From then on it's
 out of reach. `folio list`, the thread picker, and every command that takes a
-thread leave it out, and the menu lists it last, under Archived, where `x`
-still opens its notes. Its `bottle/<thread>` remote goes, so a fetch of every
+thread leave it out, and the menu lists it last, under Archived, with the size
+of the snapshot it keeps, and `x` still opens its notes. Its `bottle/<thread>` remote goes, so a fetch of every
 remote (curate's, say) leaves it alone, though its namespaces stay in your
 repo. Its proposals to the shared notes stay proposed, as a deleted thread's
 do. A new thread can't take its name, and is told there's an archived one.
