@@ -616,61 +616,6 @@ fn folio_notes_elsewhere_lists_the_global_view_each_repo_marked() {
     );
 }
 
-/// fix-it's NOTES in `folio list`.
-fn listed_notes(f: &Folio) -> String {
-    let out = f.ok(&["list"]);
-    let at = out
-        .lines()
-        .next()
-        .unwrap()
-        .split_whitespace()
-        .position(|c| c == "NOTES")
-        .unwrap();
-    let row = out.lines().find(|l| l.starts_with("fix-it ")).unwrap();
-    // ACTIVE is two words, "just now".
-    row.split_whitespace().nth(at + 1).unwrap().to_string()
-}
-
-#[test]
-fn folio_list_counts_what_a_thread_proposes_to_both_stores_and_marks_rules() {
-    let f = proposing();
-    assert_eq!(listed_notes(&f), "1");
-    let global = format!("{}-fix-it-out", f.key());
-    proposes_file(
-        &global_notes(&f),
-        &global,
-        "genie/notes-2",
-        "rules/style.md",
-    );
-    assert_eq!(listed_notes(&f), "2*");
-    // Another repo's thread of the same name proposes nothing of fix-it's.
-    proposes_file(
-        &global_notes(&f),
-        "other-1234-fix-it-out",
-        "genie/notes-1",
-        "Else.md",
-    );
-    git_in(
-        &global_notes(&f),
-        &["remote", "add", "bottle/other-1234/fix-it", "/nowhere"],
-    );
-    git_in(
-        &global_notes(&f),
-        &[
-            "config",
-            "remote.bottle/other-1234/fix-it.uploadpack",
-            "git --namespace=other-1234-fix-it-out upload-pack",
-        ],
-    );
-    assert_eq!(listed_notes(&f), "2*");
-    // What main has already waits for nothing.
-    let store = repo_notes(&f);
-    let lane = "refs/namespaces/fix-it-out/refs/heads/genie/notes-1";
-    git_in(&store, &["update-ref", "refs/heads/main", lane]);
-    git_in(&store, &["reset", "-q", "--hard"]);
-    assert_eq!(listed_notes(&f), "1*");
-}
-
 #[test]
 fn its_diff_then_yes_accepts_it_as_the_agents_and_takes_it_from_the_lane() {
     let f = proposing();

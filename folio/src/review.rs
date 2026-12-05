@@ -11,7 +11,6 @@
 //! you've read is those three, the staging being everything: its diff was the review. Its commits
 //! stay the agent's (`--no-adopt`).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -90,48 +89,6 @@ impl Proposal {
 
 /// What's waiting in `store`, by thread then branch.
 pub fn pending(store: &Store) -> Result<Vec<Proposal>, String> {
-    pending_from(store, |_| true)
-}
-
-/// What `repo`'s threads have waiting in the stores they share, by thread: how many proposals, and
-/// whether any of them changes rules/. Only their lanes are read: the global store has every repo's.
-pub fn waiting(repo: &Repo) -> Result<HashMap<String, (usize, bool)>, String> {
-    let global = format!("{}/", lanes::remote_name(&repo.key()));
-    let stores = [
-        (
-            repo.directory().join(notes::REPO_STORE),
-            lanes::remote_name(""),
-        ),
-        (notes::global_path(), global),
-    ];
-    let mut waiting = HashMap::new();
-    for (path, lane) in stores {
-        if !path.join(".git").exists() {
-            continue;
-        }
-        let store = Store {
-            label: String::new(),
-            title: String::new(),
-            path,
-        };
-        let only = |remote: &str| {
-            remote
-                .strip_prefix(&lane)
-                .is_some_and(|thread| !thread.contains('/'))
-        };
-        for p in pending_from(&store, only)? {
-            let entry = waiting
-                .entry(p.remote[lane.len()..].to_string())
-                .or_insert((0, false));
-            entry.0 += 1;
-            entry.1 |= p.rules();
-        }
-    }
-    Ok(waiting)
-}
-
-/// What's waiting in `store` in the lanes of the remotes `only` keeps.
-fn pending_from(store: &Store, only: impl Fn(&str) -> bool) -> Result<Vec<Proposal>, String> {
     let path = &store.path;
     // Each lane remote's namespace, from how it reads it (lanes.rs).
     let config = git(
@@ -145,9 +102,6 @@ fn pending_from(store: &Store, only: impl Fn(&str) -> bool) -> Result<Vec<Propos
             continue;
         };
         let remote = &key["remote.".len()..key.len() - ".uploadpack".len()];
-        if !only(remote) {
-            continue;
-        }
         if let Some(ns) = value
             .strip_prefix("git --namespace=")
             .and_then(|rest| rest.strip_suffix(" upload-pack"))

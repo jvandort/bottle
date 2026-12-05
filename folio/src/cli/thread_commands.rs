@@ -9,7 +9,7 @@ use crate::bottles::State;
 use crate::engine::Engine;
 use crate::repos::Repo;
 use crate::threads::{self, Settings, Thread};
-use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos, review};
+use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos};
 
 use super::output::{ago, human_size, table};
 use super::{Outcome, arg, args, current, flag};
@@ -434,10 +434,9 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
     let all = span("threads", || threads::all(&repo))?;
     let states = span("states", || threads::states(engine, &repo, &all))?;
     let all = span("most recent first", || threads::recent(&repo, all, &states));
-    let waiting = span("proposals by thread", || review::waiting(&repo))?;
     let mut rows = vec![
         [
-            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "NOTES", "FEATURES",
+            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "", "ACTIVE", "FEATURES",
         ]
         .map(String::from)
         .to_vec(),
@@ -446,9 +445,12 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
         let row = &states[&thread.name];
         let state = row.status.state;
         // Its snapshot's size and age, paused or not: a resumed thread keeps the one it came from.
-        let snapshot = threads::snapshot_size(&repo, thread)
+        // Two columns under SNAPSHOT, its age then its size: the second's header is blank.
+        let (snapshot_age, snapshot_size) = threads::snapshot_size(&repo, thread)
             .zip(threads::snapshot_taken(&repo, thread))
-            .map(|(size, taken)| format!("{} {}", human_size(size), ago(taken)));
+            .map_or(("-".to_string(), String::new()), |(size, taken)| {
+                (ago(taken), human_size(size))
+            });
         // Where its bottle is; for one without, where its next is made.
         let bottle = row.status.bottle.as_ref();
         let runner = match bottle.map(|b| b.runner.as_str()).filter(|r| !r.is_empty()) {
@@ -477,13 +479,9 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
             state.to_string(),
             runner,
             sidecar,
-            snapshot.unwrap_or_else(|| "-".into()),
+            snapshot_age,
+            snapshot_size,
             ago(threads::last_active(&repo, thread, row)),
-            // Its proposals to the notes threads share, * if one changes what every agent is given.
-            match waiting.get(&thread.name) {
-                None => "-".into(),
-                Some((n, rules)) => format!("{n}{}", if *rules { "*" } else { "" }),
-            },
             if features.is_empty() {
                 "-".into()
             } else {

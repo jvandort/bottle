@@ -451,8 +451,9 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let refs = span("refs", || crate::lanes::Refs::read(&repo.path)).ok();
     let snapshot = header.iter().position(|h| h == "SNAPSHOT");
     if !rows.is_empty() {
-        let at = snapshot.map_or(header.len(), |n| n + 1);
-        header.splice(at..at, ["GIT".to_string(), "NOTES-SIZE".to_string()]);
+        // After the snapshot's age and size.
+        let at = snapshot.map_or(header.len(), |n| n + 2);
+        header.splice(at..at, ["GIT".to_string(), "NOTES".to_string()]);
         items.push(Item::Heading("Threads".into()));
         items.push(Item::Columns(header));
         items.extend(rows.into_iter().map(|mut row| {
@@ -461,7 +462,8 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             let mut columns: Vec<Cell> = row
                 .into_iter()
                 .enumerate()
-                .map(|(n, cell)| match Some(n + 1) == snapshot {
+                // The snapshot's size isn't searched.
+                .map(|(n, cell)| match snapshot == Some(n) {
                     true => Cell::Quiet(cell),
                     false => Cell::Text(cell),
                 })
@@ -469,7 +471,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             let git = refs.as_ref().map_or(Size::Known(None), |r| {
                 Size::Pending(r.walk(&repo.path, &thread))
             });
-            let at = snapshot.unwrap_or(columns.len());
+            let at = snapshot.map_or(columns.len(), |n| n + 1);
             columns.splice(
                 at..at,
                 [
@@ -503,7 +505,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         // A table: the size of the snapshot it keeps, of what only it holds in git (still to
         // come), and of its notes.
         items.push(Item::Columns(
-            ["THREAD", "SNAPSHOT", "GIT", "NOTES-SIZE", "ARCHIVED"]
+            ["THREAD", "SNAPSHOT", "GIT", "NOTES", "ARCHIVED"]
                 .map(String::from)
                 .to_vec(),
         ));

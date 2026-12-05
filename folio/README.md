@@ -121,7 +121,7 @@ of it too. Another of the thread's branches keeps what it shares. A repo's threa
 recently active first, and two more after SNAPSHOT. GIT is the disk space of
 what the thread's lanes hold and no other ref of the repo does, your fetched
 copies of them and your branches at their heads aside: what deleting the
-thread, and those, would free once git collects its garbage. NOTES-SIZE is the
+thread, and those, would free once git collects its garbage. NOTES is the
 disk space of its notes' folder, which is only its. Working out a GIT takes a
 walk of the repo, up to half a second in a big one, so the menu is drawn
 without them, `…` in their place, and they fill in as they come, up to 8 walks at
@@ -158,8 +158,6 @@ from the thread's lane, as `curate integrate` does, leaving the agent's own
 copy: you're asked y/N if all of it is in main already, else to type its name.
 `c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`
 deletes it, once you've typed its thread's name. Without a terminal, `folio` lists the view it would start in.
-`folio list`'s NOTES says how many proposals each thread has waiting, `*` if one
-changes `rules/`.
 
 ## Pausing
 
@@ -225,7 +223,7 @@ and keeps all of it: its snapshot, its notes, and its lane. From then on it's
 out of reach. `folio list`, the thread picker, and every command that takes a
 thread leave it out, and the menu lists it last, under Archived, in a table
 of the size of the snapshot it keeps, of what only it holds in git, and of its
-notes (as the threads' SNAPSHOT, GIT, and NOTES-SIZE have them), and `x`
+notes (as the threads' SNAPSHOT, GIT, and NOTES have them), and `x`
 still opens its notes. Its `bottle/<thread>` remote goes, so a fetch of every
 remote (curate's, say) leaves it alone, though its namespaces stay in your
 repo. Its proposals to the shared notes stay proposed, as a deleted thread's
@@ -749,7 +747,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `folio` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `folio notes [THREAD]` | Open a thread's notes in Obsidian |
 | `folio rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
-| `folio list` (`ls`, `status`) | The repo's threads, most recently active first, where each runs, its sidecar's state, its snapshot's size and age, and its proposals to the shared notes |
+| `folio list` (`ls`, `status`) | The repo's threads, most recently active first, where each runs, its sidecar's state, and its snapshot's size and age |
 | `folio delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
 | `folio configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner]` | The repo's spec and runner, or a thread's: features, memory and disk, and where it runs; shown without options |
 | `folio sidecar configure` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar (see Sidecars): `shell`, `exec` and `cp` as for its bottle |
