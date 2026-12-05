@@ -199,6 +199,33 @@ pub fn branches(
         .collect())
 }
 
+/// The disk size of what only the thread holds: what its lanes have and no other ref of the repo
+/// does, your fetched copies of them aside. What deleting it would free, at the next gc.
+pub fn own_size(repo: &Path, thread: &str) -> Option<u64> {
+    let lanes = [OUT, IN].map(|lane| format!("--glob=refs/namespaces/{}", namespace(thread, lane)));
+    let mut excluded: Vec<String> = [OUT, IN]
+        .map(|lane| format!("refs/namespaces/{}/*", namespace(thread, lane)))
+        .to_vec();
+    excluded.push(format!("refs/remotes/{}/*", remote_name(thread)));
+    own_disk_usage(repo, &lanes, &excluded)
+}
+
+/// The disk size of the objects `revs` reach and no ref does but those `excluded` matches (globs
+/// of whole refnames, `*` matching `/` too).
+pub fn own_disk_usage(repo: &Path, revs: &[String], excluded: &[String]) -> Option<u64> {
+    let mut args = vec![
+        "rev-list".to_string(),
+        "--objects".into(),
+        "--disk-usage".into(),
+    ];
+    args.extend(revs.iter().cloned());
+    args.push("--not".into());
+    args.extend(excluded.iter().map(|e| format!("--exclude={e}")));
+    args.push("--all".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git(&args, Some(repo)).ok()?.trim().parse().ok()
+}
+
 /// The out lane's branches with commits that aren't on the user's branches or origin's.
 /// Reachability, not existence: the lane's objects are in the repo either way, and go at its next gc
 /// once the lane is deleted.

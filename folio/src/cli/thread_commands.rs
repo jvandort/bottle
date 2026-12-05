@@ -436,12 +436,21 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
     let waiting = review::waiting(&repo)?;
     let mut rows = vec![
         [
-            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "ACTIVE", "NOTES", "FEATURES",
+            "THREAD", "STATE", "RUNNER", "SIDECAR", "SNAPSHOT", "GIT", "ACTIVE", "NOTES",
+            "FEATURES",
         ]
         .map(String::from)
         .to_vec(),
     ];
-    for thread in &all {
+    // What only each holds in git, a walk of the repo each: all at once.
+    let git_sizes: Vec<Option<u64>> = std::thread::scope(|scope| {
+        let running: Vec<_> = all
+            .iter()
+            .map(|t| scope.spawn(|| crate::lanes::own_size(&repo.path, &t.name)))
+            .collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for (thread, git_size) in all.iter().zip(git_sizes) {
         let row = &states[&thread.name];
         let state = row.status.state;
         // Its snapshot's size and age, paused or not: a resumed thread keeps the one it came from.
@@ -477,6 +486,7 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
             runner,
             sidecar,
             snapshot.unwrap_or_else(|| "-".into()),
+            git_size.map_or("-".into(), human_size),
             ago(threads::last_active(&repo, thread, row)),
             // Its proposals to the notes threads share, * if one changes what every agent is given.
             match waiting.get(&thread.name) {

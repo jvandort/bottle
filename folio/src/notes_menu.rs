@@ -377,16 +377,29 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             .map(|t| t.name.chars().count())
             .max()
             .unwrap_or(0);
-        // The size of the snapshot it keeps, as `folio list` gives a thread's, lined up.
-        let sizes: Vec<String> = archived
-            .iter()
-            .map(|t| threads::snapshot_size(repo, t).map_or("-".into(), human_size))
-            .collect();
-        let size_width = sizes.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-        for (thread, size) in archived.into_iter().zip(sizes) {
+        // The size of the snapshot it keeps, and of what only it holds in git, as `folio list`
+        // gives a thread's, lined up.
+        let sizes: Vec<(String, String)> = std::thread::scope(|scope| {
+            let running: Vec<_> = archived
+                .iter()
+                .map(|t| {
+                    scope.spawn(move || {
+                        let size = |s: Option<u64>| s.map_or("-".into(), human_size);
+                        (
+                            size(threads::snapshot_size(repo, t)),
+                            size(crate::lanes::own_size(&repo.path, &t.name)),
+                        )
+                    })
+                })
+                .collect();
+            running.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let snapshot_w = sizes.iter().map(|s| s.0.len()).max().unwrap_or(0);
+        let git_w = sizes.iter().map(|s| s.1.len()).max().unwrap_or(0);
+        for (thread, (snapshot, git)) in archived.into_iter().zip(sizes) {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
             let label = format!(
-                "{:<width$}  {size:>size_width$}  archived {}",
+                "{:<width$}  {snapshot:>snapshot_w$} snapshot  {git:>git_w$} git  archived {}",
                 thread.name,
                 ago(when)
             );
@@ -470,22 +483,20 @@ fn lane_branch(
 /// what it shares, so this is what deleting it would free, at the next gc.
 fn own_size(repo: &Repo, thread: &str, name: &str, heads: [Option<&String>; 2]) -> Option<u64> {
     use crate::lanes::{self, IN, OUT};
-    let mut args: Vec<String> = ["rev-list", "--objects", "--disk-usage"]
-        .map(String::from)
+    let heads: Vec<String> = heads.into_iter().flatten().cloned().collect();
+    let mut excluded: Vec<String> = [OUT, IN]
+        .map(|lane| {
+            format!(
+                "refs/namespaces/{}/refs/heads/{name}",
+                lanes::namespace(thread, lane)
+            )
+        })
         .to_vec();
-    args.extend(heads.into_iter().flatten().cloned());
-    args.push("--not".into());
-    for lane in [OUT, IN] {
-        let ns = lanes::namespace(thread, lane);
-        args.push(format!("--exclude=refs/namespaces/{ns}/refs/heads/{name}"));
-    }
-    args.push(format!(
-        "--exclude=refs/remotes/{}/{name}",
+    excluded.push(format!(
+        "refs/remotes/{}/{name}",
         lanes::remote_name(thread)
     ));
-    args.push("--all".into());
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    git::git(&args, Some(&repo.path)).ok()?.trim().parse().ok()
+    lanes::own_disk_usage(&repo.path, &heads, &excluded)
 }
 
 /// A branch's feature: its name less the last `-N`, if N is a number. None for a branch that
@@ -1895,6 +1906,11 @@ mod tests {
             assert_eq!(branches[name].size, Some(0), "{name}");
         }
         assert_eq!(branches["far-1"].subject, "elsewhere");
+        // The thread's, as the repo's view has it, is what only far-1 has. Another thread's lanes,
+        // t-2's whose name starts as its does, keep nothing of t's.
+        assert_eq!(crate::lanes::own_size(&path, "t"), branches["far-1"].size);
+        lane("2-out", "copy", &other);
+        assert_eq!(crate::lanes::own_size(&path, "t"), Some(0));
     }
 
     #[test]
