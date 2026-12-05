@@ -119,8 +119,9 @@ own branches at one of its heads, marked `@agent` or `@user` when the lanes
 differ. The size counts those branches as deleted with it, and your fetched copy
 of it too. Another of the thread's branches keeps what it shares. A repo's threads are a table with `folio list`'s columns, most
 recently active first. Its GIT is the disk space of what the thread's lanes
-hold and no other ref of the repo does, your fetched copies of them aside: what
-deleting the thread would free once git collects its garbage. Enter only moves between views, into a repo or a thread,
+hold and no other ref of the repo does, your fetched copies of them and your
+branches at their heads aside: what deleting the thread, and those, would free
+once git collects its garbage. Enter only moves between views, into a repo or a thread,
 and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
 you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`
 to a section's end and start (as by paragraph), and Ctrl-d, Ctrl-u, Ctrl-f, and

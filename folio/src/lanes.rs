@@ -200,14 +200,36 @@ pub fn branches(
 }
 
 /// The disk size of what only the thread holds: what its lanes have and no other ref of the repo
-/// does, your fetched copies of them aside. What deleting it would free, at the next gc.
+/// does, your fetched copies of them and your branches at their heads aside. What deleting it, and
+/// those, would free, at the next gc.
 pub fn own_size(repo: &Path, thread: &str) -> Option<u64> {
-    let lanes = [OUT, IN].map(|lane| format!("--glob=refs/namespaces/{}", namespace(thread, lane)));
-    let mut excluded: Vec<String> = [OUT, IN]
-        .map(|lane| format!("refs/namespaces/{}/*", namespace(thread, lane)))
-        .to_vec();
+    let lanes = [OUT, IN].map(|lane| format!("refs/namespaces/{}/", namespace(thread, lane)));
+    let refs = git(
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/heads/",
+            &lanes[0],
+            &lanes[1],
+        ],
+        Some(repo),
+    )
+    .ok()?;
+    let refs: Vec<(&str, &str)> = refs.lines().filter_map(|l| l.split_once(' ')).collect();
+    let heads: std::collections::BTreeSet<&str> = refs
+        .iter()
+        .filter(|(_, r)| !r.starts_with("refs/heads/"))
+        .map(|(c, _)| *c)
+        .collect();
+    let mut excluded: Vec<String> = lanes.iter().map(|l| format!("{l}*")).collect();
     excluded.push(format!("refs/remotes/{}/*", remote_name(thread)));
-    own_disk_usage(repo, &lanes, &excluded)
+    excluded.extend(
+        refs.iter()
+            .filter(|(c, r)| r.starts_with("refs/heads/") && heads.contains(c))
+            .map(|(_, r)| r.to_string()),
+    );
+    let revs = lanes.map(|l| format!("--glob={l}"));
+    own_disk_usage(repo, &revs, &excluded)
 }
 
 /// The disk size of the objects `revs` reach and no ref does but those `excluded` matches (globs

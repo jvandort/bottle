@@ -1937,6 +1937,8 @@ mod tests {
         });
         assert_eq!(far_1.unwrap().local, ["keep@agent", "mine@user"]);
         assert_eq!(far_1.unwrap().size, Some(far));
+        // The thread's counts it as going with it too.
+        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
     }
 
     #[test]
