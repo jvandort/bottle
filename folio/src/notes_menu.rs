@@ -94,7 +94,9 @@ impl Item {
                 ..
             } => format!("{label} {note} {}", columns.join(" ")),
             Item::Columns(c) => c.join(" "),
-            Item::Branch(b) => format!("{} {}", b.name, b.subject),
+            Item::Branch(b) => {
+                format!("{} {} {} {}", b.name, b.lanes, b.local.join(" "), b.subject)
+            }
         }
     }
 
@@ -110,13 +112,38 @@ impl Item {
     }
 }
 
-/// A branch a thread pushed to its lane: its name, and when and what its last commit was.
+/// A branch in a thread's lanes: its name, and when and what its last commit was.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Branch {
     pub name: String,
     pub subject: String,
     /// In seconds since the epoch.
     pub when: Option<f64>,
+    /// In the out lane, the agent's: what `c` reviews and `D` deletes.
+    pub out: bool,
+    /// Which lanes have it and how they differ: "agent", "user", "both", "agent 2 ahead",
+    /// "agent 1 behind", "diverged 2/1" (agent's/user's), or "unrelated".
+    pub lanes: String,
+    /// Your own branches at one of its heads, with "@agent" or "@user" when the lanes differ.
+    pub local: Vec<String>,
+    /// What only it holds, on disk: what deleting it would free.
+    pub size: Option<u64>,
+}
+
+impl Branch {
+    /// One with only a name and a subject, in the agent's lane.
+    #[cfg(test)]
+    fn named(name: &str, subject: &str) -> Branch {
+        Branch {
+            name: name.into(),
+            subject: subject.into(),
+            when: None,
+            out: true,
+            lanes: "agent".into(),
+            local: Vec::new(),
+            size: None,
+        }
+    }
 }
 
 /// What the menu shows: the global notes and every repo, one repo's notes and threads, or one
@@ -374,6 +401,93 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
+/// The branch `name` of the thread's lanes, at `out` in the agent's and `in_` in yours, as the
+/// thread view shows it.
+fn lane_branch(
+    repo: &Repo,
+    thread: &str,
+    name: &str,
+    out: Option<&String>,
+    in_: Option<&String>,
+    local: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Branch {
+    let path = Some(repo.path.as_path());
+    let head = out.or(in_).expect("in a lane");
+    let said = git::git(&["log", "-1", "--format=%ct %s", head], path).unwrap_or_default();
+    let (when, subject) = said.split_once(' ').unwrap_or((&said, ""));
+    let lanes = match (out, in_) {
+        (Some(_), None) => "agent".to_string(),
+        (None, _) => "user".to_string(),
+        (Some(o), Some(i)) if o == i => "both".to_string(),
+        (Some(o), Some(i)) => {
+            if !git::succeeds(&["merge-base", o, i], path) {
+                "unrelated".to_string()
+            } else {
+                let counted = git::git(
+                    &["rev-list", "--left-right", "--count", &format!("{o}...{i}")],
+                    path,
+                )
+                .unwrap_or_default();
+                let mut n = counted.split_whitespace();
+                let (ahead, behind) = (n.next().unwrap_or("?"), n.next().unwrap_or("?"));
+                match (ahead, behind) {
+                    (a, "0") => format!("agent {a} ahead"),
+                    ("0", b) => format!("agent {b} behind"),
+                    (a, b) => format!("diverged {a}/{b}"),
+                }
+            }
+        }
+    };
+    // Yours at its heads, marked by which when the lanes differ.
+    let mut at = Vec::new();
+    let differ = matches!((out, in_), (Some(o), Some(i)) if o != i);
+    for (head, lane) in [(out, "agent"), (in_, "user")] {
+        let Some(head) = head else { continue };
+        if lane == "user" && !differ && out.is_some() {
+            continue;
+        }
+        for mine in local.get(head).into_iter().flatten() {
+            at.push(if differ {
+                format!("{mine}@{lane}")
+            } else {
+                mine.clone()
+            });
+        }
+    }
+    Branch {
+        name: name.to_string(),
+        subject: subject.to_string(),
+        when: when.parse().ok(),
+        out: out.is_some(),
+        lanes,
+        local: at,
+        size: own_size(repo, thread, name, [out, in_]),
+    }
+}
+
+/// The disk size of what only the thread's branch `name` holds: what no ref has but it, in
+/// either lane, and your fetched copy of it. Another branch, the thread's own included, keeps
+/// what it shares, so this is what deleting it would free, at the next gc.
+fn own_size(repo: &Repo, thread: &str, name: &str, heads: [Option<&String>; 2]) -> Option<u64> {
+    use crate::lanes::{self, IN, OUT};
+    let mut args: Vec<String> = ["rev-list", "--objects", "--disk-usage"]
+        .map(String::from)
+        .to_vec();
+    args.extend(heads.into_iter().flatten().cloned());
+    args.push("--not".into());
+    for lane in [OUT, IN] {
+        let ns = lanes::namespace(thread, lane);
+        args.push(format!("--exclude=refs/namespaces/{ns}/refs/heads/{name}"));
+    }
+    args.push(format!(
+        "--exclude=refs/remotes/{}/{name}",
+        lanes::remote_name(thread)
+    ));
+    args.push("--all".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    git::git(&args, Some(&repo.path)).ok()?.trim().parse().ok()
+}
+
 /// A branch's feature: its name less the last `-N`, if N is a number. None for a branch that
 /// doesn't end in one.
 fn feature(branch: &str) -> Option<&str> {
@@ -381,19 +495,50 @@ fn feature(branch: &str) -> Option<&str> {
     n.parse::<u64>().ok().map(|_| feature)
 }
 
-/// A thread's view: up to its repo, then the branches it pushed to its lane, by feature, each
-/// feature's in order of N, then those of no feature.
+/// A thread's view: up to its repo, then the branches in its lanes, the agent's and yours, by
+/// feature, each feature's in order of N, then those of no feature.
 fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
+    use crate::lanes::{self, IN, OUT};
     let view = View::Thread(repo.clone(), thread.to_string());
     let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
-    let pushed = crate::lanes::branches(&repo.path, thread, crate::lanes::OUT, false)?;
-    if pushed.is_empty() {
-        items.push(Item::Note("No branches pushed yet.".into()));
+    let out = lanes::branches(&repo.path, thread, OUT, false)?;
+    let in_ = lanes::branches(&repo.path, thread, IN, false)?;
+    let names: std::collections::BTreeSet<&String> = out.keys().chain(in_.keys()).collect();
+    if names.is_empty() {
+        items.push(Item::Note("No branches in its lanes yet.".into()));
         return Ok(items);
     }
+    // Your own branches, by the commit they're at.
+    let mut local: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let heads = git::git(
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname:lstrip=2)",
+            "refs/heads",
+        ],
+        Some(&repo.path),
+    )?;
+    for (commit, name) in heads.lines().filter_map(|l| l.split_once(' ')) {
+        local.entry(commit.into()).or_default().push(name.into());
+    }
+    // Each takes a git process or a few, the size a walk of what only it has: all at once.
+    let found: std::collections::BTreeMap<String, Branch> = std::thread::scope(|scope| {
+        let running: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let (out, in_, local) = (out.get(*name), in_.get(*name), &local);
+                scope.spawn(move || lane_branch(repo, thread, name, out, in_, local))
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|r| r.join().unwrap())
+            .map(|b| (b.name.clone(), b))
+            .collect()
+    });
     let mut features: std::collections::BTreeMap<&str, Vec<(u64, &str)>> = Default::default();
     let mut none = Vec::new();
-    for name in pushed.keys() {
+    for name in found.keys() {
         match feature(name) {
             Some(f) => {
                 let n = name[f.len() + 1..].parse().unwrap();
@@ -402,17 +547,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
             None => none.push(name.as_str()),
         }
     }
-    let branch = |name: &str| {
-        let commit = &pushed[name];
-        let said = git::git(&["log", "-1", "--format=%ct %s", commit], Some(&repo.path))
-            .unwrap_or_default();
-        let (when, subject) = said.split_once(' ').unwrap_or((&said, ""));
-        Item::Branch(Branch {
-            name: name.to_string(),
-            subject: subject.to_string(),
-            when: when.parse().ok(),
-        })
-    };
+    let branch = |name: &str| Item::Branch(found[name].clone());
     // Newest first: a feature's branches by their number, and the features by their newest
     // branch's last commit.
     let when = |item: &Item| match item {
@@ -474,7 +609,15 @@ pub fn listing(items: &[Item]) -> String {
             } => text += &format!("  {label}: {}\n", path.display()),
             Item::Go { label, note, .. } if note.is_empty() => text += &format!("  {label}\n"),
             Item::Go { label, note, .. } => text += &format!("  {label}  {note}\n"),
-            Item::Branch(b) => text += &format!("  {}  {}\n", b.name, b.subject),
+            Item::Branch(b) => {
+                let size = b.size.map_or("-".into(), human_size);
+                let local = if b.local.is_empty() {
+                    String::new()
+                } else {
+                    format!("  [{}]", b.local.join(", "))
+                };
+                text += &format!("  {}  {}  {size}{local}  {}\n", b.name, b.lanes, b.subject)
+            }
             Item::Columns(_) => {}
         }
     }
@@ -769,10 +912,11 @@ impl Menu {
                         .notes()
                         .map_or(Action::Nothing, |path| Action::Open(path.to_path_buf())),
                     (KeyCode::Char('D'), Some(Item::Left(left))) => Action::Delete(left.clone()),
-                    (KeyCode::Char('D'), Some(Item::Branch(b))) => {
+                    // Only the agent's: yours are yours to review and delete.
+                    (KeyCode::Char('D'), Some(Item::Branch(b))) if b.out => {
                         Action::DeleteBranch(b.name.clone())
                     }
-                    (KeyCode::Char('c'), Some(Item::Branch(b))) => {
+                    (KeyCode::Char('c'), Some(Item::Branch(b))) if b.out => {
                         Action::ReviewBranch(b.name.clone())
                     }
                     (
@@ -855,15 +999,19 @@ impl Menu {
                 .trim_end()
                 .to_string()
         };
-        let pushed_w = self
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Branch(b) => Some(b.name.chars().count()),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
+        let branch_width = |f: fn(&Branch) -> usize| {
+            self.items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Branch(b) => Some(f(b)),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        let pushed_w = branch_width(|b| b.name.chars().count());
+        let lanes_w = branch_width(|b| b.lanes.chars().count());
+        let size_w = branch_width(|b| b.size.map_or(1, |s| human_size(s).len()));
         let (repo_w, left_w) = (
             left_width(|l| l.repo.name.chars().count()),
             left_width(|l| l.thread.chars().count()),
@@ -929,11 +1077,26 @@ impl Menu {
                         }
                         Line::from(spans)
                     }
-                    Item::Branch(b) => Line::from(vec![
-                        Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
-                        Span::from(b.when.map(ago).unwrap_or_default()).dim(),
-                        Span::from(format!("  {}", b.subject)),
-                    ]),
+                    Item::Branch(b) => {
+                        let lanes = Span::from(format!("{:lanes_w$}  ", b.lanes));
+                        let lanes = match b.lanes.split(' ').next() {
+                            Some("diverged" | "unrelated") => lanes.red(),
+                            Some("agent" | "user") if b.lanes.contains(' ') => lanes.yellow(),
+                            _ => lanes.dim(),
+                        };
+                        let size = b.size.map_or("-".into(), human_size);
+                        let mut spans = vec![
+                            Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
+                            lanes,
+                            Span::from(format!("{size:>size_w$}  ")),
+                            Span::from(b.when.map(ago).unwrap_or_default()).dim(),
+                        ];
+                        if !b.local.is_empty() {
+                            spans.push(Span::from(format!("  [{}]", b.local.join(", "))).green());
+                        }
+                        spans.push(Span::from(format!("  {}", b.subject)));
+                        Line::from(spans)
+                    }
                 };
                 ListItem::new(line)
             })
@@ -980,6 +1143,9 @@ impl Menu {
                 ("q", "quit"),
             ],
             Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
+            Some(Item::Branch(b)) if !b.out => {
+                &[("a", "claude"), ("{ }", "features"), ("-", "go up"), ("q", "quit")]
+            }
             Some(Item::Branch(_)) => &[
                 ("a", "claude"),
                 ("c", "review in curate"),
@@ -1571,11 +1737,7 @@ mod tests {
                 columns: Vec::new(),
             },
             Item::Heading("genie/memory".into()),
-            Item::Branch(Branch {
-                name: "genie/memory-1".into(),
-                subject: "a commit".into(),
-                when: None,
-            }),
+            Item::Branch(Branch::named("genie/memory-1", "a commit")),
         ]);
         m.title = thread.title();
         m.up = thread.up();
@@ -1600,7 +1762,7 @@ mod tests {
         );
         assert_eq!(
             rows[4],
-            "│▸ genie/memory-1    a commit                    │"
+            "│▸ genie/memory-1  agent  -    a commit          │"
         );
     }
 
@@ -1662,15 +1824,82 @@ mod tests {
         assert!(matches!(m.selected(), Some(Item::Go { label, .. }) if label == "memory"));
     }
 
+    /// A thread's lanes in a real repo: each branch as the thread view gives it.
+    #[test]
+    fn lane_branches_say_how_the_lanes_differ() {
+        use crate::tempdir::{self, git as g};
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let path = tempdir::repo(&tmp.path().join("project"));
+        let repo = Repo::new("project", &path);
+        let p = path.to_str().unwrap();
+        let git = |args: &[&str]| g(&[&["-C", p], args].concat());
+        let commit = |message: &str, file: &str, size: usize| {
+            std::fs::write(path.join(file), "x".repeat(size)).unwrap();
+            git(&["add", file]);
+            git(&["commit", "-q", "-m", message]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let main = git(&["rev-parse", "HEAD"]);
+        let one = commit("one", "a", 10);
+        let two = commit("two", "b", 20);
+        git(&["switch", "-q", "--orphan", "other"]);
+        let other = commit("elsewhere", "c", 50_000);
+        git(&["switch", "-q", "main"]);
+        git(&["reset", "-q", "--hard", &main]);
+        git(&["branch", "-f", "mine", &one]);
+        let lane = |direction: &str, name: &str, commit: &str| {
+            git(&[
+                "update-ref",
+                &format!("refs/namespaces/t-{direction}/refs/heads/{name}"),
+                commit,
+            ]);
+        };
+        lane("out", "same-1", &one);
+        lane("in", "same-1", &one);
+        lane("out", "ahead-1", &two);
+        lane("in", "ahead-1", &one);
+        lane("out", "behind-1", &one);
+        lane("in", "behind-1", &two);
+        lane("out", "far-1", &other);
+        lane("in", "far-1", &one);
+        lane("out", "agents", &two);
+        lane("in", "yours", &one);
+        git(&["branch", "-D", "-q", "other"]);
+        // As fetched: your copy of it keeps nothing of its own.
+        git(&["update-ref", "refs/remotes/bottle/t/far-1", &other]);
+        let items = thread_items(&repo, "t").unwrap();
+        let branches: std::collections::BTreeMap<String, Branch> = items
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Branch(b) => Some((b.name.clone(), b)),
+                _ => None,
+            })
+            .collect();
+        let said = |name: &str| {
+            let b = &branches[name];
+            (b.lanes.as_str(), b.local.join(" "), b.out)
+        };
+        assert_eq!(said("same-1"), ("both", "mine".into(), true));
+        assert_eq!(said("ahead-1"), ("agent 1 ahead", "mine@user".into(), true));
+        assert_eq!(
+            said("behind-1"),
+            ("agent 1 behind", "mine@agent".into(), true)
+        );
+        assert_eq!(said("far-1"), ("unrelated", "mine@user".into(), true));
+        assert_eq!(said("agents"), ("agent", String::new(), true));
+        assert_eq!(said("yours"), ("user", "mine".into(), false));
+        // Only far-1 has what no other ref has: the commit elsewhere, its tree, and its 50K file.
+        assert!(branches["far-1"].size.unwrap() > 0);
+        for name in ["same-1", "ahead-1", "behind-1", "agents", "yours"] {
+            assert_eq!(branches[name].size, Some(0), "{name}");
+        }
+        assert_eq!(branches["far-1"].subject, "elsewhere");
+    }
+
     #[test]
     fn braces_move_between_sections() {
-        let branch = |name: &str| {
-            Item::Branch(Branch {
-                name: name.into(),
-                subject: String::new(),
-                when: None,
-            })
-        };
+        let branch = |name: &str| Item::Branch(Branch::named(name, ""));
         let mut m = Menu::new(vec![
             Item::Heading("genie/b".into()),
             branch("genie/b-2"),

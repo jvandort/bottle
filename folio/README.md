@@ -105,11 +105,19 @@ left. Elsewhere, or after `-`, it shows the global view: the global notes and
 what threads propose to them, then every repo, each marked with what waits in it
 and `[current directory]` for the one you're in. A repo is listed even before
 any thread has made its shared notes, which opening them makes. A thread's view
-has the branches it pushed to its lane, grouped by feature: a branch's name up
-to its last `-`, when what follows is a number. A feature's branches are newest
-first, by that number, and the features are newest first, by their newest
-branch's last commit. Branches that don't end in a number are under "No
-feature". A repo's threads are a table with `folio list`'s columns, most
+has the branches in its lanes, the ones it pushed and the ones you handed it,
+grouped by feature: a branch's name up to its last `-`, when what follows is a
+number. A feature's branches are newest first, by that number, and the features
+are newest first, by their newest branch's last commit. Branches that don't end
+in a number are under "No feature". Each says which lanes have it, `agent`,
+`user`, or `both` when they're at one commit, and otherwise how the agent's
+differs from yours: `agent 2 ahead`, `agent 1 behind`, `diverged 2/1` (the
+agent's commits, then yours), or `unrelated`, with no history in common. Then
+comes its size, the disk space of what no other ref of the repo has, so what
+deleting it would free once git collects its garbage (another of the thread's
+branches keeps what it shares, and your fetched copy of it doesn't count), and
+in brackets your own branches at one of its heads, marked `@agent` or `@user`
+when the lanes differ. A repo's threads are a table with `folio list`'s columns, most
 recently active first. Enter only moves between views, into a repo or a thread,
 and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
 you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`
@@ -139,7 +147,8 @@ proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
 one ends. `D` on a thread's branch deletes it
 from the thread's lane, as `curate integrate` does, leaving the agent's own
-copy: you're asked y/N if all of it is in main already, else to type its name. On what a deleted thread left, `D`
+copy: you're asked y/N if all of it is in main already, else to type its name.
+`c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`
 deletes it, once you've typed its thread's name. Without a terminal, `folio` lists the view it would start in.
 `folio list`'s NOTES says how many proposals each thread has waiting, `*` if one
 changes `rules/`.
