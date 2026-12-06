@@ -1,5 +1,6 @@
-//! The working line follows its upstream while you read. A fetch that moves it brings your
-//! files along, as unread, and leaves your approvals alone.
+//! The working line follows its upstream while you read when something says to: `curate git`
+//! with a fast-forward or a reset brings your files along, as unread, and leaves your approvals
+//! alone. folio does that when an agent pushes the branch. A fetch alone moves nothing.
 
 mod harness;
 
@@ -72,11 +73,29 @@ mod follow_upstream {
         }
     }
 
+    /// What folio runs, in read mode, to bring the working line to what was pushed.
+    fn follow(f: &Fixture, how: &[&str]) -> i32 {
+        let mut args = vec!["git"];
+        args.extend(how);
+        args.push("origin/wip");
+        f.t.repo.curate(&args).code
+    }
+
     #[test]
-    fn a_fetch_brings_the_working_line_and_your_files_along_as_unread() {
+    fn a_fetch_alone_moves_nothing() {
+        let f = set_up();
+        let tip = f.t.repo.git(&["rev-parse", "wip"]);
+        f.push("g.txt", "new\n");
+        assert_eq!("", f.fetch());
+        assert_eq!(tip, f.t.repo.git(&["rev-parse", "wip"]));
+    }
+
+    #[test]
+    fn curate_git_brings_the_working_line_and_your_files_along_as_unread() {
         let f = set_up();
         let pushed = f.push("g.txt", "new\n");
-        let said = f.fetch();
+        f.fetch();
+        assert_eq!(follow(&f, &["merge", "--ff-only", "-q"]), 0);
         assert_eq!(pushed, f.t.repo.git(&["rev-parse", "wip"]));
         assert_eq!("new\n", f.t.repo.read("g.txt"));
         assert_eq!(
@@ -87,19 +106,49 @@ mod follow_upstream {
             ["?? g.txt", "M  f.txt"],
             &sorted(f.t.repo.short_status())[..]
         );
-        assert!(said.contains("'wip' followed origin/wip"), "{said}");
-    }
-
-    #[test]
-    fn write_mode_finds_the_new_tip_clean() {
-        let f = set_up();
-        f.push("g.txt", "new\n");
-        f.fetch();
+        // Write mode finds the new tip clean, and the approval comes back.
         assert_eq!(f.t.repo.curate(&["write"]).code, 0);
         assert!(f.t.repo.short_status().is_empty());
         assert_eq!(f.t.repo.curate(&["read"]).code, 0);
-        // The approval came back.
         assert!(f.t.repo.short_status().contains(&"M  f.txt".to_string()));
+    }
+
+    #[test]
+    fn a_rewrite_is_followed_by_a_reset_that_keeps_your_edits() {
+        let f = set_up();
+        f.t.repo.write("mine.txt", "not committed\n");
+        // Someone rewrites wip: its last commit replaced, force-pushed.
+        fs::write(f.elsewhere.join("h.txt"), "instead\n").unwrap();
+        for args in [
+            &["add", "h.txt"][..],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--amend",
+                "-m",
+                "h",
+            ],
+            &["push", "-q", "-f", "origin", "HEAD:wip"],
+        ] {
+            git_in(&f.elsewhere, args, &[]).ok();
+        }
+        let rewritten = git_in(&f.elsewhere, &["rev-parse", "HEAD"], &[])
+            .stdout
+            .trim()
+            .to_string();
+        f.fetch();
+        assert_eq!(follow(&f, &["reset", "-q", "--keep"]), 0);
+        assert_eq!(rewritten, f.t.repo.git(&["rev-parse", "wip"]));
+        assert_eq!("instead\n", f.t.repo.read("h.txt"));
+        assert_eq!("not committed\n", f.t.repo.read("mine.txt"));
+        assert_eq!(
+            "refs/heads/curate/wip",
+            f.t.repo.git(&["symbolic-ref", "HEAD"])
+        );
     }
 
     #[test]
@@ -108,43 +157,29 @@ mod follow_upstream {
         let tip = f.t.repo.git(&["rev-parse", "wip"]);
         f.t.repo.write("f.txt", "ONE\ntwo\nmine\n");
         f.push("f.txt", "ONE\nTWO\nthree\n");
-        let said = f.fetch();
+        f.fetch();
+        assert_ne!(follow(&f, &["merge", "--ff-only", "-q"]), 0);
         assert_eq!(tip, f.t.repo.git(&["rev-parse", "wip"]));
         assert_eq!("ONE\ntwo\nmine\n", f.t.repo.read("f.txt"));
-        assert!(said.contains("stayed where it was"), "{said}");
+        assert_eq!(
+            "refs/heads/curate/wip",
+            f.t.repo.git(&["symbolic-ref", "HEAD"])
+        );
     }
 
     #[test]
-    fn not_over_commits_the_working_line_has_and_upstream_doesnt() {
-        let f = set_up();
-        f.t.repo.curate(&["write"]);
-        f.t.repo.write("mine.txt", "mine\n");
-        let mine = f.t.repo.commit_all("mine");
-        f.t.repo.curate(&["read"]);
-        f.push("g.txt", "new\n");
-        let said = f.fetch();
-        assert_eq!(mine, f.t.repo.git(&["rev-parse", "wip"]));
-        assert!(said.contains("curate git pull"), "{said}");
-    }
-
-    #[test]
-    fn write_mode_is_left_to_you() {
-        let f = set_up();
-        f.t.repo.curate(&["write"]);
-        let tip = f.t.repo.git(&["rev-parse", "wip"]);
-        f.push("g.txt", "new\n");
-        assert_eq!("", f.fetch());
-        assert_eq!(tip, f.t.repo.git(&["rev-parse", "wip"]));
-    }
-
-    #[test]
-    fn the_hook_is_installed_with_the_others() {
+    fn an_older_curates_reference_transaction_hook_is_deleted_and_yours_kept() {
         let f = set_up();
         let hook = f.t.repo.path.join(".git/hooks/reference-transaction");
-        assert!(
-            fs::read_to_string(hook)
-                .unwrap()
-                .contains("installed by curate")
-        );
+        fs::write(
+            &hook,
+            "#!/bin/sh\n# installed by curate; safe to delete\nexit 0\n",
+        )
+        .unwrap();
+        assert_eq!(f.t.repo.curate(&["status"]).code, 0);
+        assert!(!hook.exists());
+        fs::write(&hook, "#!/bin/sh\n# yours\nexit 0\n").unwrap();
+        assert_eq!(f.t.repo.curate(&["status"]).code, 0);
+        assert!(hook.exists());
     }
 }

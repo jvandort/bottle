@@ -1,28 +1,27 @@
-//! The four hooks, installing them, and what they do when git fires them.
+//! The three hooks, installing them, and what they do when git fires them.
 //!
 //! `post-index-change` is what makes an approval durable the instant it's made. `post-commit`
 //! does the same for a commit, and `post-checkout` stands a review down when HEAD leaves it, so
-//! that switching away needs no `curate write`. `reference-transaction` brings the working line
-//! along when a fetch moves its upstream while you read.
+//! that switching away needs no `curate write`.
+//!
+//! There was a fourth, `reference-transaction`, which brought the working line along when a fetch
+//! moved its upstream while you read. It ran on every ref git moved, so it went: what moves a
+//! working line under review is `curate git` (whoever runs it: you, or folio following an agent's
+//! push), and an older curate's is deleted where it's found (RETIRED).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use std::io::Read;
 use std::path::Path;
 
 use crate::error::Result;
 use crate::executable;
 use crate::gitcmd::HOOK_GUARD;
 use crate::state::{Mode, Repo, read};
-use crate::upstream::follow;
 
-pub const HOOKS: [&str; 4] = [
-    "post-index-change",
-    "post-checkout",
-    "post-commit",
-    "reference-transaction",
-];
+pub const HOOKS: [&str; 3] = ["post-index-change", "post-checkout", "post-commit"];
+/// Hooks an older curate installed, deleted where they're still its.
+const RETIRED: [&str; 1] = ["reference-transaction"];
 const MARKER: &str = "# installed by curate; safe to delete";
 
 /// The hook, which has to survive curate moving or going away.
@@ -34,29 +33,12 @@ const MARKER: &str = "# installed by curate; safe to delete";
 /// It also answers the git curate runs itself without starting curate, which is most of the
 /// times it fires.
 pub fn script(name: &str, me: &str) -> String {
-    // reference-transaction fires for every ref git moves, each commit and each checkout, and
-    // three times each. Only a committed one that moved a remote-tracking ref can concern curate,
-    // so the shell decides that, and curate starts only for a fetch.
-    let fetches = name == "reference-transaction";
-    let only_fetches = if fetches {
-        "[ \"$1\" = committed ] || exit 0\n\
-         MOVED=$(cat)\n\
-         case \"$MOVED\" in *\" refs/remotes/\"*) ;; *) exit 0 ;; esac\n"
-    } else {
-        ""
-    };
-    let feed = if fetches {
-        "printf \"%s\\n\" \"$MOVED\" | "
-    } else {
-        ""
-    };
     format!(
         "#!/bin/sh\n{MARKER}\n\
          [ \"${HOOK_GUARD}\" = 1 ] && exit 0  # curate's own git\n\
-         {only_fetches}\
          CURATE=\"{me}\"\n\
          [ -f \"$CURATE\" ] || exit 0        # curate moved or went away\n\
-         {feed}\"$CURATE\" hook {name} \"$@\" || true\n\
+         \"$CURATE\" hook {name} \"$@\" || true\n\
          exit 0\n"
     )
 }
@@ -111,6 +93,12 @@ pub fn install(repo: &Repo, quiet: bool) -> Result<Vec<&'static str>> {
         fs::write(&path, &wanted)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
         written.push(name);
+    }
+    for name in RETIRED {
+        let path = hooks.join(name);
+        if path.exists() && read(&path).contains(MARKER) {
+            fs::remove_file(&path)?;
+        }
     }
     Ok(written)
 }
@@ -168,26 +156,8 @@ pub fn hook(repo: &Repo, args: &[String]) -> Result<i32> {
                 repo.recover()?;
             }
         }
-        "post-commit" => {
-            if repo.mode() == Mode::Read && repo.on(&session.clean) {
-                session.record(repo, Mode::Read)?;
-            }
-        }
-        "reference-transaction" => {
-            if args.first().is_none_or(|a| a != "committed") {
-                return Ok(0);
-            }
-            let mut input = String::new();
-            let _ = std::io::stdin().read_to_string(&mut input);
-            let moved: Vec<(String, String, String)> = input
-                .lines()
-                .filter_map(|line| {
-                    let (old, rest) = line.split_once(' ').unwrap_or((line, ""));
-                    let (new, reference) = rest.split_once(' ').unwrap_or((rest, ""));
-                    (!reference.is_empty()).then(|| (old.into(), new.into(), reference.into()))
-                })
-                .collect();
-            follow(repo, &moved)?;
+        "post-commit" if repo.mode() == Mode::Read && repo.on(&session.clean) => {
+            session.record(repo, Mode::Read)?;
         }
         _ => {}
     }
