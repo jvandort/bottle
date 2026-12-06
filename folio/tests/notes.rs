@@ -709,7 +709,7 @@ fn a_threads_view_has_its_branches_newest_first_and_their_versions_folded() {
         &[
             (b"THREAD", b"G\r"),
             (b"scratchpad", b"za"),
-            (b"version", b"q"),
+            (b"version 1", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
