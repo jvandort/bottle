@@ -29,6 +29,9 @@ pub struct Local {
     pub name: String,
     pub commit: String,
     pub of: Option<Of>,
+    /// It tracks a branch of a remote that's no thread's (your main, origin's): never a thread's
+    /// by its name.
+    pub elsewhere: bool,
 }
 
 /// A curate review, as `curate list --porcelain` gives it.
@@ -44,6 +47,8 @@ pub struct Review {
     /// Whether its working line's still there.
     pub working_there: bool,
     pub of: Option<Of>,
+    /// Its working line tracks a remote that's no thread's.
+    pub elsewhere: bool,
 }
 
 /// What a repo holds of threads beside their lanes.
@@ -106,6 +111,12 @@ impl Remnants {
                 tracks.entry(name).or_default().1 = value.into();
             }
         }
+        // Tracking a remote, but not a thread's.
+        let elsewhere = |name: &str| {
+            tracks
+                .get(name)
+                .is_some_and(|(remote, _)| !remote.is_empty() && !remote.starts_with(REMOTE_PREFIX))
+        };
         let mut reviews = read_reviews(repo);
         let clean: Vec<&str> = reviews.iter().map(|r| r.clean.as_str()).collect();
         let mut remnants = Remnants::default();
@@ -116,6 +127,7 @@ impl Remnants {
                 name: name.into(),
                 commit: commit.into(),
                 of: of(name, tracks.get(name)),
+                elsewhere: elsewhere(name),
             };
             match name.strip_prefix("curate/") {
                 // Its review's, if one has it; else a dropped review's, its working line's.
@@ -123,6 +135,7 @@ impl Remnants {
                     if !clean.contains(&format!("refs/heads/{name}").as_str()) {
                         remnants.dropped.push(Local {
                             of: of(working, tracks.get(working)),
+                            elsewhere: elsewhere(working),
                             ..local
                         });
                     }
@@ -133,6 +146,7 @@ impl Remnants {
         for review in &mut reviews {
             review.working_there = there.contains(&review.working);
             review.of = of(&review.working, tracks.get(review.working.as_str()));
+            review.elsewhere = elsewhere(&review.working);
         }
         remnants.reviews = reviews;
         Ok(remnants)
@@ -141,9 +155,10 @@ impl Remnants {
     /// What's `thread`'s, whose lanes have the branches `lanes`: by what it tracks, or by a name
     /// one of them has. Each with its branch.
     pub fn of_thread(&self, thread: &str, lanes: &[String]) -> Remnants {
-        let mine = |name: &str, of: &Option<Of>| -> Option<Of> {
+        let mine = |name: &str, of: &Option<Of>, elsewhere: bool| -> Option<Of> {
             match of {
                 Some(of) => (of.thread == thread).then(|| of.clone()),
+                None if elsewhere => None,
                 None => lanes.iter().any(|b| b == name).then(|| Of {
                     thread: thread.into(),
                     branch: name.into(),
@@ -153,7 +168,7 @@ impl Remnants {
         let locals = |all: &[Local], named: fn(&str) -> &str| -> Vec<Local> {
             all.iter()
                 .filter_map(|l| {
-                    let of = mine(named(&l.name), &l.of)?;
+                    let of = mine(named(&l.name), &l.of, l.elsewhere)?;
                     Some(Local {
                         of: Some(of),
                         ..l.clone()
@@ -168,7 +183,7 @@ impl Remnants {
                 .reviews
                 .iter()
                 .filter_map(|r| {
-                    let of = mine(&r.working, &r.of)?;
+                    let of = mine(&r.working, &r.of, r.elsewhere)?;
                     Some(Review {
                         of: Some(of),
                         ..r.clone()
@@ -183,29 +198,32 @@ impl Remnants {
     /// reviews whose working line is gone or a gone thread's, and dropped reviews' clean lines
     /// that no thread has.
     pub fn left_over(&self, threads: &[String], lanes: &BTreeMap<String, Vec<String>>) -> Remnants {
-        let a_thread = |name: &str, of: &Option<Of>| match of {
+        let a_thread = |name: &str, of: &Option<Of>, elsewhere: bool| match of {
             Some(of) => threads.contains(&of.thread),
-            None => lanes.values().any(|bs| bs.iter().any(|b| b == name)),
+            None => !elsewhere && lanes.values().any(|bs| bs.iter().any(|b| b == name)),
         };
         Remnants {
             locals: self
                 .locals
                 .iter()
-                .filter(|l| l.of.is_some() && !a_thread(&l.name, &l.of))
+                .filter(|l| l.of.is_some() && !a_thread(&l.name, &l.of, l.elsewhere))
                 .cloned()
                 .collect(),
             dropped: self
                 .dropped
                 .iter()
-                .filter(|l| !a_thread(l.name.strip_prefix("curate/").unwrap_or(&l.name), &l.of))
+                .filter(|l| {
+                    let working = l.name.strip_prefix("curate/").unwrap_or(&l.name);
+                    !a_thread(working, &l.of, l.elsewhere)
+                })
                 .cloned()
                 .collect(),
             reviews: self
                 .reviews
                 .iter()
                 .filter(|r| match &r.of {
-                    Some(_) => !a_thread(&r.working, &r.of),
-                    None => !r.working_there && !a_thread(&r.working, &None),
+                    Some(_) => !a_thread(&r.working, &r.of, r.elsewhere),
+                    None => !r.working_there && !a_thread(&r.working, &None, r.elsewhere),
                 })
                 .cloned()
                 .collect(),
@@ -256,6 +274,7 @@ fn read_reviews(repo: &Path) -> Vec<Review> {
                 approvals: approvals.into(),
                 working_there: false,
                 of: None,
+                elsewhere: false,
             })
         })
         .collect()
@@ -305,6 +324,7 @@ mod tests {
         for (branch, remote, merge) in [
             ("tracking", "bottle/t", "refs/heads/genie/t-1"),
             ("old", "bottle/gone", "refs/heads/genie/gone-1"),
+            ("main", "origin", "refs/heads/main"),
         ] {
             git(&["config", &format!("branch.{branch}.remote"), remote]);
             git(&["config", &format!("branch.{branch}.merge"), merge]);
@@ -348,6 +368,10 @@ mod tests {
         assert_eq!(ts.dropped.len(), 1);
         // Without a branch of that name, only what tracks it.
         assert_eq!(all.of_thread("t", &[]).locals.len(), 2);
+        // Your main, tracking origin's, is never a thread's for its name: not if an agent
+        // pushed a main to its lane.
+        let with_main = all.of_thread("t", &["main".into()]);
+        assert!(with_main.locals.iter().all(|l| l.name != "main"));
         // Left over: what tracks a thread there isn't. A clean line of a name a thread has
         // is that thread's.
         let lanes = BTreeMap::from([("t".to_string(), vec!["genie/t-1".to_string()])]);
