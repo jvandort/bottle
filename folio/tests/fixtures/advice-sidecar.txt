@@ -60,8 +60,8 @@ ssh work as well.
   with the same remotes. A push from there lands in this thread's lane, just as
   one from here does. Two checkouts writing one lane share it the way two people
   share a remote. If a push is refused as not a fast-forward, it lost a race, so
-  fetch `agent`, merge, and push again. Work there on a branch of its own (the
-  next `genie/<feature>-N`) so that the two rarely race.
+  fetch `agent`, merge, and push again. Work there on a branch of its own
+  (`genie/<feature>-sidecar`, say) so that the two rarely race.
 - `/notes` there is a second checkout of these notes. Commit there only what you
   find there, and run `git pull` before you push, both there and here. The
   shared notes are there too, but propose from one checkout only.

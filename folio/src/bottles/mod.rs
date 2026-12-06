@@ -221,9 +221,9 @@ mod tests {
                  - `origin` (`/workspace`) is the repo's upstream, up to date whenever you fetch. \
                  It's read-only.\n  \
                  - `host` has the user's own branches, as they stand in their repo. It's read-only.\n  \
-                 - `agent` has persistent branches for this bottle. Creating and fast-forwarding \
-                 branches are permitted. Pushes that rewrite history or delete branches are \
-                 forbidden."
+                 - `agent` has persistent branches for this bottle. Branches may be created, pushed \
+                 to, force-pushed, and deleted: what a force-push or delete replaces is kept for \
+                 the user."
             ),
             "{text}"
         );

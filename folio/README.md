@@ -54,8 +54,12 @@ never clashes. The repo key is the repo's name and a hash of its path.
   `curate integrate` does that for the branch it integrated. The rest stay
   until the thread is deleted.
 - **Its agent** is told how to work: every branch it pushes is
-  `genie/<feature>-N`, starting with `genie/<thread>-1`, and a rebase or a
-  squash is pushed as the next N rather than over the old one.
+  `genie/<feature>`, starting with `genie/<thread>`, it keeps pushing to it, a
+  rebase or squash (only when you ask) is force-pushed over it, and it deletes a
+  branch it's done with. folio keeps what each force-push or delete replaced as
+  the branch's next **version**, in its lane, out of every fetch's sight, so
+  nothing pushed is lost and no history is made up without a record. They go
+  when the branch does: `D`, or curate's integrate.
 
 A thread is **running**; **stopped**, its VM stopped with the disk intact (a
 crash, a restart); **paused**, its bottle deleted and a snapshot kept; or
@@ -82,7 +86,7 @@ beyond its own thread: the repo's, at `/repo-notes`, for agents working in it
 `~/.folio/<repo key>/repo-notes`; and the global, at `/global-notes`, for
 agents in any repo (how you work: your preferences, voice and style), kept in
 `~/.folio/global-notes`. Every agent reads them, so you approve what goes in.
-A bottle checks out your `main`, and proposes on `genie/<feature>-N` branches in
+A bottle checks out your `main`, and proposes on `genie/<feature>` branches in
 a lane of its own, which you review as you would its code: each thread's lane
 is a remote of the store, `bottle/<thread>` in the repo's and
 `bottle/<repo key>/<thread>` in the global, and `curate review` and `curate
@@ -106,10 +110,8 @@ what threads propose to them, then every repo, each marked with what waits in it
 and `[current directory]` for the one you're in. A repo is listed even before
 any thread has made its shared notes, which opening them makes. A thread's view
 has the branches in its lanes, the ones it pushed and the ones you handed it,
-grouped by feature: a branch's name up to its last `-`, when what follows is a
-number. A feature's branches are newest first, by that number, and the features
-are newest first, by their newest branch's last commit. Branches that don't end
-in a number are under "No feature". Each says which lanes have it, `agent`,
+newest first, by their last commit, and those the agent deleted, as what they
+were last. Each says which lanes have it, `agent`, `agent deleted it`,
 `user`, or `both` when they're at one commit, and otherwise how the agent's
 differs from yours: `agent 2 ahead`, `agent 1 behind`, `diverged 2/1` (the
 agent's commits, then yours), or `unrelated`, with no history in common. Then
@@ -117,7 +119,10 @@ comes its size, what deleting it with `D` would free once git collects its
 garbage, then in brackets your branches at one of its heads, marked `@agent` or
 `@user` when the lanes differ, and your own branches of it elsewhere, those that
 track it or have its name, marked `behind 2`, `moved on 1`, or `diverged`, then
-`review` if curate has a review of it. Another of the thread's branches keeps
+`review` if curate has a review of it, then `▸ 2 versions` if the agent rewrote
+or deleted it: what it was before each such push, folded away until you unfold
+them as vim does folds, `za` to toggle, `zo` and `zc` to open and close, and `zR`
+and `zM` for every branch's. Another of the thread's branches keeps
 what it shares. Under "Beside its lanes" is the rest of what the repo has of the
 thread: your branches of its branches gone from its lanes, curate's reviews of
 them, and the clean lines of reviews dropped that curate kept for commits nothing
@@ -697,8 +702,10 @@ output tells the bottle what moved and what didn't (`remote: bottle: ...`);
 folio serve logs it too. `git config bottle.follow false` in your repo turns it
 off. A namespace is what confines the
 bottle: every ref its `receive-pack` resolves is inside it, and your own refs
-aren't advertised to it at all. Pushes are append-only, refusing force-pushes
-and deletes, so nothing you've already read changes underneath you; no other
+aren't advertised to it at all. A push may force-push or delete a branch, and
+what it replaced is kept as the branch's next version, so nothing you've read is
+lost; your branch checked out where the rewritten one was follows the rewrite,
+as it does a fast-forward; no other
 bottle may push into the same namespace, but one it may ssh to; and your repo's own hooks don't run.
 Reading one namespace and writing another makes a two-lane exchange, where
 neither side's push is ever refused for what the other did: that's how

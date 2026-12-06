@@ -115,7 +115,7 @@ Update notes in place, because a stale note is worse than none. Keep track of:
 Commit straight to `main` and `git push` (it tracks `agent/main`) after every
 meaningful exchange, without asking. This overrides any default of committing
 or pushing only on request. The user's vault follows your pushes. A side
-branch, for what isn't memory yet, is `genie/<what>`. Pushes are append-only,
-so undo with a new commit. When the user asks, merge into `main` what they hand
+branch, for what isn't memory yet, is `genie/<what>`. Undo with a new commit,
+since the history is a log. When the user asks, merge into `main` what they hand
 you on `user`.
 "#;

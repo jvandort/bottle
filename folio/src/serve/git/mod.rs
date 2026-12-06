@@ -5,10 +5,10 @@
 //! hub's own refs (heads), or the refs in one git namespace of the hub (ns/<namespace>).
 //!
 //! A remote that takes pushes writes one namespace, which confines the push: every ref
-//! receive-pack resolves is inside it, and the hub's own refs aren't advertised. Pushes are
-//! append-only, refusing force-pushes and deletes; bottle's hooks run (hook.rs: pre-receive refuses
-//! a push with no namespace; post-receive has the hub's checked-out branches follow it), and the
-//! repo's own hooks never do.
+//! receive-pack resolves is inside it, and the hub's own refs aren't advertised. A push may
+//! force-push or delete; bottle's hooks run (hook.rs: pre-receive refuses a push with no
+//! namespace; post-receive keeps what a push rewrote or deleted as the branch's next version, and
+//! has the hub's checked-out branches follow it), and the repo's own hooks never do.
 
 use std::collections::HashMap;
 use std::fs;

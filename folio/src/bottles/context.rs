@@ -158,8 +158,8 @@ pub(super) fn describe_remote(remote: &Remote) -> String {
                 " Fetching it doesn't show your own pushes."
             };
             format!(
-                "{what} Creating and fast-forwarding branches are permitted. Pushes that rewrite \
-                 history or delete branches are forbidden.{echo}"
+                "{what} Branches may be created, pushed to, force-pushed, and deleted: what a \
+                 force-push or delete replaces is kept for the user.{echo}"
             )
         }
     }

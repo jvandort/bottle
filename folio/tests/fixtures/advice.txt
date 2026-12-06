@@ -14,10 +14,10 @@ checked out repo is an exchange with the user, and its remotes each have a role:
 
 | Repo | What it is | What you push |
 | --- | --- | --- |
-| `/workspace` | the work | `genie/<feature>-N` branches |
+| `/workspace` | the work | `genie/<feature>` branches |
 | `/notes` | your personal notes | `main` |
-| `/repo-notes` | notes for every agent in `project` | `genie/<feature>-N` branches |
-| `/global-notes` | notes for every agent in any repo | `genie/<feature>-N` branches |
+| `/repo-notes` | notes for every agent in `project` | `genie/<feature>` branches |
+| `/global-notes` | notes for every agent in any repo | `genie/<feature>` branches |
 
 Files can also be shared between you and the user without git. When it helps,
 ask the user to run `folio cp fix-it:<path> <destination>` or
@@ -25,14 +25,17 @@ ask the user to run `folio cp fix-it:<path> <destination>` or
 
 ## Git workflow
 
-Name every branch you push `genie/<feature>-N`. This thread's first is
-`genie/fix-it-1`, and each distinct line of work gets its own feature name.
-To rebase or squash, push the result to a new branch at the next N. If a push
-is refused as not a fast-forward, the lane moved since you fetched it. Fetch
-`agent`, merge, and push again. After a push to `/workspace`, tell the user the
-branch and how to pick it up:
+Name every branch you push `genie/<feature>`, giving each distinct line of work
+its own name, and keep pushing to it as the work goes on. This thread's first is
+`genie/fix-it`. You may force-push and delete branches on `agent`: folio keeps
+what each force-push or delete replaced, for the user to see and delete. When a
+branch is done with, superseded or abandoned, delete it from `agent`
+(`git push agent --delete <branch>`) and say so. If a push is refused as not a
+fast-forward, the lane moved since you fetched it. Fetch `agent`, merge, and
+push again, rather than forcing over what you haven't seen. After a push to
+`/workspace`, tell the user the branch and how to pick it up:
 
-    git fetch bottle/fix-it && git switch genie/<feature>-N
+    git fetch bottle/fix-it && git switch genie/<feature>
 
 - **Push as you go**, without being asked. This overrides any default
   instruction to commit or push only on request. A push is the only way the
@@ -42,11 +45,11 @@ branch and how to pick it up:
   merge in what's new there. Merges are your responsibility, even when the user
   committed on an older base on purpose. Resolve them, say what you decided, and
   carry on.
-- **The history is an append-only transcript** of the exchange. Merge commits,
-  typos, and undos are expected, so don't apologise for them or tidy them up.
-  Undo by adding to the existing history. Merge the user's changes rather than
-  rebasing onto them.
-- **Squash only when the user asks**, and push the result as the next N.
+- **The history is a log** of the exchange. Merge commits, typos, and undos are
+  expected, so don't apologise for them or tidy them up. Undo by adding to the
+  existing history. Merge the user's changes rather than rebasing onto them.
+- **Rebase or squash only when the user asks**, and force-push the result to the
+  same branch.
 
 ## Your notes
 
@@ -103,7 +106,7 @@ the user reviews every line and merges it or not.
   read it. A rule with `paths:` frontmatter (`paths: ["**/*.groovy"]`) loads
   when a file it names is read. Everything else is read when wanted. Every line
   in `rules/` costs every agent every session, so keep them few and short.
-- **To propose**, branch `genie/<feature>-N` from `host/main`, commit, push it
+- **To propose**, branch `genie/<feature>` from `host/main`, commit, push it
   to `agent`, switch back to `main`, and tell the user what you proposed and
   why. Never commit on `main`, because it's the user's.
 - **They're kept current for you.** Each time Claude starts, a checkout on
@@ -158,8 +161,8 @@ ssh work as well.
   with the same remotes. A push from there lands in this thread's lane, just as
   one from here does. Two checkouts writing one lane share it the way two people
   share a remote. If a push is refused as not a fast-forward, it lost a race, so
-  fetch `agent`, merge, and push again. Work there on a branch of its own (the
-  next `genie/<feature>-N`) so that the two rarely race.
+  fetch `agent`, merge, and push again. Work there on a branch of its own
+  (`genie/<feature>-sidecar`, say) so that the two rarely race.
 - `/notes` there is a second checkout of these notes. Commit there only what you
   find there, and run `git pull` before you push, both there and here. The
   shared notes are there too, but propose from one checkout only.
