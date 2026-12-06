@@ -280,6 +280,12 @@ fn dispatch(repo: &Repo, args: &[String]) -> Result<i32> {
                 );
                 start::start(repo, &Args::default())?;
             }
+            if to == Mode::Read
+                && let Some(mut session) = repo.session()
+                && let Some(base) = base::ask_if_left_behind(repo, &session)?
+            {
+                base::onto(repo, &mut session, &base)?;
+            }
             switch_mode(repo, to)
         }
         Verb::Status => commands::status(repo, &args),

@@ -1,6 +1,7 @@
 //! Reporting on reviews, and forgetting them.
 
 use crate::args::Args;
+use crate::base::left_behind;
 use crate::branches::local_name;
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
@@ -46,6 +47,15 @@ fn problems(repo: &Repo) -> Vec<String> {
         ));
     }
     for s in repo.sessions() {
+        if left_behind(repo, &s) {
+            wrong.push(format!(
+                "{} was rewritten, and its review's base {} isn't in it any more.\n\
+                 Reading it asks which base it has now: `curate review {}`.",
+                named(&s.working),
+                abbrev(&s.base, 8),
+                short(&s.working)
+            ));
+        }
         // Both are recoverable. Deleting a branch takes its reflog, but commits made on it are
         // still in HEAD's, and the objects outlive the ref until gc.
         for (line, name) in [(&s.clean, "clean"), (&s.working, "working")] {

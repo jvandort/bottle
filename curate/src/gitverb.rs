@@ -15,6 +15,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::base::{left_behind, left_behind_note};
 use crate::error::{Refused, Result};
 use crate::gitcmd::HOOK_GUARD;
 use crate::modes::switch_mode;
@@ -132,5 +133,10 @@ pub fn git(repo: &Repo, args: &[String]) -> Result<i32> {
     // However it went, Ctrl-C included: leaving you on the clean line with the working line's
     // index would be the one state curate exists to prevent.
     restore(repo, &session)?;
+    // A pull, or folio bringing an agent's push along, may have rewritten the working line past
+    // its base. Not asked here: the command was git's, and whoever ran it may not be you.
+    if left_behind(repo, &session) {
+        eprintln!("curate: {}", left_behind_note(&session));
+    }
     Ok(code)
 }

@@ -306,6 +306,15 @@ the same fallbacks when something conflicts. With no base named, a terminal
 gets the same list as a copy, the current base marked. You come back in the
 mode you were in, and it prints the command that goes back to the old base.
 
+When the rebase took the old base out of the working line's history, as one
+onto another branch does, curate notices. Reading the review, with `curate
+read` or `curate review`, asks which base it has now before anything moves,
+and cancelling leaves you where you were. Off a terminal it says so and reads
+anyway. `curate status` lists it as something wrong, and so does a `curate git`
+that rewrote it, such as folio bringing an agent's force-push along. A rebase
+that keeps the old base in its history, onto a newer `main` say, can't be told
+apart from more work on the branch, so that one's still yours to notice.
+
 ## Shipping a finished review
 
 ```sh

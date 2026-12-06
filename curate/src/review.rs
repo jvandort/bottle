@@ -13,6 +13,7 @@
 use std::fs;
 
 use crate::args::Args;
+use crate::base::{ask_if_left_behind, onto};
 use crate::branches::{branch_name, fetch, local_for, remotes, switch_to, to_review};
 use crate::error::{Refused, Result};
 use crate::modes::switch_mode;
@@ -104,6 +105,11 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
             named(&local)
         )));
     }
+    // Asked here, before anything moves, and answered once the review is the one you're in.
+    let rebase = match &target {
+        Some(target) => ask_if_left_behind(repo, target)?,
+        None => None,
+    };
 
     let leaving = repo.session();
     let was_reading = leaving.is_some() && repo.mode() == Mode::Read;
@@ -124,6 +130,11 @@ pub fn review(repo: &Repo, args: &Args) -> Result<i32> {
         }
         if let Some(beginning) = beginning {
             begin(repo, beginning, true)?;
+        }
+        if let Some(base) = &rebase
+            && let Some(mut session) = repo.session()
+        {
+            onto(repo, &mut session, base)?;
         }
         switch_mode(repo, Mode::Read)?;
         Ok(())

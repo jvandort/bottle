@@ -18,7 +18,56 @@ use crate::modes::switch_mode;
 use crate::state::{Mode, Repo, Session, abbrev, named, write};
 use crate::ui::{interactive, pick_base, uninterrupted};
 
-fn ask(repo: &Repo, session: &Session) -> Result<String> {
+/// Whether the review's working line was rewritten past its base: the base isn't in its history
+/// any more, so everything between the two would read as unreviewed, or as undone.
+///
+/// Only that much is certain. A rebase onto a base further back still has the old one in its
+/// history, and only the review it shows can tell you.
+pub fn left_behind(repo: &Repo, session: &Session) -> bool {
+    !session.base.is_empty()
+        && repo.objects.rev(&session.working).is_some()
+        && !repo
+            .git([
+                "merge-base",
+                "--is-ancestor",
+                &session.base,
+                &session.working,
+            ])
+            .ok()
+}
+
+/// What to say about a review left behind, where there's no asking.
+pub fn left_behind_note(session: &Session) -> String {
+    format!(
+        "{} was rewritten, and its review's base {} isn't in it any more.\n\
+         `curate update-base` moves the review onto the base it has now.",
+        named(&session.working),
+        abbrev(&session.base, 8)
+    )
+}
+
+/// Before reading a review whose working line was rewritten past its base, which base it has now.
+///
+/// Asked before anything moves, so cancelling leaves you where you were. None when there's
+/// nothing to ask, or no one to ask, in which case it's said instead. The answer is for
+/// `onto`, once the review is the one you're in.
+pub fn ask_if_left_behind(repo: &Repo, session: &Session) -> Result<Option<String>> {
+    if !left_behind(repo, session) {
+        return Ok(None);
+    }
+    if session.fixup_pending() || !interactive() {
+        eprintln!("curate: {}", left_behind_note(session));
+        return Ok(None);
+    }
+    let why = format!(
+        "{} was rewritten, and the review's base isn't in it any more.",
+        named(&session.working)
+    );
+    let base = ask(repo, session, Some(why))?;
+    Ok((base != session.base).then_some(base))
+}
+
+fn ask(repo: &Repo, session: &Session, why: Option<String>) -> Result<String> {
     let mut tips = Tips::new();
     // Read once, for the question.
     let refs = Refs::new(&repo.runner);
@@ -37,14 +86,18 @@ fn ask(repo: &Repo, session: &Session) -> Result<String> {
         names.join(", ")
     };
     let subject = repo.objects.subject(&session.base);
-    let header = vec![
+    let mut header: Vec<String> = why
+        .into_iter()
+        .flat_map(|why| [why, String::new()])
+        .collect();
+    header.extend([
         format!("The review of {}", named(&session.working)),
         format!(
             "  current base  {}  ({said})  {subject}",
             abbrev(&session.base, 8)
         ),
         String::new(),
-    ];
+    ]);
     let marks = BTreeMap::from([(session.base.clone(), "current base".to_string())]);
     pick_base(
         repo,
@@ -71,7 +124,7 @@ pub fn update_base(repo: &Repo, args: &Args) -> Result<i32> {
             .rev(name)
             .ok_or_else(|| Refused(format!("cannot resolve {name}")))?
     } else if interactive() {
-        ask(repo, &session)?
+        ask(repo, &session, None)?
     } else {
         return Err(Refused("which base? `curate update-base <base>`".into()));
     };
@@ -83,12 +136,19 @@ pub fn update_base(repo: &Repo, args: &Args) -> Result<i32> {
         return Ok(0);
     }
 
+    onto(repo, &mut session, &base)
+}
+
+/// The review you're in, onto `base`: its clean line replayed there, its approvals carried, and
+/// the base recorded. Every check comes before anything changes.
+pub fn onto(repo: &Repo, session: &mut Session, base: &str) -> Result<i32> {
+    let base = base.to_string();
     let old_base = session.base.clone();
     let Some(old_clean) = repo.objects.rev(&session.clean) else {
         return Err(Refused(format!("{} does not exist", named(&session.clean))));
     };
     // Writes objects and no refs, so a refusal here leaves nothing behind.
-    let carried = carry(repo, &session, &base)?;
+    let carried = carry(repo, session, &base)?;
 
     // Every question is answered. From here on, things change, together.
     uninterrupted(|| -> Result<()> {
@@ -127,7 +187,7 @@ pub fn update_base(repo: &Repo, args: &Args) -> Result<i32> {
     let names = names_for(
         repo,
         &base,
-        &session,
+        session,
         &session.working,
         &mut Tips::new(),
         None,
