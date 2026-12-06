@@ -31,8 +31,9 @@
 //! working line of the curate review a worktree is reading stands in for a branch checked out
 //! there (curate's read mode has its clean line checked out): `curate status --porcelain` says
 //! which it is, and the same git runs through `curate git`, so what arrived shows as unread. A
-//! branch checked out nowhere is moved without files, but not on a rewrite if it's under review
-//! in curate, where it may have taken the review's base away. The repo's hooks don't run, as for
+//! branch checked out nowhere is moved without files, a paused review's working line too: if a
+//! rewrite took the review's base away, curate asks for one when it's next read. The repo's hooks
+//! don't run, as for
 //! the push itself, but for the fetch, which is what you'd run yourself.
 //!
 //! The bottle never learns host paths from this: a worktree is named by its directory's name, and
@@ -363,7 +364,7 @@ fn follow_push(
     }
     let checked_out = worktrees(git_dir);
     // curate's, if it reviews here: the working line of the review a worktree is reading, which
-    // stands in for the branch there, and every review's working line.
+    // stands in for the branch there.
     let curating = !targets.is_empty() && git_dir.join("curate").is_dir();
     let reading = match curating {
         true => reading(checked_out.values()),
@@ -386,7 +387,7 @@ fn follow_push(
             let label = format!("{} (in their curate review)", label(at));
             said.push(follow(branch, old, commit, at, &label, true));
         } else {
-            said.push(move_branch(git_dir, branch, old, commit, curating));
+            said.push(move_branch(git_dir, branch, old, commit));
         }
     }
     said
@@ -432,10 +433,10 @@ fn worktrees(git_dir: &Path) -> BTreeMap<String, PathBuf> {
 }
 
 /// Your branch `branch`, checked out nowhere, moved to `commit`, the bottle's it tracks having been
-/// at `old`: a fast-forward, or a rewrite of what you hadn't added to. Not the working line of a
-/// curate review, `curating`, on a rewrite: the review's base may be gone from it. What happened,
-/// for the bottle.
-fn move_branch(git_dir: &Path, branch: &str, old: &str, commit: &str, curating: bool) -> String {
+/// at `old`: a fast-forward, or a rewrite of what you hadn't added to. A paused curate review's
+/// working line moves too: a rewrite past its base is curate's to ask about when it's next read.
+/// What happened, for the bottle.
+fn move_branch(git_dir: &Path, branch: &str, old: &str, commit: &str) -> String {
     let local = format!("refs/heads/{branch}");
     let tip = stdout(&git(
         git_dir,
@@ -454,12 +455,6 @@ fn move_branch(git_dir: &Path, branch: &str, old: &str, commit: &str, curating: 
     .success();
     if !ahead && tip != old {
         return format!("didn't move the user's {branch}: it has commits yours doesn't");
-    }
-    if !ahead && curating && reviewed(git_dir).contains(&local) {
-        return format!(
-            "didn't move the user's {branch}: they're reviewing it in curate, and a rewrite may \
-             have moved where the review starts. Tell them, so they can bring the review along"
-        );
     }
     let moved = git(git_dir, false, &["update-ref", &local, commit, &tip]);
     if !moved.status.success() {
@@ -494,14 +489,6 @@ fn reading<'a>(worktrees: impl Iterator<Item = &'a PathBuf>) -> BTreeMap<String,
         }
     }
     found
-}
-
-/// Every curate review's working line, a full refname: `curate list --porcelain`.
-fn reviewed(git_dir: &Path) -> Vec<String> {
-    stdout(&curate(git_dir, &["list", "--porcelain"]))
-        .lines()
-        .filter_map(|l| l.split('\t').nth(1).map(String::from))
-        .collect()
 }
 
 /// curate, as folio finds it (review.rs), run in `cwd` with none of receive-pack's environment.

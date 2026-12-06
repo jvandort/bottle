@@ -769,29 +769,27 @@ fn a_branch_youre_reading_in_curate_comes_along_through_curate() {
 }
 
 #[test]
-fn a_rewrite_of_a_branch_under_review_not_read_waits_for_the_user() {
+fn a_rewrite_of_a_branch_under_review_not_read_moves_it_for_curate_to_ask_about() {
     let f = Follow::new();
     f.curate(&["start", "--from", "main"]);
     // Paused: you left it for another branch.
     git_in(&f.repo, &["switch", "-q", "-c", "elsewhere", "main"]);
-    let before = f.users("genie/x");
     git_in(&f.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
-    f.write("b.txt", "instead\n");
+    let rewritten = f.write("b.txt", "instead\n");
     let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(f.users("genie/x"), before);
+    assert_eq!(f.users("genie/x"), rewritten);
     assert!(
-        stderr(&out).contains("they're reviewing it in curate"),
+        stderr(&out).contains(&format!(
+            "moved the user's genie/x to {}, rewritten",
+            &rewritten[..12]
+        )),
         "{}",
         stderr(&out)
     );
-    // A fast-forward of it moves it.
-    git_in(&f.w.dir, &["reset", "-q", "--hard", &before]);
-    let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    let pushed = f.write("c.txt", "more\n");
-    f.push();
-    assert_eq!(f.users("genie/x"), pushed);
+    // The review reads it, as rewritten, when you go back to it.
+    f.curate(&["review", "genie/x"]);
+    assert_eq!(git_in(&f.repo, &["rev-parse", "genie/x"]), rewritten);
 }
 
 #[test]
