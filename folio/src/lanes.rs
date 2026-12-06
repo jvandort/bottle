@@ -37,6 +37,31 @@ pub fn versions_prefix(namespace: &str, branch: &str) -> String {
     format!("refs/namespaces/{namespace}/refs/versions/{branch}/")
 }
 
+/// The versions of the agent's branches of `thread` in `repo`: each branch's, by number, oldest
+/// first, with its commit.
+pub fn versions(repo: &Path, thread: &str) -> Result<BTreeMap<String, Vec<(u64, String)>>, String> {
+    let lane = format!("refs/namespaces/{}/refs/versions/", namespace(thread, OUT));
+    let out = git(
+        &["for-each-ref", "--format=%(objectname) %(refname)", &lane],
+        Some(repo),
+    )?;
+    let mut found: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+    for (commit, name) in out.lines().filter_map(|l| l.split_once(' ')) {
+        let Some((branch, n)) = name.strip_prefix(&lane).and_then(|r| r.rsplit_once('/')) else {
+            continue;
+        };
+        let Ok(n) = n.parse() else { continue };
+        found
+            .entry(branch.into())
+            .or_default()
+            .push((n, commit.into()));
+    }
+    for versions in found.values_mut() {
+        versions.sort();
+    }
+    Ok(found)
+}
+
 pub fn remote_name(thread: &str) -> String {
     format!("{REMOTE_PREFIX}{thread}")
 }
@@ -179,7 +204,8 @@ pub fn rename_lane(repo: &Path, old: (&str, &str), new: (&str, &str)) -> Result<
     register_remote(repo, new_remote, &namespace(new, OUT), &namespace(new, IN))
 }
 
-/// The lane's refs: branch name (or, with `full`, the whole ref) to commit.
+/// The lane's branches, name to commit; or, with `full`, all its refs, its branches' versions
+/// among them, whole ref to commit.
 pub fn branches(
     repo: &Path,
     thread: &str,
@@ -195,13 +221,12 @@ pub fn branches(
     Ok(out
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .map(|(commit, r)| {
-            let name = if full {
-                r.to_string()
-            } else {
-                r.strip_prefix(&heads).unwrap_or(r).to_string()
+        .filter_map(|(commit, r)| {
+            let name = match full {
+                true => r,
+                false => r.strip_prefix(&heads)?,
             };
-            (name, commit.to_string())
+            Some((name.to_string(), commit.to_string()))
         })
         .collect())
 }
@@ -635,8 +660,10 @@ mod tests {
 
     #[cfg(feature = "integration")]
     #[test]
-    fn a_deleted_branch_goes_from_the_agents_lane_with_its_tracking_ref() {
+    fn a_deleted_branch_goes_from_the_agents_lane_with_its_tracking_ref_and_versions() {
         let (lane, _) = fetched();
+        let version = "refs/namespaces/t-out/refs/versions/genie/t-1/1";
+        lane.git(&["update-ref", version, "HEAD"]);
         let result = lane.push(&["bottle/t", ":refs/heads/genie/t-1"]);
         let said = String::from_utf8_lossy(&result.stderr);
         assert!(result.status.success(), "{said}");
@@ -651,6 +678,10 @@ mod tests {
                 "--format=%(refname)",
                 "refs/remotes/bottle/t/"
             ]),
+            ""
+        );
+        assert_eq!(
+            lane.git(&["for-each-ref", "--format=%(refname)", version]),
             ""
         );
     }

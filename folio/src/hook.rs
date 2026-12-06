@@ -106,6 +106,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> ExitCode {
 /// A push to a thread's lane remote (lanes.rs): a branch it deletes from the user's lane is
 /// deleted from the agent's too, if it's still what the user last fetched of it, in one
 /// compare-and-delete, so a push from the agent since keeps it, and the push is refused, saying so.
+/// Its versions go with it.
 /// The -c settings the remote's receive-pack runs with say which remote and lane: folio.remote and
 /// folio.out.
 fn lane_pre_receive() -> ExitCode {
@@ -152,6 +153,14 @@ fn lane_pre_receive() -> ExitCode {
         if fetched.as_deref() == Some(agent.as_str())
             && git(&["update-ref", "-d", &lane, &agent]).is_some()
         {
+            // Its versions too: it's done with.
+            let prefix = crate::lanes::versions_prefix(&out, branch);
+            for version in git(&["for-each-ref", "--format=%(refname)", &prefix])
+                .unwrap_or_default()
+                .lines()
+            {
+                git(&["update-ref", "-d", version]);
+            }
             println!("folio: deleted {branch} from the agent's lane");
         } else {
             println!("folio: kept {branch}: the agent has pushed to it since you fetched it");

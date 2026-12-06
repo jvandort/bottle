@@ -441,10 +441,21 @@ fn main_of(repo: &Repo) -> String {
 /// few words; None if nothing would: all of it is there already, however it got there (squashed,
 /// say). Its content, not its commits.
 pub fn unmerged(repo: &Repo, thread: &str, branch: &str) -> Result<Option<String>, String> {
-    let lane = format!(
+    let mut lane = format!(
         "refs/namespaces/{}/refs/heads/{branch}",
         lanes::namespace(thread, lanes::OUT)
     );
+    // One the agent deleted: what it was last.
+    if !crate::git::succeeds(&["rev-parse", "-q", "--verify", &lane], Some(&repo.path))
+        && let Some((n, _)) = lanes::versions(&repo.path, thread)?
+            .remove(branch)
+            .and_then(|v| v.last().cloned())
+    {
+        lane = format!(
+            "{}{n}",
+            lanes::versions_prefix(&lanes::namespace(thread, lanes::OUT), branch)
+        );
+    }
     let main = main_of(repo);
     let merged = std::process::Command::new("git")
         .args(["merge-tree", "--write-tree", &main, &lane])
@@ -525,17 +536,21 @@ pub struct Plan {
     /// Your branches of it, by name, that go with it.
     pub locals: Vec<String>,
     pub review: Option<crate::remnants::Review>,
+    /// What the agent's was before each push that rewrote or deleted it: the refs and commits.
+    pub versions: Vec<(String, String)>,
 }
 
 impl Plan {
     /// The plan for `branch` of `thread`, at `out` in the agent's lane and `in_` in yours, with
-    /// `of` your branches and reviews of it (Remnants::of_thread's).
+    /// `versions` the agent's earlier ones (lanes::versions), and `of` your branches and reviews of
+    /// it (Remnants::of_thread's).
     pub fn new(
         repo: &Repo,
         thread: &str,
         branch: &str,
         out: Option<&str>,
         in_: Option<&str>,
+        versions: &[(u64, String)],
         of: &crate::remnants::Remnants,
     ) -> Plan {
         let path = Some(repo.path.as_path());
@@ -559,10 +574,18 @@ impl Plan {
             lanes.push((lane(lanes::OUT), out.to_string()));
         }
         let yours = in_.map(|i| (lane(lanes::IN), i.to_string()));
+        // The agent's versions go with it: what it was before each rewrite, and, if it deleted
+        // it, all there is of it.
+        let prefix = lanes::versions_prefix(&lanes::namespace(thread, lanes::OUT), branch);
+        let versions: Vec<(String, String)> = versions
+            .iter()
+            .map(|(n, commit)| (format!("{prefix}{n}"), commit.clone()))
+            .collect();
+        let agents = out.or(versions.last().map(|(_, c)| c.as_str()));
         // Yours goes if the agent's has it, or if, the agent's and your branches of it that it
         // has gone, another ref still does (a branch of yours you pushed it from, say). With no
         // agent's, D isn't offered: yours is all there is to delete.
-        let your_lane = match (out, in_) {
+        let your_lane = match (agents, in_) {
             (_, None) => YourLane::None,
             (None, Some(_)) => YourLane::Goes,
             (Some(o), Some(i)) if contains(o, i) => YourLane::Goes,
@@ -572,6 +595,7 @@ impl Plan {
                     .filter(|l| contains(o, &l.commit))
                     .map(|l| format!("refs/heads/{}", l.name))
                     .chain([lane(lanes::OUT), self::fetched(thread, branch)])
+                    .chain(versions.iter().map(|(r, _)| r.clone()))
                     .collect();
                 let going: Vec<&str> = going.iter().map(String::as_str).collect();
                 match crate::remnants::only_on(&repo.path, &lane(lanes::IN), &going) {
@@ -586,7 +610,12 @@ impl Plan {
         }
         let locals = mine
             .iter()
-            .filter(|l| lanes.iter().any(|(_, head)| contains(head, &l.commit)))
+            .filter(|l| {
+                lanes
+                    .iter()
+                    .chain(&versions)
+                    .any(|(_, head)| contains(head, &l.commit))
+            })
             .map(|l| l.name.clone())
             .collect();
         let review = of
@@ -601,6 +630,7 @@ impl Plan {
             yours,
             locals,
             review,
+            versions,
         }
     }
 
@@ -619,12 +649,16 @@ impl Plan {
         let (out, in_) = (head(lanes::OUT), head(lanes::IN));
         let names = vec![branch.to_string()];
         let of = crate::remnants::Remnants::read(&repo.path)?.of_thread(thread, &names);
+        let versions = lanes::versions(&repo.path, thread)?
+            .remove(branch)
+            .unwrap_or_default();
         Ok(Plan::new(
             repo,
             thread,
             branch,
             out.as_deref(),
             in_.as_deref(),
+            &versions,
             &of,
         ))
     }
@@ -632,12 +666,13 @@ impl Plan {
     /// The walk for the size of what it frees: what no ref has but those it deletes (the review's
     /// left out, which has its own row's worth), at the next gc.
     pub fn walk(&self, repo: &Repo, thread: &str) -> crate::sizes::Walk {
-        let mut excluded: Vec<String> = self.lanes.iter().map(|(r, _)| r.clone()).collect();
+        let deleted = self.lanes.iter().chain(&self.versions);
+        let mut excluded: Vec<String> = deleted.clone().map(|(r, _)| r.clone()).collect();
         excluded.push(fetched(thread, &self.branch));
         excluded.extend(self.locals.iter().map(|l| format!("refs/heads/{l}")));
         crate::sizes::Walk::Git {
             repo: repo.path.clone(),
-            revs: self.lanes.iter().map(|(_, c)| c.clone()).collect(),
+            revs: deleted.map(|(_, c)| c.clone()).collect(),
             excluded,
         }
     }
@@ -670,7 +705,7 @@ pub fn delete_branch(
     if your_lane && matches!(plan.your_lane, YourLane::Only(_)) {
         lanes.extend(plan.yours.clone());
     }
-    for (refname, commit) in &lanes {
+    for (refname, commit) in lanes.iter().chain(&plan.versions) {
         git(&["update-ref", "-d", refname, commit], path)?;
     }
     let _ = crate::git::succeeds(&["update-ref", "-d", &fetched(thread, &plan.branch)], path);

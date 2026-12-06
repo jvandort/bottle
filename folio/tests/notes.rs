@@ -4,6 +4,7 @@ mod harness;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use harness::{
     Folio, GLOBAL_NOTES_ARCHIVE, NOTES_ARCHIVE, REPO_NOTES_ARCHIVE, current_slot, git_in,
@@ -664,36 +665,64 @@ fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
 }
 
 #[test]
-fn a_threads_view_has_its_branches_by_feature() {
+fn a_threads_view_has_its_branches_newest_first_and_their_versions_folded() {
     let f = started();
-    for branch in [
-        "genie/fix-it-2",
-        "genie/fix-it-10",
-        "genie/quoting-1",
-        "scratchpad",
-    ] {
-        git_in(
-            &f.repo,
-            &[
-                "update-ref",
-                &format!("refs/namespaces/fix-it-out/refs/heads/{branch}"),
+    let repo = f.repo.display().to_string();
+    let tree = git_in(&f.repo, &["rev-parse", "HEAD^{tree}"]);
+    // Each a commit a second later than the last, so they're in order.
+    let mut at = 1_700_000_000;
+    let mut commit = |message: &str| {
+        at += 1;
+        let date = format!("@{at} +0000");
+        let out = Command::new("git")
+            .args([
+                "-C",
+                &repo,
+                "commit-tree",
+                &tree,
+                "-p",
                 "HEAD",
-            ],
-        );
+                "-m",
+                message,
+            ])
+            .env("GIT_COMMITTER_DATE", &date)
+            .env("GIT_AUTHOR_DATE", &date)
+            .envs(f.env.iter().cloned())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let lane = |branch: &str| format!("refs/namespaces/fix-it-out/refs/heads/{branch}");
+    let version =
+        |branch: &str, n: u64| format!("refs/namespaces/fix-it-out/refs/versions/{branch}/{n}");
+    let old = commit("what it was");
+    git_in(&f.repo, &["update-ref", &version("genie/fix-it", 1), &old]);
+    for branch in ["scratchpad", "genie/quoting", "genie/fix-it"] {
+        let c = commit(branch);
+        git_in(&f.repo, &["update-ref", &lane(branch), &c]);
     }
-    // The thread is the last row: Enter goes into it.
-    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"G\r"), (b"No feature", b"q")]);
+    // One the agent deleted: only its version.
+    let gone = commit("deleted");
+    git_in(&f.repo, &["update-ref", &version("genie/gone", 1), &gone]);
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"THREAD", b"G\r"),
+            (b"scratchpad", b"za"),
+            (b"version", b"q"),
+        ],
+    );
     assert_eq!(code, 0, "{out}");
-    for told in [
-        "genie/fix-it-2",
-        "genie/fix-it-10",
-        "genie/quoting-1",
-        "scratchpad",
-    ] {
-        assert!(out.contains(told), "{told} in {out}");
-    }
-    // Each feature's newest first, by its number: 10 before 2.
-    assert!(out.find("genie/fix-it-10").unwrap() < out.find("genie/fix-it-2").unwrap());
+    // Newest first, and no features.
+    let order: Vec<usize> = ["genie/gone", "genie/fix-it", "genie/quoting", "scratchpad"]
+        .iter()
+        .map(|b| out.find(b).unwrap_or_else(|| panic!("{b} in {out}")))
+        .collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{out}");
+    assert!(!out.contains("No feature"), "{out}");
+    assert!(out.contains("agent deleted it"), "{out}");
+    // genie/gone, the first row, unfolded: its version, what it was.
+    assert!(out.contains(&gone[..12]), "{out}");
 }
 
 #[test]
@@ -1117,4 +1146,56 @@ fn d_on_a_threads_branch_drops_its_review_and_whats_left_of_a_thread_is_the_repo
         "main"
     );
     assert!(!f.ok(&[]).contains("Left over"));
+}
+
+#[test]
+fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
+    let f = started();
+    let lane = "refs/namespaces/fix-it-out/refs/heads/genie/fix-it";
+    let versions = |branch: &str| {
+        git_in(
+            &f.repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/namespaces/fix-it-out/refs/versions/{branch}/"),
+            ],
+        )
+    };
+    // All in main, rewritten once; and one the agent deleted, kept as its version.
+    git_in(&f.repo, &["update-ref", lane, "HEAD"]);
+    git_in(
+        &f.repo,
+        &[
+            "update-ref",
+            "refs/namespaces/fix-it-out/refs/versions/genie/fix-it/1",
+            "HEAD",
+        ],
+    );
+    git_in(
+        &f.repo,
+        &[
+            "update-ref",
+            "refs/namespaces/fix-it-out/refs/versions/genie/gone/1",
+            "HEAD",
+        ],
+    );
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"THREAD", b"G\r"),
+            (b"versions", b"/genie/gone\rD"),
+            (b"[y/N]", b"y\r"),
+            (b"Deleted", b"/genie/fix-it\rD"),
+            (b"[y/N]", b"y\r"),
+            (b"No branches", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(versions("genie/gone"), "", "{out}");
+    assert_eq!(versions("genie/fix-it"), "", "{out}");
+    assert_eq!(
+        git_in(&f.repo, &["for-each-ref", "refs/namespaces/fix-it-out/"]),
+        ""
+    );
 }

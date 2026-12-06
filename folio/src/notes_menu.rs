@@ -177,6 +177,8 @@ pub enum Item {
     Branch(Branch),
     /// Something of a thread's in the repo beside its lanes, or left of one that isn't.
     Remnant(Remnant),
+    /// A version of the branch above it, shown while it's unfolded.
+    Version(Version),
 }
 
 /// What a Remnant is.
@@ -238,6 +240,7 @@ impl Item {
                 )
             }
             Item::Remnant(r) => format!("{} {}", r.label, r.note),
+            Item::Version(v) => format!("{} {}", v.n, v.subject),
         }
     }
 
@@ -271,6 +274,27 @@ pub struct Branch {
     pub review: bool,
     /// What only it holds, on disk: what deleting it would free.
     pub size: Size,
+    /// What the agent's was before each push that rewrote or deleted it, oldest first.
+    pub versions: Vec<Version>,
+}
+
+impl Branch {
+    /// Whether D deletes it: the agent's, or what the agent kept of one it deleted. Not one only
+    /// yours, which is yours to delete.
+    fn agents(&self) -> bool {
+        self.out || !self.versions.is_empty()
+    }
+}
+
+/// What a branch of the agent's was before a push that rewrote or deleted it (lanes.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Version {
+    pub branch: String,
+    pub n: u64,
+    pub commit: String,
+    /// In seconds since the epoch.
+    pub when: Option<f64>,
+    pub subject: String,
 }
 
 impl Branch {
@@ -286,6 +310,7 @@ impl Branch {
             local: Vec::new(),
             review: false,
             size: Size::Known(None),
+            versions: Vec::new(),
         }
     }
 }
@@ -626,17 +651,21 @@ fn lane_branch(
     repo: &Repo,
     thread: &str,
     name: &str,
-    out: Option<&String>,
-    in_: Option<&String>,
+    (out, in_): (Option<&String>, Option<&String>),
+    versions: Vec<Version>,
     local: &std::collections::BTreeMap<String, Vec<(String, String)>>,
     of: &crate::remnants::Remnants,
 ) -> Branch {
     let path = Some(repo.path.as_path());
-    let head = out.or(in_).expect("in a lane");
+    // The agent's, yours, or, the agent having deleted it, what it was last.
+    let last = versions.last().map(|v| &v.commit);
+    let head = out.or(in_).or(last).expect("in a lane, or a version");
     let said = git::git(&["log", "-1", "--format=%ct %s", head], path).unwrap_or_default();
     let (when, subject) = said.split_once(' ').unwrap_or((&said, ""));
     let lanes = match (out, in_) {
+        (None, None) => "agent deleted it".to_string(),
         (Some(_), None) => "agent".to_string(),
+        (None, _) if last.is_some() => "user, agent deleted it".to_string(),
         (None, _) => "user".to_string(),
         (Some(o), Some(i)) if o == i => "both".to_string(),
         (Some(o), Some(i)) => {
@@ -700,12 +729,14 @@ fn lane_branch(
         });
     }
     // What D deletes, its size what that frees.
+    let numbered: Vec<(u64, String)> = versions.iter().map(|v| (v.n, v.commit.clone())).collect();
     let plan = threads::Plan::new(
         repo,
         thread,
         name,
         out.map(String::as_str),
         in_.map(String::as_str),
+        &numbered,
         of,
     );
     Branch {
@@ -717,25 +748,40 @@ fn lane_branch(
         local: at,
         review: plan.review.is_some(),
         size: Size::Pending(plan.walk(repo, thread)),
+        versions,
     }
 }
 
-/// A branch's feature: its name less the last `-N`, if N is a number. None for a branch that
-/// doesn't end in one.
-fn feature(branch: &str) -> Option<&str> {
-    let (feature, n) = branch.rsplit_once('-')?;
-    n.parse::<u64>().ok().map(|_| feature)
-}
-
-/// A thread's view: up to its repo, then the branches in its lanes, the agent's and yours, by
-/// feature, each feature's in order of N, then those of no feature.
+/// A thread's view: up to its repo, then the branches in its lanes, the agent's and yours, and
+/// those the agent deleted that it kept versions of, newest first, each with its versions to
+/// unfold.
 fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
     use crate::lanes::{self, IN, OUT};
     let view = View::Thread(repo.clone(), thread.to_string());
     let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
     let out = lanes::branches(&repo.path, thread, OUT, false)?;
     let in_ = lanes::branches(&repo.path, thread, IN, false)?;
-    let names: std::collections::BTreeSet<&String> = out.keys().chain(in_.keys()).collect();
+    let versions = lanes::versions(&repo.path, thread)?;
+    let names: std::collections::BTreeSet<&String> = out
+        .keys()
+        .chain(in_.keys())
+        .chain(versions.keys())
+        .collect();
+    // When each version was made, and what it says, read at once.
+    let commits: std::collections::BTreeSet<&String> =
+        versions.values().flatten().map(|(_, c)| c).collect();
+    let mut said: std::collections::BTreeMap<String, (Option<f64>, String)> = Default::default();
+    if !commits.is_empty() {
+        let mut args = vec!["show", "-s", "--format=%H %ct %s"];
+        args.extend(commits.iter().map(|c| c.as_str()));
+        for line in git::git(&args, Some(&repo.path))?.lines() {
+            let mut words = line.splitn(3, ' ');
+            if let (Some(commit), Some(when)) = (words.next(), words.next()) {
+                let subject = words.next().unwrap_or_default().to_string();
+                said.insert(commit.into(), (when.parse().ok(), subject));
+            }
+        }
+    }
     // Yours of its branches, and curate's reviews of them, its own whichever lane has them.
     let listed: Vec<String> = names.iter().map(|n| n.to_string()).collect();
     let of = crate::remnants::Remnants::read(&repo.path)?.of_thread(thread, &listed);
@@ -769,7 +815,23 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
             .iter()
             .map(|name| {
                 let (out, in_, local, of) = (out.get(*name), in_.get(*name), &local, &of);
-                scope.spawn(move || lane_branch(repo, thread, name, out, in_, local, of))
+                let versions: Vec<Version> = versions
+                    .get(*name)
+                    .into_iter()
+                    .flatten()
+                    .map(|(n, commit)| {
+                        let (when, subject) = said.get(commit).cloned().unwrap_or_default();
+                        Version {
+                            branch: name.to_string(),
+                            n: *n,
+                            commit: commit.clone(),
+                            when,
+                            subject,
+                        }
+                    })
+                    .collect();
+                scope
+                    .spawn(move || lane_branch(repo, thread, name, (out, in_), versions, local, of))
             })
             .collect();
         running
@@ -778,43 +840,16 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
             .map(|b| (b.name.clone(), b))
             .collect()
     });
-    let mut features: std::collections::BTreeMap<&str, Vec<(u64, &str)>> = Default::default();
-    let mut none = Vec::new();
-    for name in found.keys() {
-        match feature(name) {
-            Some(f) => {
-                let n = name[f.len() + 1..].parse().unwrap();
-                features.entry(f).or_default().push((n, name));
-            }
-            None => none.push(name.as_str()),
-        }
-    }
-    let branch = |name: &str| Item::Branch(found[name].clone());
-    // Newest first: a feature's branches by their number, and the features by their newest
-    // branch's last commit.
-    let when = |item: &Item| match item {
-        Item::Branch(b) => b.when.unwrap_or_default(),
-        _ => 0.0,
-    };
-    let mut grouped: Vec<(&str, Vec<Item>)> = features
-        .into_iter()
-        .map(|(f, mut names)| {
-            names.sort_by(|a, b| b.cmp(a));
-            (f, names.into_iter().map(|(_, name)| branch(name)).collect())
-        })
-        .collect();
-    let newest = |items: &[Item]| items.iter().map(when).fold(0.0, f64::max);
-    grouped.sort_by(|a, b| newest(&b.1).total_cmp(&newest(&a.1)));
-    for (f, branches) in grouped {
-        items.push(Item::Heading(f.to_string()));
-        items.extend(branches);
-    }
-    if !none.is_empty() {
-        items.push(Item::Heading("No feature".into()));
-        let mut rest: Vec<Item> = none.into_iter().map(branch).collect();
-        rest.sort_by(|a, b| when(b).total_cmp(&when(a)));
-        items.extend(rest);
-    }
+    // Newest first, by its last commit.
+    let mut branches: Vec<Branch> = found.into_values().collect();
+    // At one moment, the later name first: genie/x-2 before genie/x-1.
+    branches.sort_by(|a, b| {
+        b.when
+            .unwrap_or_default()
+            .total_cmp(&a.when.unwrap_or_default())
+            .then_with(|| b.name.cmp(&a.name))
+    });
+    items.extend(branches.into_iter().map(Item::Branch));
     // What's its beside them: yours of branches gone from its lanes, reviews of them, and what
     // dropped reviews of its branches left.
     let gone = crate::remnants::Remnants {
@@ -953,13 +988,25 @@ pub fn listing(items: &[Item]) -> String {
                 b.size.shown(),
                 b.local.join(","),
                 if b.review { "review" } else { "" }.into(),
+                versions(b.versions.len()),
                 b.subject.clone(),
+            ],
+            Item::Version(v) => vec![
+                v.branch.clone(),
+                format!("version {}", v.n),
+                v.commit.clone(),
+                v.subject.clone(),
             ],
             Item::Remnant(r) => vec![r.label.clone(), r.size.shown(), r.note.clone()],
             Item::Table { header, .. } => [header.clone(), vec!["PATH".into()]].concat(),
         }
     });
     lines.map(|fields| fields.join("\t") + "\n").collect()
+}
+
+/// How many versions: "1 version", "3 versions".
+fn versions(n: usize) -> String {
+    count(n, "version")
 }
 
 /// What a proposal changes, in a few words: how many files, and whether rules/ is among them.
@@ -981,6 +1028,10 @@ pub struct Menu {
     items: Vec<Item>,
     /// A `g` typed, waiting for the second of `gg`.
     g: bool,
+    /// A `z` typed, waiting for the second of vim's fold commands.
+    z: bool,
+    /// The branches whose versions are shown, as vim's open folds.
+    unfolded: std::collections::BTreeSet<String>,
     /// A search being typed, after `/`.
     typing: Option<String>,
     /// The last search, which `n` and `N` look for again.
@@ -1004,6 +1055,8 @@ impl Menu {
             up: None,
             items,
             g: false,
+            z: false,
+            unfolded: Default::default(),
             typing: None,
             searched: String::new(),
             page: 20,
@@ -1038,6 +1091,10 @@ impl Menu {
     pub fn reload(&mut self, items: Vec<Item>) {
         let at = self.state.selected().unwrap_or(0);
         self.items = items;
+        // What was unfolded stays so, for what's still there.
+        for name in self.unfolded.clone() {
+            self.fold(&name, false);
+        }
         let choosable: Vec<usize> = self.choosable().collect();
         let near = choosable
             .iter()
@@ -1045,6 +1102,60 @@ impl Menu {
             .find(|i| *i >= at)
             .or(choosable.last().copied());
         self.state.select(near);
+    }
+
+    /// The branches with versions to show.
+    fn with_versions(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Branch(b) if !b.versions.is_empty() => Some(b.name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Branch `name`'s versions shown under it, newest first, or, `close`, not. The row chosen
+    /// stays chosen.
+    fn fold(&mut self, name: &str, close: bool) {
+        let Some(at) = self
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Branch(b) if b.name == name))
+        else {
+            self.unfolded.remove(name);
+            return;
+        };
+        let chosen = self.state.selected();
+        let shown = self.items[at + 1..]
+            .iter()
+            .take_while(|i| matches!(i, Item::Version(_)))
+            .count();
+        self.items.drain(at + 1..at + 1 + shown);
+        let mut moved = -(shown as isize);
+        if close {
+            self.unfolded.remove(name);
+        } else {
+            let Item::Branch(b) = &self.items[at] else {
+                unreachable!()
+            };
+            let rows: Vec<Item> = b
+                .versions
+                .iter()
+                .rev()
+                .cloned()
+                .map(Item::Version)
+                .collect();
+            moved += rows.len() as isize;
+            self.items.splice(at + 1..at + 1, rows);
+            self.unfolded.insert(name.to_string());
+        }
+        if let Some(chosen) = chosen
+            && chosen > at
+        {
+            self.state
+                .select(Some((chosen as isize + moved).max(0) as usize));
+        }
     }
 
     fn choosable(&self) -> impl Iterator<Item = usize> + '_ {
@@ -1199,7 +1310,36 @@ impl Menu {
             return Action::Nothing;
         }
         let g = std::mem::take(&mut self.g);
+        // Vim's folds: za toggles the branch's versions, zo opens and zc closes them, zR opens
+        // every branch's and zM closes them all.
+        if std::mem::take(&mut self.z) {
+            let on = match self.selected() {
+                Some(Item::Branch(b)) if !b.versions.is_empty() => Some(b.name.clone()),
+                _ => None,
+            };
+            match (key.code, on) {
+                (KeyCode::Char('a'), Some(name)) => {
+                    let open = self.unfolded.contains(&name);
+                    self.fold(&name, open);
+                }
+                (KeyCode::Char('o'), Some(name)) => self.fold(&name, false),
+                (KeyCode::Char('c'), Some(name)) => self.fold(&name, true),
+                (KeyCode::Char('R'), _) => {
+                    for name in self.with_versions() {
+                        self.fold(&name, false);
+                    }
+                }
+                (KeyCode::Char('M'), _) => {
+                    for name in self.with_versions() {
+                        self.fold(&name, true);
+                    }
+                }
+                _ => {}
+            }
+            return Action::Nothing;
+        }
         match key.code {
+            KeyCode::Char('z') => self.z = true,
             // Search, as vim's: / then what to find, n and N for the next and the one before.
             KeyCode::Char('/') => self.typing = Some(String::new()),
             KeyCode::Char('n') => self.find(false),
@@ -1254,7 +1394,7 @@ impl Menu {
                         Action::DeleteRemnant(r.what.clone())
                     }
                     // Only the agent's: yours are yours to review and delete.
-                    (KeyCode::Char('D'), Some(Item::Branch(b))) if b.out => {
+                    (KeyCode::Char('D'), Some(Item::Branch(b))) if b.agents() => {
                         Action::DeleteBranch(b.name.clone())
                     }
                     (KeyCode::Char('c'), Some(Item::Branch(b))) if b.out => {
@@ -1472,9 +1612,8 @@ impl Menu {
                             _ => lanes.dim(),
                         };
                         let size = b.size.shown();
-                        // Indented under their feature's heading.
                         let mut spans = vec![
-                            Span::from(format!("  {:pushed_w$}  ", b.name)).cyan(),
+                            Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
                             lanes,
                             Span::from(format!("{size:>size_w$}  ")),
                             Span::from(b.when.map(ago).unwrap_or_default()).dim(),
@@ -1485,9 +1624,24 @@ impl Menu {
                         if b.review {
                             spans.push(Span::from("  review").yellow());
                         }
+                        if !b.versions.is_empty() {
+                            let open = self.unfolded.contains(&b.name);
+                            let mark = if open { "▾" } else { "▸" };
+                            spans.push(
+                                Span::from(format!("  {mark} {}", versions(b.versions.len())))
+                                    .dim(),
+                            );
+                        }
                         spans.push(Span::from(format!("  {}", b.subject)));
                         Line::from(spans)
                     }
+                    // Under its branch, newest first, as git's reflog lists them.
+                    Item::Version(v) => Line::from(vec![
+                        Span::from(format!("  version {:<3} ", v.n)).dim(),
+                        Span::from(format!("{}  ", &v.commit[..12.min(v.commit.len())])).dim(),
+                        Span::from(format!("{}  ", v.when.map(ago).unwrap_or_default())).dim(),
+                        Span::from(v.subject.clone()).dim(),
+                    ]),
                     Item::Remnant(r) => Line::from(vec![
                         Span::from(format!("{:remnant_w$}  ", r.label)).cyan(),
                         Span::from(format!("{:>remnant_size_w$}  ", r.size.shown())),
@@ -1540,9 +1694,20 @@ impl Menu {
                 ("q", "quit"),
             ],
             Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
+            Some(Item::Branch(b)) if !b.agents() => {
+                &[("a", "claude"), ("-", "go up"), ("q", "quit")]
+            }
             Some(Item::Branch(b)) if !b.out => &[
                 ("a", "claude"),
-                ("{ }", "features"),
+                ("D", "delete"),
+                ("za", "versions"),
+                ("-", "go up"),
+                ("q", "quit"),
+            ],
+            Some(Item::Branch(b)) if b.versions.is_empty() => &[
+                ("a", "claude"),
+                ("c", "review in curate"),
+                ("D", "delete"),
                 ("-", "go up"),
                 ("q", "quit"),
             ],
@@ -1550,7 +1715,7 @@ impl Menu {
                 ("a", "claude"),
                 ("c", "review in curate"),
                 ("D", "delete"),
-                ("{ }", "features"),
+                ("za", "versions"),
                 ("-", "go up"),
                 ("q", "quit"),
             ],
@@ -2320,12 +2485,85 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_s_feature_is_its_name_less_a_last_number() {
-        assert_eq!(feature("genie/memory-3"), Some("genie/memory"));
-        assert_eq!(feature("genie/layers-1-fix"), None);
-        assert_eq!(feature("genie/x-y-12"), Some("genie/x-y"));
-        assert_eq!(feature("main"), None);
-        assert_eq!(feature("genie/x-"), None);
+    fn a_branchs_versions_fold_as_vims_folds() {
+        let version = |branch: &str, n: u64| Version {
+            branch: branch.into(),
+            n,
+            commit: format!("{n}{}", "0".repeat(39)),
+            when: None,
+            subject: format!("as it was, {n}"),
+        };
+        let with = |name: &str, n: u64| Branch {
+            versions: (1..=n).map(|n| version(name, n)).collect(),
+            ..Branch::named(name, "now")
+        };
+        let items = vec![
+            Item::Branch(with("genie/a", 2)),
+            Item::Branch(with("genie/b", 1)),
+            Item::Branch(with("genie/c", 0)),
+        ];
+        let mut m = Menu::new(items.clone());
+        let z = |m: &mut Menu, c: char| {
+            m.press(key(KeyCode::Char('z')));
+            m.press(key(KeyCode::Char(c)))
+        };
+        let shown = |m: &Menu| -> Vec<String> {
+            m.items
+                .iter()
+                .map(|i| match i {
+                    Item::Branch(b) => b.name.clone(),
+                    Item::Version(v) => format!("  {} {}", v.branch, v.n),
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        // Folded at first; za unfolds, newest first, and the row chosen stays chosen.
+        assert_eq!(shown(&m), ["genie/a", "genie/b", "genie/c"]);
+        assert_eq!(z(&mut m, 'a'), Action::Nothing);
+        assert_eq!(
+            shown(&m),
+            [
+                "genie/a",
+                "  genie/a 2",
+                "  genie/a 1",
+                "genie/b",
+                "genie/c"
+            ]
+        );
+        assert!(matches!(m.selected(), Some(Item::Branch(b)) if b.name == "genie/a"));
+        let rows = drawn(&mut m, 60, 9);
+        assert!(
+            rows[1].contains("genie/a") && rows[1].contains("▾ 2 versions"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].contains("version 2") && rows[2].contains("as it was, 2"),
+            "{rows:?}"
+        );
+        // Versions aren't chosen: j goes past them.
+        m.press(key(KeyCode::Char('j')));
+        assert!(matches!(m.selected(), Some(Item::Branch(b)) if b.name == "genie/b"));
+        // zR opens every one, the choice staying on its row; zM closes them all.
+        z(&mut m, 'R');
+        assert_eq!(shown(&m).len(), 6);
+        assert!(matches!(m.selected(), Some(Item::Branch(b)) if b.name == "genie/b"));
+        z(&mut m, 'M');
+        assert_eq!(shown(&m), ["genie/a", "genie/b", "genie/c"]);
+        assert!(matches!(m.selected(), Some(Item::Branch(b)) if b.name == "genie/b"));
+        // zo and zc, and nothing on a branch without versions.
+        z(&mut m, 'o');
+        assert_eq!(shown(&m).len(), 4);
+        z(&mut m, 'c');
+        assert_eq!(shown(&m).len(), 3);
+        m.press(key(KeyCode::Char('j')));
+        z(&mut m, 'a');
+        assert_eq!(shown(&m).len(), 3);
+        // Unfolded stays so through a reload; z alone does nothing else.
+        m.press(key(KeyCode::Char('g')));
+        m.press(key(KeyCode::Char('g')));
+        z(&mut m, 'a');
+        m.reload(items);
+        assert_eq!(shown(&m).len(), 5);
     }
 
     #[test]
@@ -2362,7 +2600,6 @@ mod tests {
                 path: None,
                 columns: Vec::new(),
             },
-            Item::Heading("genie/memory".into()),
             Item::Branch(Branch::named("genie/memory-1", "a commit")),
         ]);
         m.title = thread.title();
@@ -2387,8 +2624,8 @@ mod tests {
             "│  ↑ bottle                                      │"
         );
         assert_eq!(
-            rows[3],
-            "│▸   genie/memory-1  agent  -    a commit        │"
+            rows[2],
+            "│▸ genie/memory-1  agent  -    a commit          │"
         );
     }
 
