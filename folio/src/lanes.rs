@@ -30,6 +30,13 @@ pub fn namespace(thread: &str, direction: &str) -> String {
     format!("{thread}-{direction}")
 }
 
+/// Where a lane's branch's versions are, each `<prefix><n>` from 1: what it was before each push
+/// that rewrote or deleted it (hook.rs keeps them), outside refs/heads, so no fetch of the lane
+/// sees them. They go when the branch is deleted for good: by you (D), or by curate's integrate.
+pub fn versions_prefix(namespace: &str, branch: &str) -> String {
+    format!("refs/namespaces/{namespace}/refs/versions/{branch}/")
+}
+
 pub fn remote_name(thread: &str) -> String {
     format!("{REMOTE_PREFIX}{thread}")
 }

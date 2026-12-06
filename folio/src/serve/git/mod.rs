@@ -223,10 +223,9 @@ fn receive(
         // bottle's rules; the repo's own hooks never run.
         ("core.hooksPath", hooks.as_str()),
         ("receive.fsckObjects", "true"),
-        // Nothing a reviewer has read may change underneath them, so the out lane is append-only.
-        ("receive.denyNonFastForwards", "true"),
-        ("receive.denyDeletes", "true"),
-        // Refs outside refs/heads get no reflog by default.
+        // A push may rewrite or delete a branch: what it was is kept as the branch's next version
+        // (hook.rs), so nothing pushed is lost, and no history is made up without a record of
+        // what it replaced. Refs outside refs/heads get no reflog by default.
         ("core.logAllRefUpdates", "always"),
         // A bottle pushing `main` writes its lane's main, but git compares the unnamespaced name
         // against the hub's checked-out branch and would refuse it.

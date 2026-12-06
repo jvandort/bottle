@@ -370,44 +370,66 @@ fn the_hosts_refs_are_out_of_the_bottles_reach() {
     }
 }
 
+/// The versions the host keeps of a branch of the bottle's lane, by number: what it was before
+/// each push that rewrote or deleted it.
+fn versions(r: &Remotes, branch: &str) -> Vec<(String, String)> {
+    let prefix = format!("{OUT}/refs/versions/{branch}/");
+    git_in(
+        &r.repo,
+        &["for-each-ref", "--format=%(refname) %(objectname)", &prefix],
+    )
+    .lines()
+    .map(|l| {
+        let (name, commit) = l.split_once(' ').unwrap();
+        (
+            name.strip_prefix(&prefix).unwrap().to_string(),
+            commit.to_string(),
+        )
+    })
+    .collect()
+}
+
 #[test]
-fn a_push_refuses_to_rewrite_what_it_has_pushed() {
-    // The user's view of the branch stays append-only: every fetch of it fast-forwards, and
-    // nothing they have read changes underneath them.
+fn a_push_that_rewrites_keeps_what_was_as_a_version() {
+    // Nothing pushed is lost, and no history is made up without a record of what it replaced.
     let r = Remotes::new();
     r.work("first");
     r.push(&["work", "work"]);
     let first = r.pushed("work");
-    git_in(&r.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
-    r.w.f.commit(&r.w.dir, "rewritten");
-    for extra in [&[][..], &["--force"]] {
-        let mut args = extra.to_vec();
-        args.extend(["work", "work"]);
-        assert!(!r.push(&args).status.success(), "{extra:?}");
-        assert_eq!(r.pushed("work"), first);
-    }
-    assert!(
-        stderr(&r.push(&["--force", "work", "work"]))
-            .to_lowercase()
-            .contains("non-fast-forward")
-    );
-}
-
-#[test]
-fn a_push_refuses_deletes() {
-    // Only the host retires a name, since a delete takes the ref's reflog with it.
-    let r = Remotes::new();
-    r.work("agent work");
+    // A fast-forward is no version.
+    r.w.f.commit(&r.w.dir, "second");
     r.push(&["work", "work"]);
-    let pushed = r.pushed("work");
-    let out = r.push(&["work", ":work"]);
-    assert!(!out.status.success());
+    let second = r.pushed("work");
+    assert!(versions(&r, "work").is_empty());
+    // Two commits rewritten in one push: one version, what it was.
+    git_in(&r.w.dir, &["reset", "-q", "--hard", "HEAD~2"]);
+    r.w.f.commit(&r.w.dir, "rewritten");
+    let out = r.push(&["--force", "work", "work"]);
+    assert!(out.status.success(), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("deletion prohibited"),
+        stderr(&out).contains("folio: you rewrote work: what it was is kept, as its version 1"),
         "{}",
         stderr(&out)
     );
-    assert_eq!(r.pushed("work"), pushed);
+    assert_ne!(r.pushed("work"), second);
+    assert_eq!(versions(&r, "work"), [("1".to_string(), second.clone())]);
+    // Out of the bottle's sight: its lane is refs/heads.
+    assert!(
+        r.w.ls_remote("work")
+            .iter()
+            .all(|r| !r.contains("versions"))
+    );
+    // Deleted: what it was is the next.
+    let rewritten = r.pushed("work");
+    let out = r.push(&["work", ":work"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("you deleted work: what it was is kept, as its version 2"));
+    assert_eq!(
+        versions(&r, "work"),
+        [("1".to_string(), second), ("2".to_string(), rewritten)]
+    );
+    assert!(!r.host_refs().contains(&format!("{OUT}/refs/heads/work")));
+    let _ = first;
 }
 
 #[test]
@@ -599,6 +621,55 @@ fn not_over_a_change_in_the_way() {
         said,
         "folio: didn't move the user's genie/x: Your local changes to the following files would be overwritten by merge: a.txt"
     );
+}
+
+#[test]
+fn a_rewrite_is_followed_when_yours_was_where_it_was() {
+    let f = Follow::new();
+    let before = f.users("genie/x");
+    fs::write(f.repo.join("mine.txt"), "not committed\n").unwrap();
+    git_in(&f.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let rewritten = f.write("b.txt", "instead\n");
+    let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(f.users("genie/x"), rewritten);
+    assert!(!f.repo.join("a.txt").exists());
+    assert_eq!(
+        fs::read_to_string(f.repo.join("b.txt")).unwrap(),
+        "instead\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.repo.join("mine.txt")).unwrap(),
+        "not committed\n"
+    );
+    assert!(
+        stderr(&out).contains(&format!(
+            "folio: moved the user's genie/x to {}, rewritten, files and all",
+            &rewritten[..12]
+        )),
+        "{}",
+        stderr(&out)
+    );
+    // What it was, kept.
+    assert_eq!(
+        git_in(
+            &f.repo,
+            &["rev-parse", "refs/namespaces/t-out/refs/versions/genie/x/1"]
+        ),
+        before
+    );
+}
+
+#[test]
+fn a_rewrite_isnt_followed_over_commits_of_the_users() {
+    let f = Follow::new();
+    let mine = f.w.f.commit(&f.repo, "the user's own");
+    git_in(&f.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    f.write("b.txt", "instead\n");
+    let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(f.users("genie/x"), mine);
+    assert!(stderr(&out).contains("didn't move the user's genie/x: it has commits yours doesn't"));
 }
 
 #[test]
@@ -821,7 +892,7 @@ fn names_it_wasnt_given_arent_served() {
 }
 
 #[test]
-fn a_push_lands_in_its_namespace_append_only() {
+fn a_push_lands_in_its_namespace_what_it_rewrites_kept() {
     let n = Named::new();
     let first = n.agent();
     let out = n.w.git(&["push", "lane", "agent"]);
@@ -839,9 +910,9 @@ fn a_push_lands_in_its_namespace_append_only() {
             .any(|r| r == "refs/heads/agent")
     );
     n.w.ok(&["reset", "-q", "--hard", "HEAD~"]);
-    n.w.f.commit(&n.w.dir, "a rewrite");
+    let rewrite = n.w.f.commit(&n.w.dir, "a rewrite");
     assert!(
-        !n.w.git(&["push", "--force", "lane", "agent"])
+        n.w.git(&["push", "--force", "lane", "agent"])
             .status
             .success()
     );
@@ -850,9 +921,19 @@ fn a_push_lands_in_its_namespace_append_only() {
             &n.repo,
             &["rev-parse", "refs/namespaces/t-out/refs/heads/agent"]
         ),
+        rewrite
+    );
+    assert_eq!(
+        git_in(
+            &n.repo,
+            &["rev-parse", "refs/namespaces/t-out/refs/versions/agent/1"]
+        ),
         first
     );
-    assert!(stderr(&n.w.git(&["push", "lane", ":agent"])).contains("deletion prohibited"));
+    assert!(
+        stderr(&n.w.git(&["push", "lane", ":agent"]))
+            .contains("what it was is kept, as its version 2")
+    );
 }
 
 #[test]

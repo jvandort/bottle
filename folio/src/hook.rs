@@ -208,23 +208,22 @@ fn post_receive() -> ExitCode {
     let git_dir = std::env::var_os("GIT_DIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let git_dir = fs::canonicalize(&git_dir).unwrap_or(git_dir);
     let namespace = std::env::var("GIT_NAMESPACE").unwrap_or_default();
-    let mut pushed = BTreeMap::new();
+    // Each branch pushed: where it was, and where it is now (ZERO if deleted).
+    let mut moved = BTreeMap::new();
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        if let [_, new, reference] = fields[..]
+        if let [old, new, reference] = fields[..]
             && let Some(branch) = reference.strip_prefix("refs/heads/")
-            && new != ZERO
         {
-            pushed.insert(branch.to_string(), new.to_string());
+            moved.insert(branch.to_string(), (old.to_string(), new.to_string()));
         }
     }
-    if pushed.is_empty() || namespace.is_empty() {
+    if moved.is_empty() || namespace.is_empty() {
         return ExitCode::SUCCESS;
     }
-    let said: Vec<String> = follow_push(&git_dir, &namespace, &pushed)
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut said = keep_versions(&git_dir, &namespace, &moved);
+    said.extend(follow_push(&git_dir, &namespace, &moved));
+    said.retain(|s| !s.is_empty());
     for line in &said {
         println!("folio: {line}");
     }
@@ -242,9 +241,59 @@ fn post_receive() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Every branch the push rewrote or deleted keeps what it was, as its next version (lanes.rs):
+/// what was pushed is never lost, nor history made up without a record of what it replaced. One
+/// a version for each push, however many commits it rewrote. What was said of each, for the bottle.
+fn keep_versions(
+    git_dir: &Path,
+    namespace: &str,
+    moved: &BTreeMap<String, (String, String)>,
+) -> Vec<String> {
+    let mut said = Vec::new();
+    for (branch, (old, new)) in moved {
+        let kept = old != ZERO
+            && (new == ZERO
+                || !git(git_dir, false, &["merge-base", "--is-ancestor", old, new])
+                    .status
+                    .success());
+        if !kept {
+            continue;
+        }
+        let prefix = crate::lanes::versions_prefix(namespace, branch);
+        let listed = git(
+            git_dir,
+            false,
+            &["for-each-ref", "--format=%(refname)", &prefix],
+        );
+        let n = stdout(&listed)
+            .lines()
+            .filter_map(|r| r.strip_prefix(&prefix)?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let version = format!("{prefix}{n}");
+        // Made, never moved: a version is what was.
+        let made = git(git_dir, false, &["update-ref", &version, old, ZERO]);
+        said.push(if made.status.success() {
+            let what = if new == ZERO { "deleted" } else { "rewrote" };
+            format!("you {what} {branch}: what it was is kept, as its version {n}")
+        } else {
+            format!(
+                "couldn't keep what {branch} was as a version: {}",
+                String::from_utf8_lossy(&made.stderr).trim()
+            )
+        });
+    }
+    said
+}
+
 /// The hub's branches brought up to `pushed`, the branches the bottle pushed into `namespace`:
 /// what happened, a line each, for the bottle.
-fn follow_push(git_dir: &Path, namespace: &str, pushed: &BTreeMap<String, String>) -> Vec<String> {
+fn follow_push(
+    git_dir: &Path,
+    namespace: &str,
+    moved: &BTreeMap<String, (String, String)>,
+) -> Vec<String> {
     // One push at a time moves a repo's branches, whichever bottle it's from.
     let Ok(lock) = fs::File::create(git_dir.join("bottle-follow.lock")) else {
         return vec![];
@@ -254,7 +303,8 @@ fn follow_push(git_dir: &Path, namespace: &str, pushed: &BTreeMap<String, String
     let main_worktree = (git_dir.file_name().is_some_and(|n| n == ".git"))
         .then(|| git_dir.parent().unwrap().to_path_buf());
     let mut said = Vec::new();
-    let mut targets: BTreeMap<String, String> = BTreeMap::new();
+    // Your branch, and where the bottle's it tracks was, and is now.
+    let mut targets: BTreeMap<String, (String, String)> = BTreeMap::new();
     if stdout(&git(git_dir, false, &["config", "--bool", "bottle.follow"])) != "false" {
         let readers = readers(git_dir, namespace);
         for remote in &readers {
@@ -262,7 +312,7 @@ fn follow_push(git_dir: &Path, namespace: &str, pushed: &BTreeMap<String, String
             let fetched = git(
                 main_worktree.as_deref().unwrap_or(git_dir),
                 true,
-                &["fetch", "--quiet", remote],
+                &["fetch", "--quiet", "--prune", remote],
             );
             let text = format!(
                 "{}{}",
@@ -289,17 +339,18 @@ fn follow_push(git_dir: &Path, namespace: &str, pushed: &BTreeMap<String, String
             let (local, upstream) = line.split_once('\t').unwrap_or((line, ""));
             for remote in &readers {
                 if let Some(branch) = upstream.strip_prefix(&format!("refs/remotes/{remote}/"))
-                    && let Some(commit) = pushed.get(branch)
+                    && let Some((old, new)) = moved.get(branch)
+                    && new != ZERO
                 {
                     targets
                         .entry(local.to_string())
-                        .or_insert_with(|| commit.clone());
+                        .or_insert_with(|| (old.clone(), new.clone()));
                 }
             }
         }
     }
     let checked_out = worktrees(git_dir);
-    for (branch, commit) in &targets {
+    for (branch, (old, commit)) in &targets {
         let Some(at) = checked_out.get(branch) else {
             continue;
         };
@@ -311,7 +362,7 @@ fn follow_push(git_dir: &Path, namespace: &str, pushed: &BTreeMap<String, String
                 .map_or(String::new(), |n| n.to_string_lossy().into_owned());
             format!(" (in worktree {name})")
         };
-        said.push(follow(branch, commit, at, &label));
+        said.push(follow(branch, old, commit, at, &label));
     }
     said
 }
@@ -363,8 +414,11 @@ fn busy(at: &Path) -> Option<&'static str> {
     })
 }
 
-/// `branch`, checked out at `at`, fast-forwarded to `commit`; what happened, for the bottle.
-fn follow(branch: &str, commit: &str, at: &Path, label: &str) -> String {
+/// `branch`, checked out at `at`, brought to `commit`, the bottle's branch it tracks having been
+/// at `old`: fast-forwarded, or, if the bottle rewrote it and yours was where it was, moved to
+/// the rewrite (`reset --keep`, so a change of yours stays, or it doesn't move), what it was
+/// being kept as a version. What happened, for the bottle.
+fn follow(branch: &str, old: &str, commit: &str, at: &Path, label: &str) -> String {
     let head = stdout(&git(
         at,
         false,
@@ -373,16 +427,20 @@ fn follow(branch: &str, commit: &str, at: &Path, label: &str) -> String {
     if head == commit {
         return String::new();
     }
-    if !git(at, false, &["merge-base", "--is-ancestor", &head, commit])
+    let ahead = git(at, false, &["merge-base", "--is-ancestor", &head, commit])
         .status
-        .success()
-    {
+        .success();
+    let rewritten = !ahead && head == old;
+    if !ahead && !rewritten {
         return format!("didn't move the user's {branch}{label}: it has commits yours doesn't");
     }
     if let Some(doing) = busy(at) {
         return format!("didn't move the user's {branch}{label}: it's in the middle of {doing}");
     }
-    let merged = git(at, false, &["merge", "--ff-only", "--quiet", commit]);
+    let merged = match rewritten {
+        true => git(at, false, &["reset", "--keep", "--quiet", commit]),
+        false => git(at, false, &["merge", "--ff-only", "--quiet", commit]),
+    };
     if !merged.status.success() {
         let said = if merged.stderr.is_empty() {
             &merged.stdout
@@ -413,7 +471,8 @@ fn follow(branch: &str, commit: &str, at: &Path, label: &str) -> String {
         return format!("didn't move the user's {branch}{label}: {why}");
     }
     format!(
-        "moved the user's {branch}{label} to {}, files and all",
-        &commit[..12.min(commit.len())]
+        "moved the user's {branch}{label} to {}{}, files and all",
+        &commit[..12.min(commit.len())],
+        if rewritten { ", rewritten" } else { "" }
     )
 }
