@@ -309,7 +309,11 @@ mode you were in, and it prints the command that goes back to the old base.
 When the rebase took the old base out of the working line's history, as one
 onto another branch does, curate notices. Reading the review, with `curate
 read` or `curate review`, asks which base it has now before anything moves,
-and cancelling leaves you where you were. Off a terminal it says so and reads
+and cancelling leaves you where you were. The guess it offers is where the
+review's own commits went: it finds them on the rewritten line by their diffs,
+whatever their messages say now, and suggests the commit under them. A squash,
+a conflict resolved along the way, or a commit dropped changes what it can
+match, and then it guesses as a copy does. Off a terminal it says so and reads
 anyway. `curate status` lists it as something wrong, and so does a `curate git`
 that rewrote it, such as folio bringing an agent's force-push along. A rebase
 that keeps the old base in its history, onto a newer `main` say, can't be told

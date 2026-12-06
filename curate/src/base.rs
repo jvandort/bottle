@@ -7,8 +7,10 @@
 //! changes, and nothing in the old clean line or approvals is lost. Their old tips are in the
 //! reflogs of the clean line and of the approvals ref.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::Write;
+use std::process::Stdio;
 
 use crate::args::Args;
 use crate::carry::{Tips, carry, guess, names_for, what_carried};
@@ -79,7 +81,11 @@ fn ask(repo: &Repo, session: &Session, why: Option<String>) -> Result<String> {
         &mut tips,
         Some(&refs),
     )?;
-    let best = guess(repo, &session.working, &names, &mut tips, Some(&refs))?;
+    let replayed = replayed(repo, session).filter(|(base, _)| *base != session.base);
+    let best = match &replayed {
+        Some((base, _)) => Some((base.clone(), String::new(), String::new())),
+        None => guess(repo, &session.working, &names, &mut tips, Some(&refs))?,
+    };
     let said = if names.is_empty() {
         "no branch".to_string()
     } else {
@@ -98,6 +104,12 @@ fn ask(repo: &Repo, session: &Session, why: Option<String>) -> Result<String> {
         ),
         String::new(),
     ]);
+    if let Some((base, n)) = &replayed {
+        header.push(format!(
+            "Suggested: {}, under the review's {n} commit(s), which were rebased onto it",
+            abbrev(base, 8)
+        ));
+    }
     let marks = BTreeMap::from([(session.base.clone(), "current base".to_string())]);
     pick_base(
         repo,
@@ -210,4 +222,96 @@ pub fn onto(repo: &Repo, session: &mut Session, base: &str) -> Result<i32> {
         abbrev(&old_clean, 8)
     );
     Ok(0)
+}
+
+/// How far down the new line to look for the review's commits, beyond their own number: what an
+/// agent added on top after rebasing. A guess only, so past this it isn't one.
+const ADDED_ON_TOP: usize = 100;
+
+/// Where the review's own commits went, when the working line was rebased: the commit under them
+/// on the line now, and how many they are.
+///
+/// Before the rewrite they were the commits between the base and where the line was, its newest
+/// reflog entry that still had the base. A rebase replays each as a new commit with the same
+/// diff, which `git patch-id` matches whatever the message says. Once all of them are found
+/// walking down the line from its tip, everything under them came from elsewhere, and the first
+/// commit there is the base. A squash, a conflict resolved, a commit dropped, or no reflog to go
+/// by, and nothing's found.
+fn replayed(repo: &Repo, session: &Session) -> Option<(String, usize)> {
+    let reflog = repo
+        .git(["log", "-g", "--format=%H", &session.working])
+        .run();
+    let old = reflog
+        .text()
+        .lines()
+        .find(|commit| {
+            repo.git(["merge-base", "--is-ancestor", &session.base, commit])
+                .ok()
+        })?
+        .to_string();
+    let theirs: HashSet<String> =
+        patch_ids(repo, &[&format!("{}..{old}", session.base), "--no-merges"])
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+    if theirs.is_empty() {
+        return None;
+    }
+    let limit = format!("--max-count={}", theirs.len() + ADDED_ON_TOP);
+    let mut left = theirs.clone();
+    for (id, commit) in patch_ids(
+        repo,
+        &[&session.working, "--first-parent", "--no-merges", &limit],
+    ) {
+        if left.remove(&id) && left.is_empty() {
+            let base = repo.objects.rev(&format!("{commit}^"))?;
+            return Some((base, theirs.len()));
+        }
+    }
+    None
+}
+
+/// Each commit `log_args` lists, newest first, by the patch id of its diff.
+fn patch_ids(repo: &Repo, log_args: &[&str]) -> Vec<(String, String)> {
+    let mut args = vec![
+        "log",
+        "-p",
+        "--no-color",
+        "--no-ext-diff",
+        "--format=commit %H",
+    ];
+    args.extend(log_args);
+    let log = repo.git(&args).run();
+    if !log.ok() || log.stdout.is_empty() {
+        return Vec::new();
+    }
+    let mut command = repo.runner.command();
+    command
+        .args(["patch-id", "--stable"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return Vec::new();
+    };
+    let input = log.stdout;
+    let mut stdin = child.stdin.take();
+    // Written beside the read, so a large diff can't fill both pipes at once.
+    let writer = std::thread::spawn(move || {
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(&input);
+        }
+    });
+    let output = child.wait_with_output();
+    let _ = writer.join();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (id, commit) = line.split_once(' ')?;
+            Some((id.to_string(), commit.to_string()))
+        })
+        .collect()
 }

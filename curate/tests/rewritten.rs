@@ -43,18 +43,21 @@ mod rewritten {
         }
     }
 
-    // The guess goes by what the old base was called, which is where the line left trunk: root,
-    // with release above it. Which line it was rebased onto is the user's to say.
+    // The guess is where the review's own commits went: under them, release.
     #[test]
     fn reading_it_asks_which_base_and_takes_the_answer() {
         let f = set_up();
         f.rebase();
-        let out = f.t.on_a_terminal(&["read"], &["k", "\r"]);
+        let out = f.t.on_a_terminal(&["read"], &["\r"]);
         assert!(
             out.contains("the review's base isn't in it any more"),
             "{out}"
         );
         assert!(out.contains("current base"), "{out}");
+        assert!(
+            out.contains("under the review's 1 commit(s), which were rebased onto it"),
+            "{out}"
+        );
         assert_eq!(f.t.repo.status_fields()["base"], f.release);
         assert_eq!(f.t.repo.status_fields()["mode"], "read");
         // What release has isn't unread, and what was approved still is.
@@ -66,7 +69,7 @@ mod rewritten {
         let f = set_up();
         f.rebase();
         f.t.repo.git(&["switch", "-q", "trunk"]);
-        let out = f.t.on_a_terminal(&["review", "feature"], &["k", "\r"]);
+        let out = f.t.on_a_terminal(&["review", "feature"], &["\r"]);
         assert!(
             out.contains("the review's base isn't in it any more"),
             "{out}"
@@ -140,5 +143,30 @@ mod rewritten {
         let ran = f.t.repo.curate(&["read"]);
         assert_eq!(ran.code, 0, "{}", ran.stderr);
         assert_eq!(ran.stderr, "");
+    }
+
+    #[test]
+    fn commits_added_on_top_after_the_rebase_dont_hide_it() {
+        let f = set_up();
+        f.rebase();
+        f.t.repo.write("d.txt", "D\n");
+        f.t.repo.commit_all("more, after");
+        f.t.on_a_terminal(&["read"], &["\r"]);
+        assert_eq!(f.t.repo.status_fields()["base"], f.release);
+    }
+
+    // A squash makes the review's commits one diff no longer theirs, so the guess is what it was:
+    // where the line left the old base's branch.
+    #[test]
+    fn a_squash_falls_back_to_the_old_guess() {
+        let f = set_up();
+        f.t.repo.write("e.txt", "E\n");
+        f.t.repo.commit_all("second on feature");
+        f.rebase();
+        f.t.repo.git(&["reset", "-q", "--soft", "release"]);
+        f.t.repo.git(&["commit", "-q", "-m", "squashed"]);
+        let out = f.t.on_a_terminal(&["read"], &["\r"]);
+        assert!(!out.contains("which were rebased onto it"), "{out}");
+        assert_ne!(f.t.repo.status_fields()["base"], f.release);
     }
 }
