@@ -34,14 +34,11 @@ ask the user to run `folio cp {thread}:<path> <destination>` or
 ## Git workflow
 
 Name every branch you push `genie/<feature>`, giving each distinct line of work
-its own name, and keep pushing to it as the work goes on. This thread's first is
-`genie/{thread}`. You may force-push and delete branches on `agent`: folio keeps
-what each force-push or delete replaced, for the user to see and delete. When a
-branch is done with, superseded or abandoned, delete it from `agent`
-(`git push agent --delete <branch>`) and say so. If a push is refused as not a
-fast-forward, the lane moved since you fetched it. Fetch `agent`, merge, and
-push again, rather than forcing over what you haven't seen. After a push to
-`/workspace`, tell the user the branch and how to pick it up:
+its own name. This thread's first is `genie/{thread}`. When a branch becomes superseded
+or abandoned, delete it from `agent` (`git push agent --delete <branch>`) and say so.
+If a push is refused as not a fast-forward, the lane moved since you fetched it. Fetch
+`agent`, merge, and push again. After a push to `/workspace`, tell the user the branch
+and how to pick it up:
 
     git fetch bottle/{thread} && git switch genie/<feature>
 
