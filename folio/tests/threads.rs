@@ -80,7 +80,7 @@ fn new_makes_the_bottle_and_lane_and_runs_nothing_in_it() {
         "git fetch bottle/fix-it && git switch genie/<feature>",
         "`git push -u agent <branch>`",
         "**Fetch `user`** before you start new changes or push existing ones",
-        "This thread's first is\n`genie/fix-it`",
+        "This thread's first is `genie/fix-it`",
         "**Push as you go**, without being asked",
         "`folio cp fix-it:<path> <destination>`",
     ] {

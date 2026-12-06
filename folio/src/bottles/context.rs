@@ -157,10 +157,8 @@ pub(super) fn describe_remote(remote: &Remote) -> String {
             } else {
                 " Fetching it doesn't show your own pushes."
             };
-            format!(
-                "{what} Branches may be created, pushed to, force-pushed, and deleted: what a \
-                 force-push or delete replaces is kept for the user.{echo}"
-            )
+            // Writable is what a remote is unless it says otherwise, so only that's said.
+            format!("{what}{echo}")
         }
     }
 }
