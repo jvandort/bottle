@@ -24,13 +24,16 @@
 //! and the bottle pushed the branch of that name. That remote is fetched first, so its tracking
 //! refs are current too. On unless the repo says `git config bottle.follow false`.
 //!
-//! Following is `git merge --ff-only`, in whichever worktree has the branch checked out, and
-//! nothing else: a branch with commits of the hub's own, a change in the way, or a worktree in the
-//! middle of a merge, rebase, cherry-pick, revert or bisect is left as it is, and the bottle is
-//! told why. A branch checked out nowhere -- in curate's read mode, say, where HEAD is
-//! curate/<branch> -- isn't touched here. The repo's hooks don't run, as for the push itself, but
-//! for the fetch, which is what you'd run yourself: its `reference-transaction` hook is how curate
-//! brings a branch you're reading along, and what the hooks say goes to the bottle too.
+//! Following is `git merge --ff-only`, or, for a rewrite of what the hub's branch was at,
+//! `git reset --keep`, in whichever worktree has the branch checked out, and nothing else: a
+//! branch with commits of the hub's own, a change in the way, or a worktree in the middle of a
+//! merge, rebase, cherry-pick, revert or bisect is left as it is, and the bottle is told why. The
+//! working line of the curate review a worktree is reading stands in for a branch checked out
+//! there (curate's read mode has its clean line checked out): `curate status --porcelain` says
+//! which it is, and the same git runs through `curate git`, so what arrived shows as unread. A
+//! branch checked out nowhere is moved without files, but not on a rewrite if it's under review
+//! in curate, where it may have taken the review's base away. The repo's hooks don't run, as for
+//! the push itself, but for the fetch, which is what you'd run yourself.
 //!
 //! The bottle never learns host paths from this: a worktree is named by its directory's name, and
 //! only when it isn't the main one.
@@ -359,19 +362,32 @@ fn follow_push(
         }
     }
     let checked_out = worktrees(git_dir);
-    for (branch, (old, commit)) in &targets {
-        let Some(at) = checked_out.get(branch) else {
-            continue;
-        };
-        let label = if Some(at) == main_worktree.as_ref() {
+    // curate's, if it reviews here: the working line of the review a worktree is reading, which
+    // stands in for the branch there, and every review's working line.
+    let curating = !targets.is_empty() && git_dir.join("curate").is_dir();
+    let reading = match curating {
+        true => reading(checked_out.values()),
+        false => BTreeMap::new(),
+    };
+    let label = |at: &PathBuf| {
+        if Some(at) == main_worktree.as_ref() {
             String::new()
         } else {
             let name = at
                 .file_name()
                 .map_or(String::new(), |n| n.to_string_lossy().into_owned());
             format!(" (in worktree {name})")
-        };
-        said.push(follow(branch, old, commit, at, &label));
+        }
+    };
+    for (branch, (old, commit)) in &targets {
+        if let Some(at) = checked_out.get(branch) {
+            said.push(follow(branch, old, commit, at, &label(at), false));
+        } else if let Some(at) = reading.get(branch) {
+            let label = format!("{} (in their curate review)", label(at));
+            said.push(follow(branch, old, commit, at, &label, true));
+        } else {
+            said.push(move_branch(git_dir, branch, old, commit, curating));
+        }
     }
     said
 }
@@ -415,6 +431,99 @@ fn worktrees(git_dir: &Path) -> BTreeMap<String, PathBuf> {
     result
 }
 
+/// Your branch `branch`, checked out nowhere, moved to `commit`, the bottle's it tracks having been
+/// at `old`: a fast-forward, or a rewrite of what you hadn't added to. Not the working line of a
+/// curate review, `curating`, on a rewrite: the review's base may be gone from it. What happened,
+/// for the bottle.
+fn move_branch(git_dir: &Path, branch: &str, old: &str, commit: &str, curating: bool) -> String {
+    let local = format!("refs/heads/{branch}");
+    let tip = stdout(&git(
+        git_dir,
+        false,
+        &["rev-parse", "--verify", "--quiet", &local],
+    ));
+    if tip == commit || tip.is_empty() {
+        return String::new();
+    }
+    let ahead = git(
+        git_dir,
+        false,
+        &["merge-base", "--is-ancestor", &tip, commit],
+    )
+    .status
+    .success();
+    if !ahead && tip != old {
+        return format!("didn't move the user's {branch}: it has commits yours doesn't");
+    }
+    if !ahead && curating && reviewed(git_dir).contains(&local) {
+        return format!(
+            "didn't move the user's {branch}: they're reviewing it in curate, and a rewrite may \
+             have moved where the review starts. Tell them, so they can bring the review along"
+        );
+    }
+    let moved = git(git_dir, false, &["update-ref", &local, commit, &tip]);
+    if !moved.status.success() {
+        return format!(
+            "didn't move the user's {branch}: {}",
+            String::from_utf8_lossy(&moved.stderr).trim()
+        );
+    }
+    format!(
+        "moved the user's {branch} to {}{}",
+        &commit[..12.min(commit.len())],
+        if ahead { "" } else { ", rewritten" }
+    )
+}
+
+/// The working lines of the curate reviews being read in `worktrees`, by branch name, with the
+/// worktree: `curate status --porcelain` in each.
+fn reading<'a>(worktrees: impl Iterator<Item = &'a PathBuf>) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    for at in worktrees {
+        let said = stdout(&curate(at, &["status", "--porcelain"]));
+        let field = |key: &str| {
+            said.lines()
+                .find_map(|l| l.strip_prefix(&format!("{key}=")))
+                .map(String::from)
+        };
+        if field("mode").as_deref() == Some("read")
+            && let Some(working) = field("working")
+            && let Some(branch) = working.strip_prefix("refs/heads/")
+        {
+            found.insert(branch.to_string(), at.clone());
+        }
+    }
+    found
+}
+
+/// Every curate review's working line, a full refname: `curate list --porcelain`.
+fn reviewed(git_dir: &Path) -> Vec<String> {
+    stdout(&curate(git_dir, &["list", "--porcelain"]))
+        .lines()
+        .filter_map(|l| l.split('\t').nth(1).map(String::from))
+        .collect()
+}
+
+/// curate, as folio finds it (review.rs), run in `cwd` with none of receive-pack's environment.
+fn curate(cwd: &Path, args: &[&str]) -> Output {
+    let program = crate::review::curate();
+    let mut command = Command::new(&program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap_or_else(|e| Output {
+            status: std::os::unix::process::ExitStatusExt::from_raw(127 << 8),
+            stdout: vec![],
+            stderr: format!("{program}: {e}").into_bytes(),
+        })
+}
+
 /// What git operation the worktree at `at` is in the middle of, if any.
 fn busy(at: &Path) -> Option<&'static str> {
     IN_PROGRESS.iter().find_map(|(name, what)| {
@@ -427,12 +536,16 @@ fn busy(at: &Path) -> Option<&'static str> {
 /// at `old`: fast-forwarded, or, if the bottle rewrote it and yours was where it was, moved to
 /// the rewrite (`reset --keep`, so a change of yours stays, or it doesn't move), what it was
 /// being kept as a version. What happened, for the bottle.
-fn follow(branch: &str, old: &str, commit: &str, at: &Path, label: &str) -> String {
-    let head = stdout(&git(
-        at,
-        false,
-        &["rev-parse", "--verify", "--quiet", "HEAD"],
-    ));
+///
+/// With `review`, `branch` is the working line of the curate review being read at `at`, which
+/// isn't checked out there: its clean line is. The same git runs in curate's write mode, for as
+/// long as it takes, through `curate git`, so what arrived shows in the review as unread.
+fn follow(branch: &str, old: &str, commit: &str, at: &Path, label: &str, review: bool) -> String {
+    let tip = match review {
+        true => format!("refs/heads/{branch}"),
+        false => "HEAD".into(),
+    };
+    let head = stdout(&git(at, false, &["rev-parse", "--verify", "--quiet", &tip]));
     if head == commit {
         return String::new();
     }
@@ -446,9 +559,13 @@ fn follow(branch: &str, old: &str, commit: &str, at: &Path, label: &str) -> Stri
     if let Some(doing) = busy(at) {
         return format!("didn't move the user's {branch}{label}: it's in the middle of {doing}");
     }
-    let merged = match rewritten {
-        true => git(at, false, &["reset", "--keep", "--quiet", commit]),
-        false => git(at, false, &["merge", "--ff-only", "--quiet", commit]),
+    let args: &[&str] = match rewritten {
+        true => &["reset", "--keep", "--quiet", commit],
+        false => &["merge", "--ff-only", "--quiet", commit],
+    };
+    let merged = match review {
+        true => curate(at, &[&["git"][..], args].concat()),
+        false => git(at, false, args),
     };
     if !merged.status.success() {
         let said = if merged.stderr.is_empty() {

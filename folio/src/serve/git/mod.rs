@@ -240,10 +240,14 @@ fn receive(
             unique()
         ))
     });
-    let extra: Vec<(String, String)> = match &hook_log {
+    let mut extra: Vec<(String, String)> = match &hook_log {
         Some(path) => vec![("FOLIO_HOOK_LOG".into(), path.display().to_string())],
         None => vec![],
     };
+    // The curate it asks about reviews, if folio's told of one (review.rs); else curate on PATH.
+    if let Ok(curate) = std::env::var("FOLIO_CURATE") {
+        extra.push(("FOLIO_CURATE".into(), curate));
+    }
     let out = http_backend(
         git_dir,
         path_info,

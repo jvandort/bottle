@@ -695,9 +695,11 @@ fetching it) is fast-forwarded to what the bottle pushed, files and all, in
 whichever worktree has it checked out, and the remote's tracking refs are
 fetched. Only when nothing would be lost: a branch with commits of yours, a
 change in the way, or a worktree in the middle of a merge, rebase,
-cherry-pick, revert or bisect is left alone; so is a branch checked out
-nowhere, though one you're reading in curate comes along by curate's own hook:
-the fetch runs with your repo's hooks, as yours would. The push succeeds either way, and its
+cherry-pick, revert or bisect is left alone. One you're reading in curate comes
+along through `curate git`, so what arrived is unread in your review. A branch
+checked out nowhere moves without files, but not on a rewrite if it's under
+review in curate, whose base the rewrite may have moved: the bottle is told to
+tell you. The fetch runs with your repo's hooks, as yours would. The push succeeds either way, and its
 output tells the bottle what moved and what didn't (`remote: bottle: ...`);
 folio serve logs it too. `git config bottle.follow false` in your repo turns it
 off. A namespace is what confines the

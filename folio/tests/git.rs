@@ -491,7 +491,9 @@ struct Follow {
 
 impl Follow {
     fn new() -> Follow {
-        let f = Folio::new();
+        let mut f = Folio::new();
+        // The curate folio serve's hook asks about reviews, from this checkout.
+        f.set("FOLIO_CURATE", CURATE);
         let repo = f.make_repo("app");
         let (port, env) = serve_git(
             &f,
@@ -699,33 +701,47 @@ fn not_in_the_middle_of_a_git_operation() {
     );
 }
 
-#[test]
-fn not_when_the_branch_isnt_checked_out() {
-    // In curate's read mode, HEAD is curate/genie/x: the branch isn't checked out, so nothing moves.
-    let f = Follow::new();
-    git_in(&f.repo, &["switch", "-q", "-c", "curate/genie/x"]);
-    let before = f.users("genie/x");
-    let pushed = f.write("a.txt", "second\n");
-    assert_eq!(f.push(), "");
-    assert_eq!(f.users("genie/x"), before);
-    assert_eq!(fs::read_to_string(f.repo.join("a.txt")).unwrap(), "first\n");
-    // Fetched all the same.
-    assert_eq!(f.users("bottle/t/genie/x"), pushed);
-}
+/// curate, from this checkout.
+const CURATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate");
 
-#[test]
-fn a_branch_youre_reading_in_curate_comes_along_by_curates_own_hook() {
-    let f = Follow::new();
-    let curate = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"));
-    for args in [&["start", "--from", "main"][..], &["read"]] {
-        let out = Command::new(&curate)
+impl Follow {
+    fn curate(&self, args: &[&str]) -> String {
+        let out = Command::new(CURATE)
             .args(args)
-            .current_dir(&f.repo)
-            .envs(f.w.f.env.iter().cloned())
+            .current_dir(&self.repo)
+            .envs(self.w.f.env.iter().cloned())
             .output()
             .unwrap();
         assert!(out.status.success(), "curate {args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
+}
+
+#[test]
+fn a_branch_checked_out_nowhere_moves_and_no_files_do() {
+    let f = Follow::new();
+    git_in(&f.repo, &["switch", "-q", "-c", "elsewhere"]);
+    let pushed = f.write("a.txt", "second\n");
+    assert_eq!(
+        f.push(),
+        format!("folio: moved the user's genie/x to {}", &pushed[..12])
+    );
+    assert_eq!(f.users("genie/x"), pushed);
+    assert_eq!(fs::read_to_string(f.repo.join("a.txt")).unwrap(), "first\n");
+    assert_eq!(f.users("bottle/t/genie/x"), pushed);
+    // A rewrite of it too, it being where the bottle's was.
+    git_in(&f.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    let rewritten = f.write("b.txt", "instead\n");
+    let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(f.users("genie/x"), rewritten);
+}
+
+#[test]
+fn a_branch_youre_reading_in_curate_comes_along_through_curate() {
+    let f = Follow::new();
+    f.curate(&["start", "--from", "main"]);
+    f.curate(&["read"]);
     assert_eq!(
         git_in(&f.repo, &["symbolic-ref", "HEAD"]),
         "refs/heads/curate/genie/x"
@@ -737,14 +753,45 @@ fn a_branch_youre_reading_in_curate_comes_along_by_curates_own_hook() {
         fs::read_to_string(f.repo.join("a.txt")).unwrap(),
         "second\n"
     );
+    // Still reading, what arrived unread.
     assert_eq!(
         git_in(&f.repo, &["symbolic-ref", "HEAD"]),
         "refs/heads/curate/genie/x"
     );
-    assert!(
-        said.contains("curate: 'genie/x' followed bottle/t/genie/x"),
-        "{said}"
+    assert_eq!(git_in(&f.repo, &["status", "--porcelain"]), "?? a.txt");
+    assert_eq!(
+        said,
+        format!(
+            "folio: moved the user's genie/x (in their curate review) to {}, files and all",
+            &pushed[..12]
+        )
     );
+}
+
+#[test]
+fn a_rewrite_of_a_branch_under_review_not_read_waits_for_the_user() {
+    let f = Follow::new();
+    f.curate(&["start", "--from", "main"]);
+    // Paused: you left it for another branch.
+    git_in(&f.repo, &["switch", "-q", "-c", "elsewhere", "main"]);
+    let before = f.users("genie/x");
+    git_in(&f.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    f.write("b.txt", "instead\n");
+    let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(f.users("genie/x"), before);
+    assert!(
+        stderr(&out).contains("they're reviewing it in curate"),
+        "{}",
+        stderr(&out)
+    );
+    // A fast-forward of it moves it.
+    git_in(&f.w.dir, &["reset", "-q", "--hard", &before]);
+    let out = f.w.git(&["push", "--force", "agent", "genie/x"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let pushed = f.write("c.txt", "more\n");
+    f.push();
+    assert_eq!(f.users("genie/x"), pushed);
 }
 
 #[test]
