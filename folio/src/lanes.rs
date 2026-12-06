@@ -200,11 +200,13 @@ pub fn branches(
 }
 
 /// Whether your branch `local` (its short name), tracking `upstream` (a full refname, or
-/// empty), is your own of the thread's branch `branch`: of its name, or tracking your fetched
-/// copy of it. One at its head goes with it, as `D` deletes it, and isn't counted as keeping
-/// what it holds. Not main, say, that's only where it is.
+/// empty), is your own of the thread's branch `branch`: tracking your fetched copy of it, or of
+/// its name and tracking nothing else (your release, tracking origin's, isn't, whatever a lane
+/// has). One at its head goes with it, as `D` deletes it (remnants.rs has the same rule), and
+/// isn't counted as keeping what it holds. Not main, say, that's only where it is.
 pub fn yours_of(thread: &str, branch: &str, local: &str, upstream: &str) -> bool {
-    local == branch || upstream == format!("refs/remotes/{}/{branch}", remote_name(thread))
+    let fetched = format!("refs/remotes/{}/{branch}", remote_name(thread));
+    upstream == fetched || (local == branch && upstream.is_empty())
 }
 
 /// The repo's branches and every lane's refs, read once for all the threads they're asked of:
@@ -545,6 +547,32 @@ mod tests {
         );
         assert_eq!(lane.git(&["remote"]), "");
         forget(&lane.repo, "t").unwrap(); // and again, with nothing left: fine
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn a_branch_of_yours_tracking_another_remote_keeps_what_a_lane_of_its_name_has() {
+        let tmp = tempdir::Dir::new();
+        let path = tempdir::repo(&tmp.path().join("r"));
+        let p = path.to_str().unwrap();
+        let git = |args: &[&str]| g(&[&["-C", p], args].concat());
+        git(&["switch", "-q", "-c", "release"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "release's own"]);
+        git(&["switch", "-q", "main"]);
+        git(&[
+            "update-ref",
+            "refs/namespaces/t-out/refs/heads/release",
+            "release",
+        ]);
+        // Tracking origin's: yours, not the thread's, so it keeps it.
+        git(&["remote", "add", "origin", "/nowhere"]);
+        git(&["config", "branch.release.remote", "origin"]);
+        git(&["config", "branch.release.merge", "refs/heads/release"]);
+        assert_eq!(own_size(&path, "t"), Some(0));
+        // Tracking nothing, of its name: the thread's, and gone with it.
+        git(&["config", "--unset", "branch.release.remote"]);
+        git(&["config", "--unset", "branch.release.merge"]);
+        assert!(own_size(&path, "t").unwrap() > 0);
     }
 
     #[cfg(feature = "integration")]
