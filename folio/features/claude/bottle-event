@@ -197,8 +197,18 @@ send() {
 # one for the agent at rest (and a snapshot due). What the hook was for isn't
 # said: any is the same. Quick, and never failing, whatever folio serve does:
 # Claude waits for a hook, and one that fails says so.
+#
+# Each is logged in the bottle too, a line with the time, the hook's event and
+# its tool, in hooks.log (BOTTLE_HOOK_LOG), for when the agent seems at work
+# and isn't. Over a megabyte, it's moved to hooks.log.1, so it keeps the last
+# one or two.
+hook_log="${BOTTLE_HOOK_LOG:-$HOME/.local/state/bottle-event/hooks.log}"
 activity() {
-  cat >/dev/null
+  {
+    mkdir -p "$(dirname "$hook_log")"
+    [ "$(stat -c %s "$hook_log" 2>/dev/null || echo 0)" -le 1048576 ] || mv -f "$hook_log" "$hook_log.1"
+    jq -r --arg at "$(date -u +%FT%TZ)" '[$at, .hook_event_name // "?", .tool_name // empty] | join(" ")' >>"$hook_log"
+  } 2>/dev/null || cat >/dev/null
   curl -s -o /dev/null --max-time 2 -X POST "${BOTTLE_ACTIVITY_URL:-http://bottle.internal/activity}" || :
 }
 

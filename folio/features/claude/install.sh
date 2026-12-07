@@ -92,7 +92,10 @@ JSON
 # no snapshot's (a resume brings ~/.claude/settings.json back whole, from
 # whenever its thread began). On every prompt, tool use and stop, the agent is
 # said to be at work (bottle-event activity), for folio serve: a while without
-# that is the agent at rest.
+# that is the agent at rest. Not on SubagentStop: Claude's own subagents fire it,
+# a compaction (one while idle, before the prompt cache expires, too) and the
+# summary for a user who's been away, which aren't work, and a subagent of the
+# agent's is at work in its tool uses already.
 #
 # The status line is there too, so a thread begun before it was has it once
 # resumed. Claude doesn't set the terminal's title, from what the conversation's
@@ -107,8 +110,7 @@ cat > /etc/claude-code/managed-settings.json <<JSON
     "UserPromptSubmit": [{ "hooks": [$command] }],
     "PreToolUse": [{ "matcher": "*", "hooks": [$command] }],
     "PostToolUse": [{ "matcher": "*", "hooks": [$command] }],
-    "Stop": [{ "hooks": [$command] }],
-    "SubagentStop": [{ "hooks": [$command] }]
+    "Stop": [{ "hooks": [$command] }]
   }
 }
 JSON

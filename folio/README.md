@@ -217,7 +217,9 @@ does, and snapshots the thread, its bottle kept, once the agent says it's ready.
 An agent that doesn't answer (busy with background work, say) is asked again 15
 minutes later. What the agent does in the 15 minutes after a snapshot (the rest
 of the turn that answered it) doesn't count as work since. So a thread whose
-runner is turned off without a pause still has a recent snapshot here.
+runner is turned off without a pause still has a recent snapshot here. To see
+what the hooks said, the bottle logs each one, with its time, event, and tool, in
+`~/.local/state/bottle-event/hooks.log`.
 
 ### Taking a thread over
 
