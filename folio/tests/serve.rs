@@ -508,5 +508,34 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     assert!(said.starts_with("HTTP/1.1 204"), "{said}");
     assert!(serve.dir.join("home/activity/app-foo").exists());
     assert!(!serve.dir.join("home/activity/app-bar").exists());
+
+    // Someone typing: answered alike, but counted only while a snapshot is due. app-bar's agent
+    // never said it was at work, so nothing is; app-foo's has, and no snapshot was ever taken.
+    let typing = |bottle: &str| {
+        String::from_utf8_lossy(&serve.flow(
+            "bottles",
+            [192, 0, 2, 1],
+            80,
+            None,
+            false,
+            bottle,
+            b"POST /typing HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+        ))
+        .into_owned()
+    };
+    let said = typing("m-bar");
+    assert!(said.starts_with("HTTP/1.1 204"), "{said}");
+    assert!(!serve.dir.join("home/activity/app-bar").exists());
+    let at = |b: &str| {
+        fs::metadata(serve.dir.join("home/activity").join(b))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = at("app-foo");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let said = typing("m-foo");
+    assert!(said.starts_with("HTTP/1.1 204"), "{said}");
+    assert!(at("app-foo") > before);
     let _ = fs::remove_dir_all(&dir);
 }

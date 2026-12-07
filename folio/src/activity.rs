@@ -1,9 +1,12 @@
 //! A bottle's agent at work: when it last said so, as an event of its own (Claude Code's hooks run
 //! `bottle-event activity` on every prompt, tool use and stop, which POSTs to folio serve's
-//! `http://bottle.internal/activity`; and its channel, `bottle-event serve`, does too each minute
-//! the user has typed into Claude's terminal, a prompt that can take longer to write than IDLE).
-//! The events aren't read for what they say, which the agent could make anything: any is the agent
-//! at work, and a while without one is the agent at rest.
+//! `http://bottle.internal/activity`). The events aren't read for what they say, which the agent
+//! could make anything: any is the agent at work, and a while without one is the agent at rest.
+//!
+//! Someone typing a prompt, which can take longer to write than IDLE, is told apart: its channel,
+//! `bottle-event serve`, POSTs `/typing` each minute Claude's terminal was read from. A window's
+//! focus or a mouse reads from it too, so typing counts as work only while a snapshot is due
+//! (`typing`): it puts one off, and never makes one due.
 //!
 //! The last one is a file's time, `activity/<bottle>` in folio's home: folio serve's to write, anyone's
 //! to read, kept across folio serve's restarts. A bottle's name is its thread's, so a thread made,
@@ -45,6 +48,25 @@ pub fn quiet_since(bottle: &str, taken: SystemTime) -> bool {
         SystemTime::now().duration_since(last).unwrap_or_default() >= idle()
             && last <= taken + idle()
     })
+}
+
+/// Whether `bottle`'s agent has done what a snapshot would want since its last one, `taken` (None
+/// if it has none): work after the IDLE that follows it, the rest of the turn that answered its
+/// ask being the snapshot's. Not if it never said it was at work.
+pub fn due(bottle: &str, taken: Option<SystemTime>) -> bool {
+    last(bottle).is_some_and(|last| taken.is_none_or(|taken| last > taken + idle()))
+}
+
+/// Someone typing at `bottle`'s Claude, now, which puts a snapshot that's due off: as work, if one
+/// is (`due`), and nothing if none is, since typing never sent changes nothing a snapshot keeps.
+/// Typing is told by the terminal being read at all, which a window's focus or a mouse does too,
+/// and that alone mustn't make a snapshot due. Whether it counted.
+pub fn typing(bottle: &str, taken: Option<SystemTime>) -> io::Result<bool> {
+    if !due(bottle, taken) {
+        return Ok(false);
+    }
+    record(bottle)?;
+    Ok(true)
 }
 
 /// `bottle`'s agent is at work, now.
@@ -92,6 +114,29 @@ mod tests {
         record("b").unwrap();
         assert!(last("b").unwrap() > first);
         assert_eq!(last("other"), None);
+    }
+
+    #[test]
+    fn typing_counts_only_while_a_snapshot_is_due() {
+        let home = crate::tempdir::isolated();
+        crate::tempdir::set(&home, "FOLIO_IDLE_SECONDS", "1");
+        // Never at work: nothing's due, and typing doesn't make it so.
+        assert!(!typing("b", None).unwrap());
+        assert_eq!(last("b"), None);
+        // At work, never snapshotted: due, so typing counts.
+        record("b").unwrap();
+        assert!(typing("b", None).unwrap());
+        // Snapshotted since, and only the answer's turn after: typing changes nothing.
+        let taken = SystemTime::now();
+        record("b").unwrap();
+        let before = last("b").unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!typing("b", Some(taken)).unwrap());
+        assert_eq!(last("b"), Some(before));
+        // Work after that: due, and typing puts it off.
+        record("b").unwrap();
+        assert!(due("b", Some(taken)));
+        assert!(typing("b", Some(taken)).unwrap());
     }
 
     #[test]

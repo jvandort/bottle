@@ -207,8 +207,10 @@ activity() {
 # what's typed is read from it (to within 8 s: `w`'s idle is the same stamp),
 # and Claude's output leaves it be. So: Claude's terminal, the stdin of the
 # nearest of serve's ancestors that has one (Claude Code, which runs serve),
-# looked at every minute, and an activity event whenever its stamp has moved.
-# folio serve takes 15 minutes without one for the agent at rest.
+# looked at every minute, and a typing event whenever its stamp has moved. The
+# stamp moves for a window's focus or a mouse too, so folio serve counts typing
+# only to put off a snapshot that's due, never to make one due. It takes 15
+# minutes without an event for the agent at rest.
 typing() {
   tty= pid=$PPID
   while [ -z "$tty" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
@@ -223,7 +225,7 @@ typing() {
     stamp="$(stat -c %X "$tty")" || return 0
     [ "$stamp" = "$last" ] && continue
     last="$stamp"
-    activity </dev/null
+    curl -s -o /dev/null --max-time 2 -X POST "${BOTTLE_TYPING_URL:-http://bottle.internal/typing}" || :
   done
 }
 

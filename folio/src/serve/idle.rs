@@ -53,6 +53,15 @@ pub fn watch(bound: Arc<dyn Bound + Send + Sync>) {
     });
 }
 
+/// Someone typing at `bottle`'s Claude (activity::typing), its thread's last snapshot looked up:
+/// whether it counted. A bottle that's no thread's has none.
+pub fn typing(bottle: &str) -> std::io::Result<bool> {
+    let taken = thread_of(bottle)
+        .and_then(|(repo, thread)| threads::snapshot_taken(&repo, &thread))
+        .map(|t| SystemTime::UNIX_EPOCH + Duration::from_secs_f64(t));
+    crate::activity::typing(bottle, taken)
+}
+
 /// The thread whose bottle is `bottle`, and its repo.
 fn thread_of(bottle: &str) -> Option<(Repo, Thread)> {
     crate::repos::known()

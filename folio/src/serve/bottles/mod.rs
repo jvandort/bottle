@@ -1,6 +1,8 @@
 //! The bottles service: for a bottle with the list-bottles permission, `GET http://bottle.internal/`,
 //! the other running bottles: each one's name, repo and labels; and for any, `POST
-//! http://bottle.internal/activity`, its agent at work (activity.rs), whatever the body says.
+//! http://bottle.internal/activity`, its agent at work (activity.rs), whatever the body says, and
+//! `POST http://bottle.internal/typing`, someone typing at its Claude, which counts only while a
+//! snapshot is due (activity::typing).
 
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
@@ -51,12 +53,30 @@ impl Bottles {
                 }
             };
         }
+        if head.method == "POST" && path == "/typing" {
+            return match super::idle::typing(&caller.bottle.name) {
+                Ok(counted) => {
+                    http::respond(&mut writer, 204, "No Content", b"", "text/plain");
+                    Flow::new("bottles", if counted { "typing" } else { "typing-ignored" })
+                }
+                Err(e) => {
+                    http::respond(
+                        &mut writer,
+                        500,
+                        "Internal Server Error",
+                        format!("{e}\n").as_bytes(),
+                        "text/plain",
+                    );
+                    Flow::new("bottles", "typing-failed")
+                }
+            };
+        }
         if head.method != "GET" || path != "/" {
             http::respond(
                 &mut writer,
                 405,
                 "Method Not Allowed",
-                b"GET / for the running bottles, or POST /activity\n",
+                b"GET / for the running bottles, or POST /activity or /typing\n",
                 "text/plain",
             );
             return Flow::new("bottles", "bad-request");
