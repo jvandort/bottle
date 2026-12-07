@@ -8,11 +8,15 @@
 //!
 //!     folio-cli hook pre-receive|post-receive
 //!
-//! pre-receive is bottle's one rule for a push: that it has a namespace. What confines a push is
-//! GIT_NAMESPACE, not this hook: receive-pack reads and writes only refs/namespaces/<it>/, so the
-//! hub's own refs are neither advertised to the bottle nor reachable by it, and git's ordinary
-//! rules (fast-forward only, no deletes: git.rs's config) apply within the lane. A push without
-//! one would write the hub's own refs, so it's refused, whole.
+//! pre-receive is bottle's rules for a push. It has a namespace: what confines a push is
+//! GIT_NAMESPACE, not this hook, since receive-pack reads and writes only refs/namespaces/<it>/, so
+//! the hub's own refs are neither advertised to the bottle nor reachable by it. A push without one
+//! would write the hub's own refs, so it's refused, whole. And a rewrite leaves nothing of the
+//! user's behind: a branch whose copy in the user's lane has commits the bottle never merged, in
+//! what it was or what it's pushing, can't be rewritten, and the push is refused, whole. A
+//! fast-forward or a delete can, which leave the user's lane as it was. Where the bottle had
+//! taken all of the user's copy, post-receive deletes it (retire_users), so the user's next push
+//! isn't refused as behind.
 //!
 //! post-receive brings the hub's checked-out branches up to what the bottle pushed, once the push's
 //! refs have moved. Its stdin is receive-pack's `<old> <new> <ref>` lines, the refs as the bottle
@@ -186,7 +190,106 @@ fn pre_receive() -> ExitCode {
         eprintln!("folio: this push has no namespace; refusing it");
         return ExitCode::FAILURE;
     }
-    ExitCode::SUCCESS
+    let namespace = std::env::var("GIT_NAMESPACE").unwrap_or_default();
+    let Some(users) = users_namespace(&namespace) else {
+        return ExitCode::SUCCESS;
+    };
+    let mut refused = false;
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [old, new, reference] = fields[..] else {
+            continue;
+        };
+        let Some(branch) = reference.strip_prefix("refs/heads/") else {
+            continue;
+        };
+        // A fast-forward or a delete leaves the user's lane as it was.
+        if old == ZERO
+            || new == ZERO
+            || quarantined(&["merge-base", "--is-ancestor", old, new]).is_some()
+        {
+            continue;
+        }
+        let theirs = format!("refs/namespaces/{users}/{reference}");
+        let Some(theirs) = quarantined(&["rev-parse", "-q", "--verify", &theirs]) else {
+            continue;
+        };
+        let has = |tip: &str| quarantined(&["merge-base", "--is-ancestor", &theirs, tip]).is_some();
+        // A rewrite that leaves behind what the user handed over, never taken.
+        if !has(new) && !has(old) {
+            eprintln!(
+                "folio: refusing to rewrite {branch}: the user's {branch} has commits you never \
+                 merged, which this would leave behind. Fetch `user`, merge, and push again."
+            );
+            refused = true;
+        }
+    }
+    if refused {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// The user's lane beside the bottle's lane `namespace` (`<thread>-out`), if it is one.
+fn users_namespace(namespace: &str) -> Option<String> {
+    let thread = namespace.strip_suffix(&format!("-{}", crate::lanes::OUT))?;
+    Some(crate::lanes::namespace(thread, crate::lanes::IN))
+}
+
+/// git in the hub, as pre-receive has it: the push's objects in quarantine readable, its namespace
+/// not applied. Its stdout, trimmed, if it succeeded.
+fn quarantined(args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .args(args)
+        .env_remove("GIT_NAMESPACE")
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| stdout(&out))
+}
+
+/// The user's lane's copy of each branch the push rewrote, where the branch had all of it before:
+/// handed over and taken, then rewritten on purpose. Deleted, so the user's next push to it isn't
+/// refused as behind, and nothing's lost: the branch's version (keep_versions) holds it. What was
+/// said of each, for the bottle.
+fn retire_users(
+    git_dir: &Path,
+    namespace: &str,
+    moved: &BTreeMap<String, (String, String)>,
+) -> Vec<String> {
+    let Some(users) = users_namespace(namespace) else {
+        return vec![];
+    };
+    let has = |a: &str, b: &str| {
+        git(git_dir, false, &["merge-base", "--is-ancestor", a, b])
+            .status
+            .success()
+    };
+    let mut said = Vec::new();
+    for (branch, (old, new)) in moved {
+        if old == ZERO || new == ZERO || has(old, new) {
+            continue;
+        }
+        let reference = format!("refs/namespaces/{users}/refs/heads/{branch}");
+        let theirs = stdout(&git(
+            git_dir,
+            false,
+            &["rev-parse", "-q", "--verify", &reference],
+        ));
+        if theirs.is_empty() || has(&theirs, new) || !has(&theirs, old) {
+            continue;
+        }
+        if git(git_dir, false, &["update-ref", "-d", &reference, &theirs])
+            .status
+            .success()
+        {
+            said.push(format!(
+                "deleted the user's lane's {branch}: you'd taken all of it, and rewrote it"
+            ));
+        }
+    }
+    said
 }
 
 /// The hub's own git: none of receive-pack's environment (its namespace, its git dir, bottle's
@@ -235,6 +338,7 @@ fn post_receive() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut said = keep_versions(&git_dir, &namespace, &moved);
+    said.extend(retire_users(&git_dir, &namespace, &moved));
     said.extend(follow_push(&git_dir, &namespace, &moved));
     said.retain(|s| !s.is_empty());
     for line in &said {

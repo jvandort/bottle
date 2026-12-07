@@ -59,7 +59,11 @@ never clashes. The repo key is the repo's name and a hash of its path.
   branch it's done with. folio keeps what each force-push or delete replaced as
   the branch's next **version**, in its lane, out of every fetch's sight, so
   nothing pushed is lost and no history is made up without a record. They go
-  when the branch does: `D`, or curate's integrate.
+  when the branch does: `D`, or curate's integrate. A force-push is refused
+  while your lane's copy of the branch has commits the agent never merged, so
+  a rewrite can't leave your work behind. Once the agent has taken all of your
+  copy and rewritten the branch, folio deletes your copy, so your next push
+  isn't refused as behind.
 
 A thread is **running**; **stopped**, its VM stopped with the disk intact (a
 crash, a restart); **paused**, its bottle deleted and a snapshot kept; or

@@ -432,6 +432,100 @@ fn a_push_that_rewrites_keeps_what_was_as_a_version() {
     let _ = first;
 }
 
+impl Remotes {
+    /// A commit of the user's on `parent`, in the host's repo, handed to the bottle in their lane.
+    fn user_commits(&self, branch: &str, parent: &str) -> String {
+        let tree = git_in(&self.repo, &["rev-parse", &format!("{parent}^{{tree}}")]);
+        let commit = self.w.f.git(&[
+            "-C",
+            &s(&self.repo),
+            "commit-tree",
+            &tree,
+            "-p",
+            parent,
+            "-m",
+            "the user's",
+        ]);
+        self.host_writes(branch, &commit);
+        commit
+    }
+
+    fn users(&self, branch: &str) -> Option<String> {
+        let out = Command::new("git")
+            .args(["-C", &s(&self.repo), "rev-parse", "-q", "--verify"])
+            .arg(format!("{IN}/refs/heads/{branch}"))
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+}
+
+#[test]
+fn a_rewrite_that_would_leave_the_users_work_behind_is_refused() {
+    let r = Remotes::new();
+    r.work("first");
+    r.push(&["work", "work"]);
+    let first = r.pushed("work");
+    let users = r.user_commits("work", &first);
+    // A fast-forward that hasn't merged it yet goes through: the user's lane is as it was.
+    r.w.f.commit(&r.w.dir, "second");
+    let out = r.push(&["work", "work"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let second = r.pushed("work");
+    // A rewrite that never merged it is refused, whole.
+    git_in(&r.w.dir, &["reset", "-q", "--hard", "HEAD~1"]);
+    r.w.f.commit(&r.w.dir, "rewritten");
+    let out = r.push(&["--force", "work", "work"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out)
+            .contains("refusing to rewrite work: the user's work has commits you never merged"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(r.pushed("work"), second);
+    assert!(versions(&r, "work").is_empty());
+    // Merged, it goes through, and the user's lane is left alone: their next push is a
+    // fast-forward.
+    r.w.ok(&["fetch", "-q", "work"]);
+    r.w.ok(&["merge", "-q", "--no-edit", "work/work"]);
+    let out = r.push(&["--force", "work", "work"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(r.users("work"), Some(users));
+    // A delete goes through whatever the user's lane has.
+    r.user_commits("work", &r.pushed("work"));
+    let out = r.push(&["work", ":work"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn a_rewrite_of_what_had_all_the_users_deletes_their_copy() {
+    let r = Remotes::new();
+    r.work("first");
+    r.push(&["work", "work"]);
+    let users = r.user_commits("work", &r.pushed("work"));
+    r.w.ok(&["fetch", "-q", "work"]);
+    r.w.ok(&["merge", "-q", "--ff-only", "work/work"]);
+    r.push(&["work", "work"]);
+    assert_eq!(r.pushed("work"), users);
+    // Squashed, as asked: the user's copy is in what the branch was, and not in what it is.
+    git_in(&r.w.dir, &["reset", "-q", "--soft", "HEAD~2"]);
+    r.w.f.commit(&r.w.dir, "squashed");
+    let out = r.push(&["--force", "work", "work"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out)
+            .contains("deleted the user's lane's work: you'd taken all of it, and rewrote it"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(r.users("work"), None);
+    // What it was is kept.
+    assert_eq!(versions(&r, "work"), [("1".to_string(), users)]);
+}
+
 #[test]
 fn a_remote_that_would_push_to_no_namespace_isnt_served() {
     // Fail closed: with no namespace a push would write the host's own refs. folio serve takes
