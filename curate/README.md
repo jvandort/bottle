@@ -305,6 +305,9 @@ new base, your approvals are merged across, and the new base is recorded, with
 the same fallbacks when something conflicts. With no base named, a terminal
 gets the same list as a copy, the current base marked. You come back in the
 mode you were in, and it prints the command that goes back to the old base.
+It refuses a base the working line doesn't have in its history. Everything the
+line has since would read as undone, and the next read would ask for the base
+again, so rebase the branch first and update the base after.
 
 When the rebase took the old base out of the working line's history, as one
 onto another branch does, curate notices. Reading the review, with `curate
@@ -314,7 +317,9 @@ review's own commits went: it finds them on the rewritten line by their diffs,
 whatever their messages say now, and suggests the commit under them. A squash,
 a conflict resolved along the way, or a commit dropped changes what it can
 match, and then it guesses as a copy does. Off a terminal it says so and reads
-anyway. `curate status` lists it as something wrong, and so does a `curate git`
+anyway. `curate integrate` asks the same before it ships, and refuses off a
+terminal. Once the review is on its new base, anything that leaves unreviewed is
+refused as always, so a base guessed too far back can't ship what you never read. `curate status` lists it as something wrong, and so does a `curate git`
 that rewrote it, such as folio bringing an agent's force-push along. A rebase
 that keeps the old base in its history, onto a newer `main` say, can't be told
 apart from more work on the branch, so that one's still yours to notice.

@@ -23,6 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 
 use crate::args::Args;
+use crate::base::{ask_if_left_behind, left_behind, left_behind_note, onto};
 use crate::carry::names_for;
 use crate::error::{Refused, Result};
 use crate::gitcmd::{commit_tree, merge_tree, metadata};
@@ -127,6 +128,28 @@ fn listed(paths: &[String], most: usize) -> String {
 
 /// The clean line if you curated one, the working line otherwise. Refused unless everything is
 /// reviewed, and committed on the working line.
+/// A review whose working line was rewritten past its base, moved onto the base it has now, as
+/// reading it does. What it ships is then what it changes from that base, and anything that
+/// leaves unreviewed is refused as ever. Off a terminal there's no one to ask, so it's refused.
+fn on_its_base(repo: &Repo, mut session: Session) -> Result<Session> {
+    if !left_behind(repo, &session) {
+        return Ok(session);
+    }
+    if !interactive() {
+        return Err(Refused(left_behind_note(&session)));
+    }
+    let Some(base) = ask_if_left_behind(repo, &session)? else {
+        return Err(Refused(format!(
+            "the review's base {} still isn't in {}, so there's nothing to say what it changes.",
+            abbrev(&session.base, 8),
+            named(&session.working)
+        )));
+    };
+    onto(repo, &mut session, &base)?;
+    repo.session()
+        .ok_or_else(|| Refused("the review is gone. `curate list` shows them.".into()))
+}
+
 fn line_to_ship(repo: &Repo, session: &Session) -> Result<String> {
     let (Some(working), Some(clean)) = (
         repo.objects.rev(&session.working),
@@ -776,6 +799,8 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
             "a fixup is paused on a conflict. Finish it or abort it first.".into(),
         ));
     }
+
+    let session = on_its_base(repo, session)?;
 
     let tip = line_to_ship(repo, &session)?;
     let not_base = format!("^{}", session.base);

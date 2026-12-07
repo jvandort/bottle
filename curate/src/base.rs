@@ -140,6 +140,19 @@ pub fn update_base(repo: &Repo, args: &Args) -> Result<i32> {
     } else {
         return Err(Refused("which base? `curate update-base <base>`".into()));
     };
+    // A base the working line doesn't have makes everything it has since read as undone, and has
+    // the next read ask for the base all over again.
+    if repo.objects.rev(&session.working).is_some()
+        && !repo
+            .git(["merge-base", "--is-ancestor", &base, &session.working])
+            .ok()
+    {
+        return Err(Refused(format!(
+            "{} doesn't have {} in its history. Rebase it onto that first, then update the base.",
+            named(&session.working),
+            abbrev(&base, 8)
+        )));
+    }
     if base == session.base {
         crate::say!(
             "curate: the base is {} already; nothing to change.",
