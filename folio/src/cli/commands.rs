@@ -94,8 +94,9 @@ pub(super) fn command() -> Command {
                 .about(format!("attach to a thread's {what}"))
                 .long_about(format!(
                     "Attach to the thread's {what}, starting its bottle and the session if they've stopped, or \
-                     starting the thread itself, as `folio new` does, if there's none of that name. Closing the \
-                     terminal only detaches: what's running in it carries on."
+                     starting the thread itself, as `folio new` does, if there's none of that name and you agree \
+                     (off a terminal, it's refused). Closing the terminal only detaches: what's running in it \
+                     carries on."
                 ))
                 .arg(thread_arg(true))
                 .arg(Arg::new("runner").long("runner").value_name("RUNNER").help(format!(

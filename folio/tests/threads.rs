@@ -279,17 +279,44 @@ fn a_missing_bottle_says_where_the_branches_are() {
 }
 
 #[test]
-fn an_unknown_thread_is_started_and_attached_to() {
+fn an_unknown_thread_is_started_and_attached_to_if_you_say_so() {
     let f = started();
     for session in ["claude", "shell"] {
         let name = format!("new-{session}");
-        assert!(
-            f.ok(&[session, &name])
-                .contains(&format!("Started thread {name}"))
-        );
+        let (code, out) = f.on_terminal(&[session, &name], &[(b"[y/N] ", b"y\r")]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(&format!("has no thread {name}")), "{out}");
+        assert!(out.contains("Its threads are fix-it"), "{out}");
+        assert!(out.contains(&format!("Started thread {name}")), "{out}");
         assert_eq!(f.ran(&name).last().unwrap(), &attach_argv(session));
     }
     assert!(git_in(&f.repo, &["remote"]).contains("new-claude"));
+}
+
+// A name mistyped would make a thread nobody wanted.
+#[test]
+fn an_unknown_thread_is_started_only_if_you_say_so() {
+    let f = started();
+    for answer in [&b"\r"[..], b"n\r"] {
+        let (code, out) = f.on_terminal(&["claude", "fix-tt"], &[(b"[y/N] ", answer)]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Started nothing"), "{out}");
+    }
+    assert_eq!(f.cli()["machines"].as_object().unwrap().len(), 1);
+    assert!(!git_in(&f.repo, &["remote"]).contains("fix-tt"));
+}
+
+#[test]
+fn an_unknown_thread_off_a_terminal_is_refused() {
+    let f = started();
+    let out = f.folio(&["claude", "fix-tt"]);
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("has no thread fix-tt") && out.stderr.contains("`folio new fix-tt`"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(f.cli()["machines"].as_object().unwrap().len(), 1);
 }
 
 #[test]

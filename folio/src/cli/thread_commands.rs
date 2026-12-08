@@ -113,8 +113,37 @@ pub(super) fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-/// The thread the command names (started, if it's new and the command may start one), else the
-/// one chosen in the picker; None if none was.
+/// Whether to start thread `name`, which `folio COMMAND name` named and isn't there: asked on a
+/// terminal, the repo's threads listed, in case it's one of them mistyped. Off a terminal there's
+/// no asking, so it's refused, pointing at `folio new`.
+fn agreed_to_start(repo: &Repo, name: &str, command: &str) -> Result<bool, String> {
+    if !interactive() {
+        return Err(format!(
+            "{} has no thread {name}. Start it with `folio new {name}`, then `folio {command} {name}`.",
+            repo.path.display()
+        ));
+    }
+    let names: Vec<String> = threads::all(repo)?.into_iter().map(|t| t.name).collect();
+    if names.is_empty() {
+        println!("{} has no threads yet.", repo.path.display());
+    } else {
+        println!(
+            "{} has no thread {name}. Its threads are {}.",
+            repo.path.display(),
+            names.join(", ")
+        );
+    }
+    let answer = prompt::input(&format!("Start a new thread {name}? [y/N] "))
+        .map(|a| a.trim().to_lowercase());
+    if matches!(answer.as_deref(), Some("y" | "yes")) {
+        return Ok(true);
+    }
+    println!("Started nothing.");
+    Ok(false)
+}
+
+/// The thread the command names (started, if it's new, the command may start one, and you agree),
+/// else the one chosen in the picker; None if none was.
 pub(super) fn thread_of(
     engine: &Engine,
     matches: &ArgMatches,
@@ -124,6 +153,13 @@ pub(super) fn thread_of(
 ) -> Result<Option<Thread>, String> {
     if let Some(name) = arg(matches, "thread") {
         if new && !threads::exists(repo, name) {
+            // A name mistyped would make a thread nobody wanted, so one is made only when asked
+            // for. One that's not a thread's name at all, or an archived thread's, is refused as
+            // ever, by start.
+            let archived = threads::archived(repo)?.iter().any(|t| t.name == name);
+            if threads::is_name(name) && !archived && !agreed_to_start(repo, name, command)? {
+                return Ok(None);
+            }
             let runner = matches
                 .try_get_one::<String>("runner")
                 .ok()

@@ -806,8 +806,11 @@ or the arrow keys, Enter to choose, q or Esc to leave. For `claude` and
 `shell` the list starts with a new thread, which asks for its name.
 
 **`folio new`** starts from origin's default branch, or `--from BRANCH`.
-`folio claude` and `folio shell` given a thread that doesn't exist start it
-as `folio new` would, from origin's default branch, and attach to it.
+`folio claude` and `folio shell` given a thread that doesn't exist list the
+repo's threads, in case it's one of them mistyped, and ask whether to start
+it. Say yes and they start it as `folio new` would, from origin's default
+branch, and attach to it. Without a terminal they refuse, and `folio new`
+starts it.
 
 **`folio delete`** says first what deleting would lose: branches in the lane
 that aren't on your branches or origin's, and work in the bottle that never
