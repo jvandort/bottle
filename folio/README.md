@@ -159,7 +159,10 @@ review. `c` begins its review in
 curate instead, then leaves folio, for you to carry it on with your own tools in
 your own shell, which is moved to the review if `shell.sh` is sourced (see
 [Install](../README.md#install)). A review you left unfinished is paused, not
-lost. It needs `curate` on your PATH, as `shell.sh` has it. On any notes, a
+lost. It needs `curate` on your PATH, as `shell.sh` has it. `D` deletes it
+from the thread's lane unaccepted, once you've typed its branch's name, with the
+versions of it folio kept and your fetched copy. Nothing is deleted if the thread
+pushed to it since you were asked, or while you have a review of it begun. On any notes, a
 thread's included, `x` opens them in Obsidian, as netrw opens a file with the
 system's app, and `!` leaves folio with your shell moved there. A program can't
 move the shell it was started from, so `!` is only there when `shell.sh`'s

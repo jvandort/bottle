@@ -416,6 +416,8 @@ pub enum Action {
     ReviewBranch(String),
     /// Claude attached to, in a thread, as `folio claude`: the repo, and the thread.
     Claude(Repo, String),
+    /// A proposal deleted from its thread's lane, unaccepted.
+    DeleteProposal(Proposal),
 }
 
 /// What's in `view`. `current` is the repo `folio` was run in, if any.
@@ -1390,6 +1392,9 @@ impl Menu {
                         .notes()
                         .map_or(Action::Nothing, |path| Action::Open(path.to_path_buf())),
                     (KeyCode::Char('D'), Some(Item::Left(left))) => Action::Delete(left.clone()),
+                    (KeyCode::Char('D'), Some(Item::Proposal(p))) => {
+                        Action::DeleteProposal(p.clone())
+                    }
                     (KeyCode::Char('D'), Some(Item::Remnant(r))) => {
                         Action::DeleteRemnant(r.what.clone())
                     }
@@ -1804,6 +1809,28 @@ fn diff_then_accept(p: &Proposal) -> String {
     review::accept(p, &read).unwrap_or_else(shown)
 }
 
+/// Delete a proposal from its thread's lane, once you've typed its branch's name, as for any
+/// branch with what main hasn't. What's deleted is the commit you were asked about.
+fn delete_proposal(p: &Proposal) -> String {
+    let asked = match review::tip(p) {
+        Ok(asked) => asked,
+        Err(e) => return shown(e),
+    };
+    println!(
+        "\n{} from {} changes {}. Deleting it from {}'s lane can't be undone, and nothing of it reaches {}.",
+        p.branch,
+        p.thread,
+        p.files.join(", "),
+        p.thread,
+        p.store.title
+    );
+    let typed = prompt::input(&format!("Type {} to delete it: ", p.branch));
+    if typed.map(|t| t.trim().to_string()) != Some(p.branch.clone()) {
+        return format!("Kept {} from {}", p.branch, p.thread);
+    }
+    review::delete(p, &asked).unwrap_or_else(shown)
+}
+
 /// Begin (or go back to) curate's review of a proposal, in its store, for you to carry on with
 /// once folio's gone: where.
 fn review_proposal(p: &Proposal) -> Result<(String, PathBuf), String> {
@@ -2166,6 +2193,9 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 Action::Delete(left) => {
                     outside(&mut screen, || delete_left(&left)).map_err(failed)?
                 }
+                Action::DeleteProposal(p) => {
+                    outside(&mut screen, || delete_proposal(&p)).map_err(failed)?
+                }
                 Action::Rename(repo, thread) => {
                     outside(&mut screen, || rename(engine, &repo, &thread)).map_err(failed)?
                 }
@@ -2342,6 +2372,10 @@ mod tests {
         assert_eq!(
             m.press(key(KeyCode::Char('x'))),
             Action::Open("/stores/global".into())
+        );
+        assert_eq!(
+            m.press(key(KeyCode::Char('D'))),
+            Action::DeleteProposal(first.clone())
         );
         m.press(key(KeyCode::Char('G')));
         assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);

@@ -1,5 +1,5 @@
 //! Reviewing what threads propose to the notes they share (notes.rs): what's waiting, in which
-//! store, and accepting it.
+//! store, and accepting it or deleting it.
 //!
 //! A proposal is a branch in a thread's lane of a store -- `refs/namespaces/<ns>/refs/heads/<b>`,
 //! read straight from the store, as no fetch is needed to see it -- with something your main
@@ -284,6 +284,56 @@ pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     ))
 }
 
+/// Delete the proposal from its thread's lane, unaccepted: its branch there, the versions of it
+/// kept there (lanes.rs), and your fetched copy of it. `seen` is the commit you were asked about:
+/// if the thread has pushed since, nothing is deleted. Refused while curate has a review of it in
+/// the store, which is yours to finish or drop.
+pub fn delete(p: &Proposal, seen: &str) -> Result<String, String> {
+    let path = Some(p.store.path.as_path());
+    let tracking = format!("{}/{}", p.remote, p.branch);
+    let fetched = format!("refs/remotes/{tracking}");
+    let was_fetched = git(&["rev-parse", "-q", "--verify", &fetched], path).is_ok();
+    if was_fetched && review_base(&p.store.path, &tracking)?.is_some() {
+        return Err(format!(
+            "You've begun reviewing {} from {}, so nothing was deleted. Drop its review with `curate drop` in {} first",
+            p.branch,
+            p.thread,
+            p.store.path.display()
+        ));
+    }
+    if git(&["update-ref", "-d", &p.lane_ref, seen], path).is_err() {
+        return Err(format!(
+            "{} from {} has changed since you were asked, so nothing was deleted",
+            p.branch, p.thread
+        ));
+    }
+    let namespace = p
+        .lane_ref
+        .strip_prefix("refs/namespaces/")
+        .and_then(|rest| rest.split_once("/refs/heads/"))
+        .map(|(namespace, _)| namespace);
+    if let Some(namespace) = namespace {
+        let versions = git(
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &lanes::versions_prefix(namespace, &p.branch),
+            ],
+            path,
+        )?;
+        for version in versions.lines() {
+            git(&["update-ref", "-d", version], path)?;
+        }
+    }
+    if was_fetched {
+        git(&["update-ref", "-d", &fetched], path)?;
+    }
+    Ok(format!(
+        "Deleted {} from {}'s lane, so nothing of it reaches {}",
+        p.branch, p.thread, p.store.title
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +508,79 @@ mod tests {
         assert_eq!(lane.git(&["rev-parse", "main"]), main);
         assert_eq!(pending(&lane.store).unwrap().len(), 1);
         assert_eq!(lane.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn deleting_one_takes_it_its_versions_and_your_copy_from_the_store() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        let first = lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        lane.proposes(&main, "Voice.md", "genie/notes-2");
+        // What it was before a rewrite, as hook.rs keeps it, and a fetch of the lane.
+        lane.git(&[
+            "update-ref",
+            "refs/namespaces/t-out/refs/versions/genie/notes-1/1",
+            &first,
+        ]);
+        let rewritten = lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        lane.git(&["fetch", "-q", "bottle/t"]);
+        let found = pending(&lane.store).unwrap();
+        let p = found.iter().find(|p| p.branch == "genie/notes-1").unwrap();
+        let said = delete(p, &rewritten).unwrap();
+        assert_eq!(
+            said,
+            "Deleted genie/notes-1 from t's lane, so nothing of it reaches global notes"
+        );
+        let left = pending(&lane.store).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].branch, "genie/notes-2");
+        assert_eq!(
+            lane.git(&[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/namespaces/t-out/refs/versions/",
+                "refs/remotes/bottle/t/genie/notes-1"
+            ]),
+            ""
+        );
+        assert_eq!(lane.git(&["rev-parse", "main"]), main);
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn one_pushed_to_since_you_were_asked_is_not_deleted() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        let asked = lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        let p = &pending(&lane.store).unwrap()[0];
+        lane.proposes(&asked, "Voice.md", "genie/notes-1");
+        let refused = delete(p, &asked).unwrap_err();
+        assert!(
+            refused.contains("changed since you were asked"),
+            "{refused}"
+        );
+        assert_eq!(pending(&lane.store).unwrap().len(), 1);
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn one_you_began_reviewing_is_not_deleted() {
+        let lane = Lane::new();
+        let main = lane.git(&["rev-parse", "main"]);
+        let asked = lane.proposes(&main, "Groovy.md", "genie/notes-1");
+        let p = &pending(&lane.store).unwrap()[0];
+        // As begin_review, but with its base given, as there's no terminal to ask on.
+        let tracking = fetched(p).unwrap();
+        run(
+            &lane.store.path,
+            &curate(),
+            &["review", &tracking, "--from", &main],
+        )
+        .unwrap();
+        let refused = delete(p, &asked).unwrap_err();
+        assert!(refused.contains("begun reviewing"), "{refused}");
+        assert_eq!(pending(&lane.store).unwrap().len(), 1);
     }
 
     #[cfg(feature = "integration")]
