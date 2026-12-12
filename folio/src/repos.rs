@@ -234,7 +234,8 @@ pub fn known() -> Vec<Repo> {
 }
 
 /// The origin remote's repo name, else the directory's, as something a bottle may be named after.
-fn name(toplevel: &Path) -> String {
+/// It's the name in the repo's key, so every Repo for a toplevel is made with it (see current).
+pub fn name(toplevel: &Path) -> String {
     let from_origin = git(&["remote", "get-url", "origin"], Some(toplevel))
         .map(|url| name_from_url(&url))
         .unwrap_or_default();
@@ -345,22 +346,6 @@ pub fn objects_dir(repo: &Repo) -> Result<PathBuf, String> {
 
 fn has_ref(repo: &Repo, r: &str) -> bool {
     bottle_git(&["rev-parse", "--verify", "--quiet", r], Some(&repo.path)).is_ok()
-}
-
-/// Name a repo after its origin remote, falling back to its directory name.
-pub fn derive_name(repo: &Path) -> String {
-    let dir = || {
-        repo.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    };
-    match bottle_git(&["remote", "get-url", "origin"], Some(repo)) {
-        Ok(url) => Some(name_from_url(&url))
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(dir),
-        Err(_) => dir(),
-    }
 }
 
 /// The repo root, which `path` must be (not a subdirectory of it).
@@ -588,11 +573,21 @@ mod tests {
             "origin",
             "git@github.com:example/project.git",
         ]);
-        assert_eq!(derive_name(&repo), "project");
-        assert_eq!(
-            derive_name(&tempdir::repo(&tmp.path().join("my-tool"))),
-            "my-tool"
-        );
+        assert_eq!(name(&repo), "project");
+        assert_eq!(name(&tempdir::repo(&tmp.path().join("my-tool"))), "my-tool");
+        // A clone of a path ending in .. (as the end-to-end test's is): the name current() gives,
+        // so a bottle's repo has the key its thread's has.
+        let clone = tempdir::repo(&tmp.path().join("clone"));
+        g(&[
+            "-C",
+            clone.to_str().unwrap(),
+            "remote",
+            "add",
+            "origin",
+            "/src/folio/..",
+        ]);
+        assert_eq!(name(&clone), "repo");
+        assert_eq!(current(Some(&clone)).unwrap().name, "repo");
     }
 
     #[test]
