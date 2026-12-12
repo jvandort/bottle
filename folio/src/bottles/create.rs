@@ -179,7 +179,7 @@ pub(super) fn plan_mounts(requests: &[MountRequest]) -> Result<Vec<(Mount, Repo)
     for request in requests {
         let path = request.path.as_str();
         let toplevel = repos::toplevel(&request.repo)?;
-        let repo = Repo::new(repos::derive_name(&toplevel), toplevel);
+        let repo = Repo::new(repos::name(&toplevel), toplevel);
         let start = start_at(&repo, request.checkout.as_deref())?;
         let served = request
             .remotes
