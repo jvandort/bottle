@@ -72,7 +72,8 @@ impl Drone {
                     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
                     s.write_all(&harness::proxy_header(said.unwrap_or(&self.machine)))
                         .unwrap();
-                    s.write_all(first).unwrap();
+                    // Refused on the header, it may be closed before the rest is written.
+                    let _ = s.write_all(first);
                     let mut answer = Vec::new();
                     let _ = s.read_to_end(&mut answer);
                     return answer;

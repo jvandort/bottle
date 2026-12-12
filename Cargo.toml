@@ -43,6 +43,12 @@ serde_json = "1"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 
+# folio hashes its own program to tell whether folio serve runs the same code (control::code), and a
+# debug folio is about 100 MB. Unoptimized, that took a second, and over the 5 seconds folio gives
+# folio serve to start when the tests ran in parallel.
+[profile.dev.package.sha2]
+opt-level = 3
+
 # What `cargo xtask dist --release` builds with: smaller (no symbols; one unit, optimized across
 # crates), slower to build. The dev shims' distributions (libexec/bottle-build) are cargo's release
 # profile, unchanged, to build quickly.
