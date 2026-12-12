@@ -8,21 +8,20 @@ use super::{copy, fetch, run, step};
 
 use super::Result;
 
-/// libkrunfw's release the VMs boot, for each architecture: where it is, and its sha256.
+/// libkrunfw's release the VMs boot. A new one is this, and the two sha256s below.
+pub(super) const VERSION: &str = "5.6.4";
+
+/// That release, for each architecture: where it is, and its sha256. arm64's is the bundle built
+/// for macOS, whose kernel.c has the kernel. x86_64's is the library built for Linux, whose
+/// KERNEL_BUNDLE is the kernel and whose krunfw_get_kernel says where it goes.
 pub(super) const KERNEL_AARCH64: (&str, &str) = (
-    "https://github.com/containers/libkrunfw/releases/download/v5.6.2/libkrunfw-prebuilt-aarch64.tgz",
-    "adef6739cc3bda2a1b57f04c08ccbfdf206a6c831d76b32de1beddc0e7984e86",
+    "https://github.com/containers/libkrunfw/releases/download/v5.6.4/libkrunfw-prebuilt-aarch64.tgz",
+    "db126ed9775e0f92fc910a90a8b7ff52bdf55644b5edc75977115f81603e48c9",
 );
 pub(super) const KERNEL_X86_64: (&str, &str) = (
-    "https://kojipkgs.fedoraproject.org/packages/libkrunfw/5.6.2/1.fc43/x86_64/libkrunfw-5.6.2-1.fc43.x86_64.rpm",
-    "484f811b7a476040a2fc8d48df3d8daddced3d76cc49cca5889e0beb7d913c60",
+    "https://github.com/containers/libkrunfw/releases/download/v5.6.4/libkrunfw-x86_64.tgz",
+    "25a5554137dcc11dd71246627264f67539154ee783aa8450acfa79139e802e64",
 );
-
-/// Where libkrunfw 5.6.2's x86_64 kernel goes in guest memory, where it starts, and its size: what
-/// its `krunfw_get_kernel` says (by disassembly of Fedora's build, whose sha256 is pinned above).
-pub(super) const KERNEL_X86_64_LOAD: u64 = 0x100_0000;
-pub(super) const KERNEL_X86_64_ENTRY: u64 = 0x100_0123;
-pub(super) const KERNEL_X86_64_SIZE: usize = 0x16b_0000;
 
 /// The kernel for `arch`, into `out`, by way of `cache`.
 pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
@@ -31,9 +30,9 @@ pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
     let _ = fs::remove_file(out.join("libkrunfw.so.5"));
     match arch {
         "aarch64" => {
-            let image = cache.join("kernel-5.6.2-aarch64");
+            let image = cache.join(format!("kernel-{VERSION}-aarch64"));
             if !image.exists() {
-                step("the kernel, libkrunfw 5.6.2's");
+                step(&format!("the kernel, libkrunfw {VERSION}'s"));
                 let bundle = fetch(cache, KERNEL_AARCH64)?;
                 run(Command::new("tar")
                     .args(["-xzf"])
@@ -50,38 +49,34 @@ pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
             copy(&image, &out.join("kernel")).map(drop)
         }
         "x86_64" => {
-            let library = cache.join("libkrunfw.so.5.6.2");
+            let library = cache.join(format!("libkrunfw.so.{VERSION}"));
             if !library.exists() {
-                step("the kernel, libkrunfw 5.6.2's, Fedora's build");
-                let rpm = fetch(cache, KERNEL_X86_64)?;
-                // An rpm is a cpio, which bsdtar reads, or rpm2cpio turns into one.
-                let extract = format!(
-                    "cd {dir} && (bsdtar -xf {rpm} ./usr/lib64/libkrunfw.so.5.6.2 2>/dev/null || \
-                     rpm2cpio {rpm} | cpio -id ./usr/lib64/libkrunfw.so.5.6.2) && \
-                     mv usr/lib64/libkrunfw.so.5.6.2 . && rm -rf usr",
-                    dir = cache.display(),
-                    rpm = rpm.display()
-                );
-                run(Command::new("sh").arg("-c").arg(&extract))
-                    .map_err(|e| format!("{e} (bsdtar, or rpm2cpio and cpio, is needed)"))?;
+                step(&format!("the kernel, libkrunfw {VERSION}'s"));
+                let bundle = fetch(cache, KERNEL_X86_64)?;
+                let inside = format!("lib/x86_64-linux-gnu/libkrunfw.so.{VERSION}");
+                run(Command::new("tar")
+                    .args(["-xzf"])
+                    .arg(&bundle)
+                    .arg("-C")
+                    .arg(cache)
+                    .arg(&inside))?;
+                fs::rename(cache.join(&inside), &library).map_err(|e| e.to_string())?;
+                let _ = fs::remove_dir_all(cache.join("lib"));
             }
-            let image = cache.join("kernel-5.6.2-x86_64");
+            let image = cache.join(format!("kernel-{VERSION}-x86_64"));
             if !image.exists() {
                 let so = fs::read(&library).map_err(|e| e.to_string())?;
+                let (load, entry, size) = placement(elf_symbol(&so, "krunfw_get_kernel")?)?;
                 let bundle = elf_symbol(&so, "KERNEL_BUNDLE")?;
-                // A C string: the kernel, then a NUL.
-                if bundle.len() != KERNEL_X86_64_SIZE + 1 {
+                // A C string: the kernel, then a NUL. Its size is the string's.
+                if bundle.len() != size + 1 {
                     return Err(format!(
-                        "libkrunfw's KERNEL_BUNDLE is {:#x} bytes, not {:#x}",
+                        "libkrunfw's KERNEL_BUNDLE is {:#x} bytes, not the {:#x} krunfw_get_kernel says",
                         bundle.len(),
-                        KERNEL_X86_64_SIZE + 1
+                        size + 1
                     ));
                 }
-                let elf = elf_kernel(
-                    &bundle[..KERNEL_X86_64_SIZE],
-                    KERNEL_X86_64_LOAD,
-                    KERNEL_X86_64_ENTRY,
-                );
+                let elf = elf_kernel(&bundle[..size], load, entry);
                 let partial = image.with_extension("partial");
                 fs::write(&partial, elf).map_err(|e| e.to_string())?;
                 fs::rename(&partial, &image).map_err(|e| e.to_string())?;
@@ -90,6 +85,42 @@ pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
         }
         arch => Err(format!("no kernel for {arch}")),
     }
+}
+
+/// Where the kernel goes in guest memory, where it starts, and its size: what `code`, libkrunfw's
+/// `krunfw_get_kernel` on x86_64, stores through its three arguments. libkrunfw's bin2cbundle.py
+/// writes it as three assignments of constants, and its release builds it unoptimized, so it's
+/// these instructions and nothing else. Any other code is refused rather than guessed at.
+pub(super) fn placement(code: &[u8]) -> Result<(u64, u64, usize)> {
+    // endbr64; push %rbp; mov %rsp,%rbp; the three arguments to the stack.
+    const PROLOGUE: &[u8] = &[
+        0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0x7d, 0xf8, 0x48, 0x89, 0x75,
+        0xf0, 0x48, 0x89, 0x55, 0xe8,
+    ];
+    // Each argument back, from its slot (rdi's, rsi's, rdx's), then movq $imm32,(%rax).
+    const STORES: [u8; 3] = [0xf8, 0xf0, 0xe8];
+    let refused = || {
+        "libkrunfw's krunfw_get_kernel isn't the code xtask/src/kernel.rs reads (see placement)"
+            .to_string()
+    };
+    let mut rest = code.strip_prefix(PROLOGUE).ok_or_else(refused)?;
+    let mut values = [0u64; 3];
+    for (value, slot) in values.iter_mut().zip(STORES) {
+        let store = rest.get(..11).ok_or_else(refused)?;
+        if store[..7] != [0x48, 0x8b, 0x45, slot, 0x48, 0xc7, 0x00] {
+            return Err(refused());
+        }
+        let imm = i32::from_le_bytes(store[7..].try_into().unwrap());
+        *value = u64::try_from(imm).map_err(|_| refused())?;
+        rest = &rest[11..];
+    }
+    let [load, entry, size] = values;
+    if size == 0 || entry < load || entry >= load + size {
+        return Err(format!(
+            "libkrunfw's kernel, {size:#x} bytes at {load:#x}, doesn't hold its entry {entry:#x}"
+        ));
+    }
+    Ok((load, entry, size as usize))
 }
 
 /// The bytes of `name`, a symbol in the dynamic symbol table of ELF64 shared library `so`.

@@ -14,7 +14,7 @@
 //! bottle-agent for the target's architecture, the VMs'), and libkrun linked into it, the mke2fs it
 //! runs, built from e2fsprogs' release, beside it, and the kernel the VMs boot: libkrunfw's, a
 //! release of its pinned below, downloaded and checked, as `kernel`: an arm64 Image, out of
-//! upstream's prebuilt bundle, or, on x86_64, an ELF of the kernel in Fedora's package.
+//! upstream's prebuilt bundle, or, on x86_64, an ELF of the kernel in upstream's library.
 //!
 //! TRIPLE is one of TARGETS: aarch64-apple-darwin, built on a Mac, with bottle-vm signed with the
 //! hypervisor entitlement; or Linux on arm64 or x86_64, static with musl, so it runs on any
@@ -25,9 +25,8 @@
 //! What it needs: rustup's musl target for the VMs' architecture, curl and make; on a Mac, Xcode's
 //! command line tools; on Linux, gcc, musl's specs for the target (Debian's musl-tools, or for
 //! another architecture its cross gcc, gcc-x86-64-linux-gnu say, with musl-dev:amd64 and
-//! linux-libc-dev-amd64-cross), the kernel's headers, and for x86_64's kernel bsdtar, or rpm2cpio
-//! and cpio, to open Fedora's package. Cargo's builds, and this step's, are in $CARGO_TARGET_DIR
-//! if it's set.
+//! linux-libc-dev-amd64-cross), and the kernel's headers. Cargo's builds, and this step's, are in
+//! $CARGO_TARGET_DIR if it's set.
 //!
 //! Incremental: cargo builds what's changed, and a file of the distribution is copied (and on a Mac
 //! signed) only when what it's copied from has. One build of a distribution at a time: another
@@ -433,15 +432,58 @@ fn same_time(from: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::kernel::{KERNEL_X86_64_SIZE, elf_symbol};
+    use super::kernel::{VERSION, elf_symbol, placement};
     use super::*;
+
+    /// libkrunfw 5.6.4's krunfw_get_kernel, from its x86_64 library: 62 bytes.
+    const GET_KERNEL_5_6_4: &str = "f30f1efa554889e548897df8488975f0488955e8488b45f848c70000000001\
+        488b45f048c70023010001488b45e848c70000006b01488b05a32e00005dc3";
+
+    fn hex(s: &str) -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn where_the_kernel_goes_is_read_from_krunfw_get_kernel() {
+        let code = hex(GET_KERNEL_5_6_4);
+        assert_eq!(code.len(), 62);
+        assert_eq!(
+            placement(&code).unwrap(),
+            (0x100_0000, 0x100_0123, 0x16b_0000)
+        );
+    }
+
+    #[test]
+    fn a_krunfw_get_kernel_of_any_other_shape_is_refused() {
+        let code = hex(GET_KERNEL_5_6_4);
+        // Arguments swapped: the entry stored through the size's pointer.
+        let mut swapped = code.clone();
+        swapped[23] = 0xe8;
+        assert!(placement(&swapped).is_err());
+        // Built another way, without the endbr64 it starts with.
+        assert!(placement(&code[4..]).is_err());
+        // Cut short.
+        assert!(placement(&code[..40]).is_err());
+        // An entry outside the kernel.
+        let mut outside = code.clone();
+        outside[38..42].copy_from_slice(&0x300_0000u32.to_le_bytes());
+        assert!(
+            placement(&outside)
+                .unwrap_err()
+                .contains("doesn't hold its entry")
+        );
+    }
 
     #[test]
     fn a_library_s_symbol_is_found_by_name() {
         let so = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
-            .join("target/kernel/libkrunfw.so.5.6.2");
+            .join(format!("target/kernel/libkrunfw.so.{VERSION}"));
         let Ok(so) = fs::read(&so) else {
             eprintln!(
                 "skipped: no {} (cargo xtask dist for x86_64 fetches it)",
@@ -449,10 +491,8 @@ mod tests {
             );
             return;
         };
-        assert_eq!(
-            elf_symbol(&so, "KERNEL_BUNDLE").unwrap().len(),
-            KERNEL_X86_64_SIZE + 1
-        );
+        let (_, _, size) = placement(elf_symbol(&so, "krunfw_get_kernel").unwrap()).unwrap();
+        assert_eq!(elf_symbol(&so, "KERNEL_BUNDLE").unwrap().len(), size + 1);
         assert!(elf_symbol(&so, "NOT_THERE").is_err());
         assert!(elf_symbol(b"not an elf", "KERNEL_BUNDLE").is_err());
     }
@@ -466,15 +506,15 @@ mod tests {
         use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
         let image: Vec<u8> = (0..0x3000u32).map(|i| (i % 251) as u8).collect();
-        let elf = elf_kernel(&image, KERNEL_X86_64_LOAD, KERNEL_X86_64_ENTRY);
+        const LOAD: u64 = 0x100_0000;
+        const ENTRY: u64 = 0x100_0123;
+        let elf = elf_kernel(&image, LOAD, ENTRY);
         let memory = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x200_0000)]).unwrap();
         let loaded = Elf::load(&memory, None, &mut std::io::Cursor::new(elf), None).unwrap();
-        assert_eq!(loaded.kernel_load, GuestAddress(KERNEL_X86_64_ENTRY));
-        assert_eq!(loaded.kernel_end, KERNEL_X86_64_LOAD + image.len() as u64);
+        assert_eq!(loaded.kernel_load, GuestAddress(ENTRY));
+        assert_eq!(loaded.kernel_end, LOAD + image.len() as u64);
         let mut there = vec![0u8; image.len()];
-        memory
-            .read_slice(&mut there, GuestAddress(KERNEL_X86_64_LOAD))
-            .unwrap();
+        memory.read_slice(&mut there, GuestAddress(LOAD)).unwrap();
         assert_eq!(there, image);
     }
 }
