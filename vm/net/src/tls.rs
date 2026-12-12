@@ -1,9 +1,8 @@
 //! rustls's configs, with the crypto named: ring's, as the workspace's Cargo.toml has it.
 //!
 //! rustls 0.23.48 deprecates ring's provider, since ring has no post-quantum key exchange, and
-//! 0.23.49 deprecates the builders that take the process's default provider. aws-lc-rs, the one
-//! rustls would have instead, is C built with cmake, which the static distributions would have to
-//! cross-build. So ring stays, named here once.
+//! 0.23.49 deprecates the builders that take the process's default provider. rustls 0.24 drops
+//! ring's provider altogether, so ring is named here once, to be replaced in one place.
 
 use std::sync::Arc;
 

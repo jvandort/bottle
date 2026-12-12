@@ -86,8 +86,8 @@ pub(super) static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
     )
 });
 
-/// ring's crypto. rustls deprecates it for lacking post-quantum key exchange, but its
-/// replacement, aws-lc-rs, is C built with cmake, which the static distributions would cross-build.
+/// ring's crypto, as bottle-net's. rustls deprecates it for lacking post-quantum key exchange, and
+/// 0.24 drops it.
 #[allow(deprecated)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
