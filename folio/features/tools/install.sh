@@ -16,7 +16,7 @@ install -m 0644 tmux.conf /etc/tmux.conf
 # linked against Debian's libc (it needs 2.34 or later), so Debian's libc
 # updates reach it; the musl one is static, with its libc built in. 0.11.6 or
 # later: its build has shpool-vterm 0.2.8, which shpool.toml's vterm engine needs.
-version=0.11.6
+version=0.11.7
 case "$(dpkg --print-architecture)" in
   arm64) target=aarch64-unknown-linux-gnu ;;
   amd64) target=x86_64-unknown-linux-gnu ;;

@@ -10,11 +10,11 @@ publish.workspace = true
 # (tests/boundary.rs checks).
 [dependencies]
 bottle-formats.workspace = true
-clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
+clap = { version = "=4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
 crossterm = { version = "=0.29.0", default-features = false, features = ["events"] }
 # The notes menu (notes_menu.rs): drawn from its state, styled, and tested by drawing it to a
 # buffer. Its widgets and layout, for menus that look good, here and in what comes of them.
-ratatui = { version = "=0.30.0", default-features = false, features = ["crossterm_0_29"] }
+ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm_0_29"] }
 flate2.workspace = true
 tar.workspace = true
 rustls.workspace = true

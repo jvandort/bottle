@@ -541,7 +541,7 @@ what it needs beyond what it declares):
   made for (`playwright install --with-deps --only-shell chromium`, at
   `/opt/ms-playwright`, in the image), to see a built web page actually
   render; Chromium's own `--screenshot` captures before scripts have run.
-  Brings `python`. Option: `playwright` (default `1.64.1`); its Chromium comes
+  Brings `python`. Option: `playwright` (default `1.65.3`); its Chromium comes
   with it.
 - `claude`: Claude Code, from Anthropic's signed apt repository, ready to work:
   every directory is trusted (the bottle is the sandbox), first-run setup is done, it reaches the
