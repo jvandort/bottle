@@ -94,10 +94,7 @@ impl Context {
         roots: RootCertStore,
         upstream_port: u16,
     ) -> Context {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut client = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let mut client = crate::tls::client(roots);
         client.alpn_protocols = vec![b"http/1.1".to_vec()];
         Context {
             store,
@@ -137,7 +134,7 @@ impl Context {
             return Ok(Arc::clone(config));
         }
         let (chain, key) = self.authority()?.mint(host)?;
-        let mut config = ServerConfig::builder()
+        let mut config = crate::tls::server()
             .with_no_client_auth()
             .with_single_cert(chain, key)
             .map_err(io::Error::other)?;
@@ -281,9 +278,8 @@ mod tests {
         roots
             .add(rustls::pki_types::pem::PemObject::from_pem_slice(pem.as_bytes()).unwrap())
             .unwrap();
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let config = Arc::new(
-            ServerConfig::builder()
+            crate::tls::server()
                 .with_no_client_auth()
                 .with_single_cert(chain, key)
                 .unwrap(),
@@ -386,9 +382,7 @@ mod tests {
             roots
                 .add(rustls::pki_types::pem::PemObject::from_pem_slice(pem.as_bytes()).unwrap())
                 .unwrap();
-            let config = ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let config = crate::tls::client(roots);
             let tls = ClientConnection::new(Arc::new(config), HOST.try_into().unwrap()).unwrap();
             Box::new(StreamOwned::new(tls, guest))
         };
@@ -566,9 +560,7 @@ mod online {
                 roots
                     .add(rustls::pki_types::pem::PemObject::from_pem_slice(pem.as_bytes()).unwrap())
                     .unwrap();
-                let config = ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
+                let config = crate::tls::client(roots);
                 let tls =
                     ClientConnection::new(Arc::new(config), "deb.debian.org".try_into().unwrap())
                         .unwrap();

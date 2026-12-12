@@ -65,8 +65,8 @@ pub(super) fn allowed(host: &str, port: u16) -> Result<Vec<SocketAddr>, Refused>
     Ok(allowed)
 }
 
+/// The client upstreams are reached with, trusting the system's roots.
 pub(super) static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
@@ -78,11 +78,20 @@ pub(super) static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
         }
     }
     Arc::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("ring has every default protocol version")
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )
 });
+
+/// ring's crypto. rustls deprecates it for lacking post-quantum key exchange, but its
+/// replacement, aws-lc-rs, is C built with cmake, which the static distributions would cross-build.
+#[allow(deprecated)]
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
 
 /// The certificates in a PEM file, as DER.
 pub(super) fn pem_certificates(pem: &[u8]) -> Vec<Vec<u8>> {

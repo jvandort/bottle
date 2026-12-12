@@ -389,8 +389,7 @@ mod tests {
 
             // A TLS handshake, in memory: a client trusting only the CA, the server presenting
             // the minted certificate.
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let server = rustls::ServerConfig::builder()
+            let server = crate::tls::server()
                 .with_no_client_auth()
                 .with_single_cert(chain, key)
                 .unwrap();
@@ -398,9 +397,7 @@ mod tests {
             let ca: CertificateDer =
                 rustls::pki_types::pem::PemObject::from_pem_slice(pem.as_bytes()).unwrap();
             roots.add(ca).unwrap();
-            let client = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let client = crate::tls::client(roots);
             let handshake = |name: &str| {
                 let mut c = rustls::ClientConnection::new(
                     std::sync::Arc::new(client.clone()),

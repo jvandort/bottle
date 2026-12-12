@@ -11,6 +11,7 @@ pub mod ca;
 pub mod cache;
 pub mod policy;
 pub mod store;
+pub mod tls;
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
@@ -739,9 +740,7 @@ mod tests {
             roots
                 .add(rustls::pki_types::pem::PemObject::from_pem_slice(pem.as_bytes()).unwrap())
                 .unwrap();
-            let config = rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let config = crate::tls::client(roots);
             let mut client =
                 rustls::ClientConnection::new(Arc::new(config), "api.example".try_into().unwrap())
                     .unwrap();
