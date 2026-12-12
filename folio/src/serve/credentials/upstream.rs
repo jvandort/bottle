@@ -80,17 +80,15 @@ pub(super) static TLS: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
     Arc::new(
         rustls::ClientConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
-            .expect("ring has every default protocol version")
+            .expect("aws-lc-rs has every default protocol version")
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )
 });
 
-/// ring's crypto, as bottle-net's. rustls deprecates it for lacking post-quantum key exchange, and
-/// 0.24 drops it.
-#[allow(deprecated)]
+/// aws-lc-rs's crypto, as bottle-net's, named since rustls deprecates taking the process's default.
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// The certificates in a PEM file, as DER.

@@ -23,11 +23,12 @@ libc = "0.2"
 rustix = { version = "1.1.6", features = ["fs", "process", "pty", "termios", "mount", "system", "net", "event", "pipe", "thread", "param", "stdio"] }
 # Signals, handled safely: a flag set, or signals read from a thread, instead of handlers of ours.
 signal-hook = "0.4.6"
-# The host side's caching: TLS with ring's crypto (no OpenSSL: macOS has none to link, and the
+# The host side's caching: TLS with aws-lc-rs's crypto, which has post-quantum key exchange and is
+# built from C with the compiler the build has anyway (no OpenSSL: macOS has none to link, and the
 # distribution is one static binary), certificates minted from bottle-vm's caching CA, and the
 # system's trust store for the hosts it fetches from.
-rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 time = { version = "0.3", default-features = false }
 # libkrun, linked: its C API, called directly. Its own init is ours instead (bottle-agent), so not

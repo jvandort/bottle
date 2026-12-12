@@ -55,10 +55,9 @@ impl Host {
         fs::create_dir_all(&dir).unwrap();
         let made = rcgen::generate_simple_self_signed(vec!["upstream.test".to_string()]).unwrap();
         fs::write(dir.join("ca.pem"), made.cert.pem()).unwrap();
-        #[allow(deprecated)] // ring's, as folio's own (see upstream.rs)
-        let ring = Arc::new(rustls::crypto::ring::default_provider());
+        let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = Arc::new(
-            rustls::ServerConfig::builder_with_provider(ring)
+            rustls::ServerConfig::builder_with_provider(crypto)
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
