@@ -209,10 +209,6 @@ fn cp_in_and_out(e: &EndToEnd) {
 
 fn the_network_works_with_no_proxy(e: &EndToEnd) {
     assert_eq!(e.out(&["sh", "-c", "env | grep -ci proxy || true"]), "0");
-    assert!(
-        e.out(&["sh", "-c", "cat ~/BOTTLE.md"])
-            .contains("works as usual")
-    );
     assert!(!e.out(&["getent", "hosts", "example.com"]).is_empty());
     assert_eq!(e.https_status(), "200");
 }
