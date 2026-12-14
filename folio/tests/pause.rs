@@ -574,17 +574,18 @@ fn ctrl_c_while_waiting_leaves_it_running() {
 
 // --- idle snapshots: folio serve's, of an agent at rest -------------------------------------
 
-/// A thread whose folio serve takes an agent quiet for 2s as at rest, its agent answering events
-/// as `answers` says (the stand-in's $FAKE_CLI_EVENT).
-fn idling(answers: &str) -> Folio {
-    idling_for(answers, 2)
+/// A thread whose folio serve takes an agent quiet for 2s as at rest, its bottle's first core busy
+/// as `cpu` says (the stand-in's $FAKE_CLI_CPU).
+fn idling(cpu: &str) -> Folio {
+    idling_for(cpu, 2)
 }
 
 /// idling, an agent quiet for `seconds` taken as at rest.
-fn idling_for(answers: &str, seconds: u64) -> Folio {
+fn idling_for(cpu: &str, seconds: u64) -> Folio {
     let mut f = Folio::new();
     f.set("FOLIO_IDLE_SECONDS", seconds.to_string());
-    f.set("FAKE_CLI_EVENT", answers);
+    f.set("FAKE_CLI_CPU", cpu);
+    f.set("FAKE_CLI_EVENT", "snapshot");
     f.ok(&["new", "fix-it"]);
     f
 }
@@ -603,6 +604,14 @@ fn taken(f: &Folio) -> Option<std::time::SystemTime> {
         .ok()
 }
 
+/// How many times its bottle's /proc/stat was read.
+fn stat_reads(f: &Folio) -> usize {
+    f.execs("fix-it")
+        .iter()
+        .filter(|e| e["argv"] == serde_json::json!(["cat", "/proc/stat"]))
+        .count()
+}
+
 fn within(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
@@ -618,100 +627,116 @@ fn within(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
 fn a_new_thread_isnt_at_rest_for_an_older_ones_events() {
     let mut f = Folio::new();
     f.set("FOLIO_IDLE_SECONDS", "2");
-    f.set("FAKE_CLI_EVENT", "snapshot");
+    f.set("FAKE_CLI_CPU", "0");
     // An older thread of the name, its bottle's name, last at work a while ago.
     at_work(&f);
     std::thread::sleep(Duration::from_secs(3));
     f.ok(&["new", "fix-it"]);
     std::thread::sleep(Duration::from_secs(4));
-    assert!(events(&f).is_empty(), "{:?}", events(&f));
     assert_eq!(taken(&f), None);
 }
 
 #[test]
-fn an_agent_at_rest_is_snapshotted_once_ready_and_again_only_after_more_work() {
-    let f = idling("snapshot");
-    // Never said it was at work: never asked.
+fn an_agent_at_rest_is_snapshotted_without_asking_and_again_only_after_more_work() {
+    let f = idling("0");
+    // Never said it was at work: never snapshotted.
     std::thread::sleep(Duration::from_secs(4));
-    assert!(events(&f).is_empty());
     assert_eq!(taken(&f), None);
 
     at_work(&f);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
     assert_eq!(state(&f), "running");
-    let sent = events(&f);
-    assert_eq!(sent.len(), 1);
-    assert!(
-        sent[0].1.starts_with("Automated snapshot interrupt."),
-        "{}",
-        sent[0].1
-    );
-    // Nothing done since but in the IDLE after it (the rest of the agent's turn): no other.
+    assert!(events(&f).is_empty(), "{:?}", events(&f));
+    // At rest, two samples at rest: that settles it.
+    assert_eq!(stat_reads(&f), 3);
+    // Nothing done since: no other.
     let first = taken(&f).unwrap();
-    at_work(&f);
     std::thread::sleep(Duration::from_secs(6));
-    assert_eq!(events(&f).len(), 1);
     assert_eq!(taken(&f), Some(first));
     // Nor once folio serve's started again: that's told from what's on disk.
     f.ok(&["serve", "stop"]);
     harness::eventually("folio serve gone", || !f.home.join("serve.sock").exists());
     f.ok(&["serve", "start"]);
     std::thread::sleep(Duration::from_secs(4));
-    assert_eq!(events(&f).len(), 1);
     assert_eq!(taken(&f), Some(first));
     // More work, and at rest again: another.
     at_work(&f);
     assert!(within(30, || taken(&f) > Some(first)), "no second snapshot");
-    assert_eq!(events(&f).len(), 2);
+    assert!(events(&f).is_empty());
 }
 
 #[test]
-fn one_put_off_is_asked_again_later_and_one_with_no_session_is_taken() {
-    // Taken, and never answered.
-    let f = idling("taken");
+fn a_busy_bottle_puts_it_off_till_its_while_is_up() {
+    // A core over half busy in every sample: busy, looked at again IDLE later, until 8 IDLEs (16s)
+    // after the first, when it's taken without looking.
+    let f = idling("90");
     at_work(&f);
-    assert!(within(30, || events(&f).len() >= 2), "asked once at most");
-    assert_eq!(taken(&f), None);
-    assert_eq!(state(&f), "running");
-    // No session to take it: snapshotted as it is.
-    let f = idling("");
+    let started = Instant::now();
+    assert!(within(60, || taken(&f).is_some()), "no snapshot");
+    assert!(
+        started.elapsed() >= Duration::from_secs(16),
+        "{:?}",
+        started.elapsed()
+    );
+    let reads = stat_reads(&f);
+    assert!(reads >= 6 && reads % 3 == 0, "{reads}");
+    assert!(events(&f).is_empty());
+}
+
+#[test]
+fn a_hit_then_a_miss_isnt_busy() {
+    // At rest, busy, at rest: no two in a row, so it's taken, the first time.
+    let f = idling("10,90,10");
     at_work(&f);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
+    assert_eq!(stat_reads(&f), 4);
+}
+
+#[test]
+fn work_after_it_was_put_off_starts_its_while_afresh() {
+    let f = idling("90");
+    at_work(&f);
+    // Put off once (three reads), then at work again.
+    assert!(within(30, || stat_reads(&f) >= 3), "never looked");
+    std::thread::sleep(Duration::from_secs(13));
+    at_work(&f);
+    // 8 IDLEs from the first put-off would be up 16s after it, but the work starts them afresh.
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(taken(&f), None);
 }
 
 #[test]
 fn a_pause_doesnt_ask_an_agent_quiet_since_its_last_snapshot() {
-    let f = idling("snapshot");
+    let f = idling("0");
     at_work(&f);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
-    // The rest of its turn, then at rest.
-    at_work(&f);
     std::thread::sleep(Duration::from_secs(3));
     let out = f.folio(&["pause", "fix-it"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(!out.stderr.contains("agent"), "{}", out.stderr);
-    assert_eq!(events(&f).len(), 1);
+    assert!(events(&f).is_empty());
     assert_eq!(state(&f), "paused");
 }
 
 #[test]
 fn a_pause_asks_one_at_work_since_or_still_at_it() {
-    // An IDLE longer than a pause takes to ask, so folio serve's own asking of an agent at rest
-    // never comes first. With 2s, folio serve asked first on a Mac where this ran slowly, twice
-    // running, though not here with each git made 40 ms slower: why it was slow there is unknown.
-    let f = idling_for("snapshot", 6);
+    // An IDLE longer than a pause takes, so folio serve's own snapshot of an agent at rest never
+    // comes first.
+    let f = idling_for("0", 6);
     at_work(&f);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
-    // At work after the IDLE that follows it.
-    std::thread::sleep(Duration::from_secs(7));
+    // At work since.
+    std::thread::sleep(Duration::from_millis(1100));
     at_work(&f);
     f.ok(&["pause", "fix-it"]);
-    assert_eq!(events(&f).len(), 2);
-    // At work within the IDLE after one, and just now: maybe at it still.
-    f.ok(&["shell", "fix-it"]);
-    at_work(&f);
-    f.ok(&["pause", "fix-it"]);
-    assert_eq!(events(&f).len(), 3);
+    assert_eq!(events(&f).len(), 1);
+    assert!(
+        events(&f)[0]
+            .1
+            .starts_with("Snapshot interrupt: the user is pausing this thread."),
+        "{}",
+        events(&f)[0].1
+    );
 }
 
 // --- failures ------------------------------------------------------------------------

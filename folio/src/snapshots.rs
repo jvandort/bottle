@@ -63,14 +63,18 @@ const CLAUDE_LEFT_OUT: [&str; 7] = [
     "backups",
 ];
 
-/// Writes `workspace`'s archive to stdout. Tracked files since deleted are skipped.
-pub fn workspace_out(workspace: &str) -> String {
-    format!("p={}\n{WORKSPACE_OUT}", q(workspace))
+/// Writes `workspace`'s archive to stdout. Tracked files since deleted are skipped, and so are
+/// untracked files bigger than `max` bytes, if it's given.
+pub fn workspace_out(workspace: &str, max: Option<u64>) -> String {
+    let max = max.map(|m| m.to_string()).unwrap_or_default();
+    format!("p={}\nm={max}\n{WORKSPACE_OUT}", q(workspace))
 }
 
 /// The checkout at $p's archive: its .git, and each root's files that git can't give back (see the
 /// module's doc), a worktree's in the checkout by their paths in it, and one's elsewhere by its own.
-/// tar is given no directory but .git and a repo of another's, so nothing ignored comes along.
+/// tar is given no directory but .git and a repo of another's, so nothing ignored comes along. With
+/// $m, an untracked file bigger than $m bytes is left out, but a changed tracked one never is. A
+/// repo of another's is still taken whole.
 const WORKSPACE_OUT: &str = r#"t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
 cd "$p" || exit 1
@@ -83,13 +87,15 @@ root() {
     printf '%s\n' "$d" >> "$t/dirs"
     git update-index -q --refresh >/dev/null 2>&1
     git ls-files -z -d > "$d/folio-deleted"
-    git ls-files -z -mo --exclude-standard | xargs -0 sh -c '
-      r=$1 x=$2 roots=$3; shift 3
-      for f do
-        if [ -d "$f" ] && [ ! -L "$f" ] && grep -qxF -- "$r/${f%/}" "$roots"; then continue; fi
-        if [ -e "$f" ] || [ -L "$f" ]; then printf "%s%s\0" "$x" "$f"; fi
-      done' sh "$1" "$2" "$t/roots" )
+    git ls-files -z -m | xargs -0 sh -c "$keep" sh "$1" "$2" "$t/roots" ""
+    git ls-files -z -o --exclude-standard | xargs -0 sh -c "$keep" sh "$1" "$2" "$t/roots" "$m" )
 }
+keep='r=$1 x=$2 roots=$3 m=$4; shift 4
+for f do
+  if [ -d "$f" ] && [ ! -L "$f" ] && grep -qxF -- "$r/${f%/}" "$roots"; then continue; fi
+  if [ -n "$m" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -n "$(find "./$f" -prune -size +"$m"c)" ]; then continue; fi
+  if [ -e "$f" ] || [ -L "$f" ]; then printf "%s%s\0" "$x" "$f"; fi
+done'
 printf '.git\0' > "$t/list"
 root "$p" "" >> "$t/list"
 while IFS= read -r r; do
@@ -220,8 +226,12 @@ mod tests {
     #[test]
     fn the_scripts_are_as_they_were() {
         assert_eq!(
-            workspace_out("/workspace"),
-            format!("p=/workspace\n{WORKSPACE_OUT}")
+            workspace_out("/workspace", None),
+            format!("p=/workspace\nm=\n{WORKSPACE_OUT}")
+        );
+        assert_eq!(
+            workspace_out("/workspace", Some(8)),
+            format!("p=/workspace\nm=8\n{WORKSPACE_OUT}")
         );
         assert_eq!(rebuild("/my work"), format!("p='/my work'\n{REBUILD}"));
         assert_eq!(
@@ -240,6 +250,72 @@ mod tests {
         assert!(repoint("/repo-notes", None, &BTreeMap::new()).starts_with(
             "set -e\nborrowed=; if [ -e /repo-notes/.git/objects/info/alternates ]; then rm"
         ));
+    }
+
+    /// The files of the archive of the checkout at `p`, untracked ones over `max` left out.
+    fn archived(p: &Path, max: Option<u64>) -> Vec<String> {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(workspace_out(&p.to_string_lossy(), max))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut tar = std::process::Command::new("tar")
+            .arg("-tzf")
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        tar.stdin.take().unwrap().write_all(&out.stdout).unwrap();
+        let listed = tar.wait_with_output().unwrap();
+        let mut files: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|l| !l.starts_with(".git"))
+            .map(String::from)
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn an_untracked_file_over_the_limit_is_left_out_but_a_changed_one_never_is() {
+        let _env = crate::tempdir::isolated();
+        let tmp = crate::tempdir::Dir::new();
+        let p = crate::tempdir::repo(&tmp.path().join("w"));
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&p)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        std::fs::write(p.join("tracked"), "small").unwrap();
+        git(&["add", "tracked"]);
+        git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@x",
+            "commit",
+            "-q",
+            "-m",
+            "t",
+        ]);
+        std::fs::write(p.join("tracked"), "x".repeat(200)).unwrap();
+        std::fs::write(p.join("small"), "x".repeat(100)).unwrap();
+        std::fs::write(p.join("big"), "x".repeat(101)).unwrap();
+        std::fs::create_dir(p.join("-dir")).unwrap();
+        std::fs::write(p.join("-dir/big"), "x".repeat(101)).unwrap();
+        assert_eq!(archived(&p, Some(100)), ["small", "tracked"]);
+        assert_eq!(archived(&p, None), ["-dir/big", "big", "small", "tracked"]);
     }
 
     /// The repoint of a fetched checkout, run on one whose snapshot was taken mounted.

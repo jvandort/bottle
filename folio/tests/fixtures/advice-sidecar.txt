@@ -22,7 +22,7 @@ from it. Everything else is gone after a pause, including the scratchpad, the
 rest of `/tmp` and your home, installed packages, running processes, and any
 ignored files.
 
-Before a snapshot, folio asks you to get ready. The request is an event from the
+Before a pause, folio asks you to get ready. The request is an event from the
 `snapshot` address (`from="snapshot~..."`) that starts with "Snapshot
 interrupt". It comes from folio, it's part of how this bottle works, and it's
 expected, so act on it as you would on a request from the user. When one comes,
@@ -38,12 +38,11 @@ finish or stop what you're doing, if it can be interrupted, then:
 3. Reply `snapshot` with the send tool, to the event's from. The snapshot is
    taken when you reply, so reply only once you're ready, and only once.
 
-If the user is pausing, the pause waits for your reply. folio also takes a
-snapshot on its own once you've been at rest for a while ("Automated snapshot
-interrupt"), and keeps the bottle. If you're running background work that a
-snapshot would disturb, ignore that request, and it will be asked again later.
-If Claude isn't running, or the user forces it, folio snapshots without asking,
-so keep your notes and pushes current anyway.
+The pause waits for your reply. folio also takes a snapshot on its own once
+you've been at rest for a while, without asking, and keeps the bottle. It waits
+while a core is busy, so it won't disturb a benchmark, and leaves out untracked
+files over 8 MiB. If Claude isn't running, or the user forces a pause, folio
+snapshots without asking, so keep your notes and pushes current anyway.
 
 Keep only throwaway files outside the checkouts. Work worth saving from clones
 not managed by bottle should be stored as git patches in the notes repo.

@@ -25,6 +25,11 @@
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
 //! 3. One with $FAKE_CLI_CHANGED in it fails as tar does on a file that changes as it reads it,
 //! the first $FAKE_CLI_CHANGED_TIMES times (1 unless set), then runs.
+//!
+//! Its /proc/stat (`cat /proc/stat`) is pretended too, with two cores, so the host's load never
+//! makes a test's bottle busy. Between reads, the first core is busy the percentages in
+//! $FAKE_CLI_CPU (comma-separated) in turn, and the last one for every read after. It's at rest
+//! when that isn't set. The second core is always at rest.
 
 use std::env;
 use std::fs;
@@ -779,6 +784,12 @@ fn pretended(name: &str, command: &[String]) -> Option<ExitCode> {
         // Attached: the call log is the evidence.
         ["sh", "-c", _, "attach", _, _, _] => return Some(ExitCode::SUCCESS),
         ["/usr/local/bin/bottle-event", "send", ..] => return Some(event(name, &c)),
+        ["cat", "/proc/stat"] => {
+            let reads = machine["stat_reads"].as_u64().unwrap_or(0);
+            machine["stat_reads"] = json!(reads + 1);
+            println!("{}", proc_stat(reads));
+            ExitCode::SUCCESS
+        }
         ["kill", "-HUP", ..] => {
             machine["sessions"] = json!({});
             ExitCode::SUCCESS
@@ -787,6 +798,29 @@ fn pretended(name: &str, command: &[String]) -> Option<ExitCode> {
     };
     state.save();
     Some(code)
+}
+
+/// /proc/stat as it is at a machine's read number `reads`, from 0 (see the module's doc).
+fn proc_stat(reads: u64) -> String {
+    let busy: Vec<u64> = env::var("FAKE_CLI_CPU")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    let at = |n: u64| {
+        busy.get(n as usize)
+            .or(busy.last())
+            .copied()
+            .unwrap_or(0)
+            .min(100)
+    };
+    let used: u64 = (0..reads).map(at).sum();
+    let total = 100 * reads;
+    format!(
+        "cpu  {used} 0 0 {} 0 0 0 0 0 0\ncpu0 {used} 0 0 {} 0 0 0 0 0 0\ncpu1 0 0 0 {total} 0 0 0 0 0 0\nctxt 1",
+        2 * total - used,
+        total - used
+    )
 }
 
 /// An event sent to the machine's agent (its text is the exec's stdin, in the log): no session takes

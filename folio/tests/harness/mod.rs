@@ -823,9 +823,10 @@ pub const SNAPSHOT: [&str; 6] = [
     WORK,
 ];
 
-/// The start of the script that writes a workspace's archive (snapshots.rs).
+/// The start of the script that writes a workspace's archive for a pause, every file kept
+/// (snapshots.rs).
 pub fn workspace_out(workspace: &str) -> String {
-    format!("p={workspace}\nt=$(mktemp -d)")
+    format!("p={workspace}\nm=\nt=$(mktemp -d)")
 }
 
 impl Folio {

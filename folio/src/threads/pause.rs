@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::bottles::State;
 use crate::engine::Engine;
@@ -77,10 +77,10 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
             thread.name
         );
     } else if ask {
-        interrupt(engine, repo, thread, Interrupt::Pause)?;
+        interrupt(engine, repo, thread)?;
     }
     stop_sessions(engine, thread)?;
-    take(engine, repo, thread)?;
+    take(engine, repo, thread, Take::Whole)?;
     // Snapshotted: the pause is made, and what's left of it is done, interrupted or not.
     crate::interrupt::shielded(|| -> Result<(), String> {
         engine.delete(&thread.bottle)?;
@@ -91,29 +91,74 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
     Ok(())
 }
 
-/// Snapshot the running thread, its bottle kept, once its agent says it's ready, waiting `wait` for
-/// it to (folio serve's, when the agent's been quiet a while: serve/idle.rs): whether it was
-/// taken, or put off (the agent didn't say it was ready in time, or said something else). One with
-/// no session to ask is taken. Claude goes on running: its archive is taken last, so whatever it
-/// writes as it finishes its answer has the most time to be written, and tried again if tar saw it
-/// change (archive_claude).
+/// Snapshot the running thread and keep its bottle, as folio serve does when the agent's been quiet
+/// a while (serve/idle.rs). Returns whether it was taken. The agent isn't asked, since the bottle
+/// is kept and what only its context holds isn't lost. With `check`, it's put off while the bottle
+/// is busy (busy.rs), so it doesn't disturb a benchmark, say. Its archives are made at the lowest
+/// CPU and I/O priority, and leave out untracked files over MAX_UNTRACKED (Take::Light). Claude
+/// goes on running. Its archive is taken last, so whatever it writes as it finishes a turn has the
+/// most time to be written, and it's tried again if tar saw it change (archive_claude).
 pub fn snapshot_idle(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
-    wait: Duration,
+    check: bool,
 ) -> Result<bool, String> {
-    if !interrupt(engine, repo, thread, Interrupt::Idle(wait))? {
+    if check && is_busy(engine, thread)? {
+        crate::log::log!("threads", "{}: busy, its snapshot put off", thread.name);
         return Ok(false);
     }
-    take(engine, repo, thread)?;
+    take(engine, repo, thread, Take::Light)?;
     crate::log::log!("threads", "{}: snapshotted, idle", thread.name);
     Ok(true)
 }
 
+/// Whether the thread's bottle is busy (busy.rs), its /proc/stat read through exec.
+fn is_busy(engine: &Engine, thread: &Thread) -> Result<bool, String> {
+    let read = || -> Result<String, String> {
+        let argv = ["cat".to_string(), "/proc/stat".to_string()];
+        Ok(engine.run(&thread.bottle, &argv, None, true)?.stdout)
+    };
+    super::busy::busy(read, || std::thread::sleep(super::busy::sample()))
+}
+
+/// An untracked file bigger than this, 8 MiB, is left out of an idle snapshot. It's data, a
+/// download, or a build, rather than the work itself, and the bottle it's in is kept.
+pub const MAX_UNTRACKED: u64 = 8 << 20;
+
+/// How a snapshot's archives are made.
+#[derive(Clone, Copy)]
+enum Take {
+    /// A pause's, with every file and as fast as it can be, since the bottle's then deleted.
+    Whole,
+    /// An idle snapshot's, with untracked files up to MAX_UNTRACKED, at the lowest priority.
+    Light,
+}
+
+impl Take {
+    /// `script`, to run in the bottle as this takes it.
+    fn sh(self, script: String) -> Vec<String> {
+        match self {
+            Take::Whole => sh(script),
+            // If renice or ionice is missing or refused, it runs as fast as it can.
+            Take::Light => sh(format!(
+                "renice -n 19 -p $$ >/dev/null 2>&1\nionice -c 3 -p $$ >/dev/null 2>&1\n{script}"
+            )),
+        }
+    }
+
+    /// The largest untracked file kept, if there's a limit.
+    fn max(self) -> Option<u64> {
+        match self {
+            Take::Whole => None,
+            Take::Light => Some(MAX_UNTRACKED),
+        }
+    }
+}
+
 /// Archive the thread's mounts, then what's unpushed, then Claude's, into a new slot of its, in
 /// place of the snapshot before only once all are read back whole.
-fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), String> {
     let staging = store::staging(&directory(repo, &thread.name))?;
     let saved = (|| -> Result<(), String> {
         // None left from an older snapshot.
@@ -130,7 +175,7 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
             let archive = staging.join(name);
             engine.run_to_file(
                 &thread.bottle,
-                &sh(snapshots::workspace_out(&path)),
+                &how.sh(snapshots::workspace_out(&path, how.max())),
                 &archive,
             )?;
             snapshots::check(&archive)?;
@@ -142,10 +187,10 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
         let work = staging.join(snapshots::WORK);
         engine.run_to_file(
             &thread.bottle,
-            &sh(work_script(&workdir(engine, thread)?)),
+            &how.sh(work_script(&workdir(engine, thread)?)),
             &work,
         )?;
-        archive_claude(engine, thread, &claude)?;
+        archive_claude(engine, thread, &claude, how)?;
         snapshots::check(&claude)?;
         archived.push((snapshots::CLAUDE_ARCHIVE, Content::Move(claude)));
         archived.push((snapshots::WORK, Content::Move(work)));
@@ -159,13 +204,14 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
 const CLAUDE_TRIES: u32 = 4;
 const CLAUDE_RETRY: Duration = Duration::from_secs(2);
 
-/// Claude's archive, in `path`. Claude may still be finishing the turn that answered the ask, and
-/// writing its transcript as tar reads it. tar then exits 1 ("file changed as we read it"), so
-/// that's tried again a little later, a few times. Any other failure isn't.
-fn archive_claude(engine: &Engine, thread: &Thread, path: &Path) -> Result<(), String> {
+/// Claude's archive, in `path`. Claude may still be writing its transcript as tar reads it, as it
+/// finishes the turn that answered a pause's ask, or one begun during an idle snapshot. tar then
+/// exits 1 ("file changed as we read it"), so that's tried again a little later, a few times. Any
+/// other failure isn't.
+fn archive_claude(engine: &Engine, thread: &Thread, path: &Path, how: Take) -> Result<(), String> {
     let mut tried = 1;
     loop {
-        match engine.run_to_file(&thread.bottle, &sh(snapshots::claude_out()), path) {
+        match engine.run_to_file(&thread.bottle, &how.sh(snapshots::claude_out()), path) {
             Err(e) if e.code == Some(1) && tried < CLAUDE_TRIES => {
                 crate::log::log!(
                     "threads",
@@ -180,18 +226,9 @@ fn archive_claude(engine: &Engine, thread: &Thread, path: &Path) -> Result<(), S
     }
 }
 
-/// Why the agent's asked to get ready: a pause the user asked for, which waits as long as it
-/// takes; or folio serve's snapshot of an agent at rest, which it may put off by not answering
-/// within the wait, or by answering anything else.
-#[derive(Clone, Copy)]
-enum Interrupt {
-    Pause,
-    Idle(Duration),
-}
-
-/// What the agent is told when it's asked to get ready for a snapshot (BOTTLE.md says what one is,
-/// and what to do).
-fn interrupt_text(repo: &Repo, thread: &Thread, why: Interrupt) -> String {
+/// What the agent is told when a pause asks it to get ready for a snapshot (BOTTLE.md says what one
+/// is, and what to do).
+fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
     let kept: Vec<String> = mounts(thread).iter().map(|p| format!("`{p}`")).collect();
     let last = match super::snapshot_size(repo, thread) {
         Some(size) => format!(
@@ -200,39 +237,24 @@ fn interrupt_text(repo: &Repo, thread: &Thread, why: Interrupt) -> String {
         ),
         None => "This thread has no snapshot yet.".into(),
     };
-    let kept = format!(
-        "It keeps {}, all but ignored files, and your conversation and memory. {last}",
+    format!(
+        "Snapshot interrupt: the user is pausing this thread. Get ready for the snapshot \
+         (BOTTLE.md, \"Snapshots and pauses\"), then reply `snapshot` to this message's from: the \
+         pause waits for it. It keeps {}, all but ignored files, and your conversation and memory. \
+         {last}",
         kept.join(" and ")
-    );
-    match why {
-        Interrupt::Pause => format!(
-            "Snapshot interrupt: the user is pausing this thread. Get ready for the snapshot \
-             (BOTTLE.md, \"Snapshots and pauses\"), then reply `snapshot` to this message's from: the \
-             pause waits for it. {kept}"
-        ),
-        Interrupt::Idle(_) => format!(
-            "Automated snapshot interrupt. Ignore if actively executing background work. Reply \
-             `snapshot` to this message's from after snapshot preparations (BOTTLE.md, \"Snapshots \
-             and pauses\"). Avoid large untracked files in the workspace. {kept}"
-        ),
-    }
+    )
 }
 
-/// Ask the thread's agent to get ready for a snapshot, and wait for it to answer `snapshot`:
-/// whether it did. Its answers come from folio serve, which forwards what the bottle says to the
+/// Ask the thread's agent to get ready for a pause's snapshot, and wait for it to answer
+/// `snapshot`. Its answers come from folio serve, which forwards what the bottle says to the
 /// snapshot address while this listens, and refuses it otherwise. One with no session to take the
 /// event (Claude isn't running), or no channel to send it by, isn't asked: there's no one to get
 /// ready, and it's as good as ready.
 ///
-/// A pause waits as long as it takes: Ctrl-C stops waiting, and the pause; the agent's other
-/// answers are shown, and waited past. An idle snapshot waits its while, and is put off by
-/// anything else.
-fn interrupt(
-    engine: &Engine,
-    repo: &Repo,
-    thread: &Thread,
-    why: Interrupt,
-) -> Result<bool, String> {
+/// It waits as long as it takes. Ctrl-C stops waiting, and the pause. The agent's other answers
+/// are shown, and waited past.
+fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     // Listening before it's asked: an answer can't come too soon.
     let mut listening = engine.listen(&thread.bottle)?;
     let from = messages::address(messages::SNAPSHOT, &thread.bottle)
@@ -247,7 +269,7 @@ fn interrupt(
             "-f".into(),
             from,
         ],
-        Some(&interrupt_text(repo, thread, why)),
+        Some(&interrupt_text(repo, thread)),
         false,
     )?;
     if sent.code != 0 {
@@ -256,38 +278,21 @@ fn interrupt(
         } else {
             format!("its channel didn't take the message: exit {}", sent.code)
         };
-        match why {
-            Interrupt::Pause => crate::log::say!(
-                "threads",
-                "folio: {}'s agent wasn't asked to get ready ({because}): snapshotting it as it is",
-                thread.name
-            ),
-            Interrupt::Idle(_) => crate::log::log!(
-                "threads",
-                "{}: its agent wasn't asked to get ready ({because})",
-                thread.name
-            ),
-        }
-        return Ok(true);
-    }
-    if let Interrupt::Pause = why {
         crate::log::say!(
             "threads",
-            "Asked {}'s agent to get ready for the snapshot; waiting for it to reply (Ctrl-C stops \
-             the pause; `folio pause --force` doesn't ask)...",
+            "folio: {}'s agent wasn't asked to get ready ({because}): snapshotting it as it is",
             thread.name
         );
+        return Ok(());
     }
-    let until = match why {
-        Interrupt::Idle(wait) => Some(Instant::now() + wait),
-        Interrupt::Pause => None,
-    };
+    crate::log::say!(
+        "threads",
+        "Asked {}'s agent to get ready for the snapshot; waiting for it to reply (Ctrl-C stops \
+         the pause; `folio pause --force` doesn't ask)...",
+        thread.name
+    );
     loop {
         crate::interrupt::check()?;
-        if until.is_some_and(|until| Instant::now() >= until) {
-            crate::log::log!("threads", "{}: its agent didn't answer", thread.name);
-            return Ok(false);
-        }
         let Some(answer) = listening.next(Duration::from_millis(200))? else {
             continue;
         };
@@ -295,29 +300,16 @@ fn interrupt(
             .trim()
             .trim_matches('`')
             .eq_ignore_ascii_case("snapshot");
-        match why {
-            Interrupt::Pause if ready => {
-                crate::log::say!("threads", "{}'s agent is ready.", thread.name);
-                return Ok(true);
-            }
-            Interrupt::Pause => crate::log::say!(
-                "threads",
-                "{}'s agent says: {}\n(still waiting for `snapshot`)",
-                thread.name,
-                answer.trim()
-            ),
-            Interrupt::Idle(_) => {
-                if !ready {
-                    crate::log::log!(
-                        "threads",
-                        "{}: its agent put the snapshot off: {}",
-                        thread.name,
-                        answer.trim()
-                    );
-                }
-                return Ok(ready);
-            }
+        if ready {
+            crate::log::say!("threads", "{}'s agent is ready.", thread.name);
+            return Ok(());
         }
+        crate::log::say!(
+            "threads",
+            "{}'s agent says: {}\n(still waiting for `snapshot`)",
+            thread.name,
+            answer.trim()
+        );
     }
 }
 

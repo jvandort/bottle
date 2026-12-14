@@ -28,9 +28,8 @@ pub fn last(bottle: &str) -> Option<SystemTime> {
     fs::metadata(path(bottle)).and_then(|m| m.modified()).ok()
 }
 
-/// How long an agent without an event is at rest, how long it has to answer, and how long what
-/// follows a snapshot is still its: 15 minutes, longer than a foreground command runs (10), or
-/// $FOLIO_IDLE_SECONDS (tests).
+/// How long an agent without an event is at rest. It's 15 minutes, longer than a foreground
+/// command runs (10), or $FOLIO_IDLE_SECONDS in tests.
 pub fn idle() -> Duration {
     Duration::from_secs(
         std::env::var("FOLIO_IDLE_SECONDS")
@@ -40,21 +39,18 @@ pub fn idle() -> Duration {
     )
 }
 
-/// Whether `bottle`'s agent is at rest, and has done nothing since a snapshot `taken` then but in
-/// the IDLE after it (the rest of the turn that answered its ask, as serve/idle.rs has it); not if
-/// it never said it was at work, there being no telling.
+/// Whether `bottle`'s agent is at rest, and has done nothing since a snapshot `taken` then. It's
+/// false if the agent never said it was at work, since there's no telling.
 pub fn quiet_since(bottle: &str, taken: SystemTime) -> bool {
     last(bottle).is_some_and(|last| {
-        SystemTime::now().duration_since(last).unwrap_or_default() >= idle()
-            && last <= taken + idle()
+        SystemTime::now().duration_since(last).unwrap_or_default() >= idle() && last <= taken
     })
 }
 
 /// Whether `bottle`'s agent has done what a snapshot would want since its last one, `taken` (None
-/// if it has none): work after the IDLE that follows it, the rest of the turn that answered its
-/// ask being the snapshot's. Not if it never said it was at work.
+/// if it has none). It's false if the agent never said it was at work.
 pub fn due(bottle: &str, taken: Option<SystemTime>) -> bool {
-    last(bottle).is_some_and(|last| taken.is_none_or(|taken| last > taken + idle()))
+    last(bottle).is_some_and(|last| taken.is_none_or(|taken| last > taken))
 }
 
 /// Someone typing at `bottle`'s Claude, now, which puts a snapshot that's due off: as work, if one
@@ -126,11 +122,10 @@ mod tests {
         // At work, never snapshotted: due, so typing counts.
         record("b").unwrap();
         assert!(typing("b", None).unwrap());
-        // Snapshotted since, and only the answer's turn after: typing changes nothing.
-        let taken = SystemTime::now();
-        record("b").unwrap();
+        // Snapshotted since, with nothing done after, so typing changes nothing.
         let before = last("b").unwrap();
-        std::thread::sleep(Duration::from_millis(1100));
+        std::thread::sleep(Duration::from_millis(20));
+        let taken = SystemTime::now();
         assert!(!typing("b", Some(taken)).unwrap());
         assert_eq!(last("b"), Some(before));
         // Work after that: due, and typing puts it off.

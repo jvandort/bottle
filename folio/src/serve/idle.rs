@@ -1,14 +1,13 @@
 //! Idle snapshots: folio serve's own, of a thread whose agent has been at rest a while, so a thread
 //! that's never paused (its runner turned off, say) has a recent snapshot to resume from.
 //!
-//! An agent at rest is one with no activity event (activity.rs) for IDLE: then its agent is asked
-//! to get ready, and the snapshot is taken once it says it is (threads::snapshot_idle), the bottle
-//! kept. After a snapshot, another needs activity since, but for what comes in the IDLE after it's
-//! taken: the agent's answer, and the rest of its turn, which may hold a foreground command too.
-//! That's told from the thread's snapshot_taken and the agent's last event, both on disk, so a
-//! restart of folio serve tells it the same. One put off (the agent didn't answer, or answered
-//! anything else) is asked again IDLE later. An agent that never says it's at work (a bottle
-//! without the hooks) is never asked.
+//! An agent at rest is one with no activity event (activity.rs) for IDLE. Its thread is then
+//! snapshotted (threads::snapshot_idle) and its bottle kept, without asking the agent, unless the
+//! bottle is busy with a benchmark in the background, say. One put off is looked at again IDLE
+//! later. Once it's been put off for put_off() with no work from the agent, it's taken busy or not. After a snapshot, another needs activity
+//! since. That's told from the thread's snapshot_taken and the agent's last event, both on disk, so
+//! a restart of folio serve tells it the same. An agent that never says it's at work (a bottle
+//! without the hooks) is never snapshotted this way.
 //!
 //! A thread is found by its bottle among every repo folio knows, and the broker's: a bottle that's
 //! no thread's (a sidecar) has no snapshot of its own. Which are under way, and put off, is in this
@@ -36,8 +35,16 @@ fn tick() -> Duration {
 struct Seen {
     /// A snapshot under way.
     busy: bool,
-    /// Not asked again before this: it put the last off.
+    /// Not looked at again before this, because the last was put off or failed.
     not_before: Option<SystemTime>,
+    /// When the snapshot was first put off for the bottle being busy, since the last one taken and
+    /// the agent's last work.
+    put_off_since: Option<SystemTime>,
+}
+
+/// The longest a busy bottle puts its snapshot off, 8 IDLEs or 2 hours.
+fn put_off() -> Duration {
+    idle() * 8
 }
 
 /// Looks at every bottle bound, every tick, for as long as folio serve runs.
@@ -100,24 +107,33 @@ fn look(bottle: &str, seen: &Arc<Mutex<HashMap<String, Seen>>>) {
     if taken.is_some_and(|taken| crate::activity::quiet_since(bottle, taken)) {
         return;
     }
-    seen.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(bottle.to_string())
-        .or_default()
-        .busy = true;
+    let check = {
+        let mut all = seen.lock().unwrap_or_else(|e| e.into_inner());
+        let s = all.entry(bottle.to_string()).or_default();
+        s.busy = true;
+        // The agent worked since it was first put off, so the while starts afresh.
+        if s.put_off_since.is_some_and(|since| last > since) {
+            s.put_off_since = None;
+        }
+        s.put_off_since
+            .is_none_or(|since| now.duration_since(since).unwrap_or_default() < put_off())
+    };
     let (bottle, seen) = (bottle.to_string(), seen.clone());
     thread::spawn(move || {
-        log!("bottle.daemon", "{bottle}: at rest, asking for a snapshot");
+        log!("bottle.daemon", "{bottle}: at rest, snapshotting it");
         // An engine of its own: one keeps what it learns in cells, for one thread.
         let engine = crate::engine::Engine::default();
-        let taken = threads::snapshot_idle(&engine, &repo, &thread, idle());
+        let taken = threads::snapshot_idle(&engine, &repo, &thread, check);
         let mut all = seen.lock().unwrap_or_else(|e| e.into_inner());
         let s = all.entry(bottle.clone()).or_default();
         s.busy = false;
         let now = SystemTime::now();
         match taken {
-            Ok(true) => {}
-            Ok(false) => s.not_before = Some(now + idle()),
+            Ok(true) => s.put_off_since = None,
+            Ok(false) => {
+                s.put_off_since.get_or_insert(now);
+                s.not_before = Some(now + idle());
+            }
             Err(e) => {
                 log!("bottle.daemon", "{bottle}: its snapshot failed: {e}");
                 s.not_before = Some(now + idle());

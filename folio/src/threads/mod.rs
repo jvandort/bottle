@@ -36,6 +36,7 @@ use crate::notes;
 use crate::repos::Repo;
 
 mod archive;
+mod busy;
 mod lifecycle;
 mod pause;
 mod record;

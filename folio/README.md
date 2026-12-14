@@ -213,14 +213,17 @@ but finish the turn that answered it, and has been at rest 15 minutes since:
 it got ready then, and still is. The pause snapshots it all the same.
 
 folio serve snapshots a running thread on its own, too, once its agent has
-been at rest a while: Claude's hooks tell it whenever the agent is at work
-(every prompt, tool use and stop), and after 15 minutes with none, and work
-since the thread's last snapshot, it asks the agent to get ready as a pause
-does, and snapshots the thread, its bottle kept, once the agent says it's ready.
-An agent that doesn't answer (busy with background work, say) is asked again 15
-minutes later. What the agent does in the 15 minutes after a snapshot (the rest
-of the turn that answered it) doesn't count as work since. So a thread whose
-runner is turned off without a pause still has a recent snapshot here. To see
+been at rest a while. Claude's hooks tell it whenever the agent is at work
+(every prompt, tool use and stop). After 15 minutes with none, and work since the
+thread's last snapshot, it snapshots the thread and keeps its bottle. It doesn't
+ask the agent, since nothing is lost while the bottle is kept. It first samples the
+bottle's CPU use, up to three samples of 5 seconds each, and puts the snapshot off
+for 15 minutes if any core was over half busy in two samples in a row, so it doesn't
+disturb a benchmark running in the background. After 2 hours of putting it off,
+with no work from the agent meanwhile, it takes the snapshot anyway. The archives
+are made at the lowest CPU and I/O priority, and leave out untracked files over
+8 MiB. A pause keeps them, since it deletes the bottle. So a thread whose runner
+is turned off without a pause still has a recent snapshot here. To see
 what the hooks said, the bottle logs each one, with its time, event, and tool, in
 `~/.local/state/bottle-event/hooks.log`.
 
