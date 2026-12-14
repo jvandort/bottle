@@ -2,9 +2,11 @@
 //! benchmark in the background that no hook tells folio of.
 //!
 //! The bottle's /proc/stat is read, and read again a sample later, for up to three samples. A sample
-//! is a hit when any one core was busy (not idle, nor waiting on I/O) more than half of it. Two hits
-//! in a row are busy, and anything else isn't. Reading stops as soon as the answer is known, so two
-//! misses in a row, or a hit then a miss, end it, since two hits in a row can't follow within three.
+//! is a hit when any one core was busy (not idle, nor waiting on I/O) more than half of it. Any hit
+//! is busy, so reading stops at the first one, and three misses in a row aren't. Snapshotting during
+//! a benchmark is what this guards against, while putting a snapshot off only delays it, so a lone
+//! hit counts. That also catches a benchmark that rests between its runs, for up to about two
+//! samples at a time.
 //!
 //! A hit needn't be the same core each time, so a busy thread that moves between cores still counts.
 //! The counters are the guest's, in its own clock ticks, so how long an exec takes to start doesn't
@@ -17,24 +19,21 @@ pub fn sample() -> Duration {
     crate::activity::idle() / 180
 }
 
-/// The most samples read, and the hits in a row that are busy.
+/// The misses in a row that aren't busy.
 const SAMPLES: usize = 3;
-const IN_A_ROW: usize = 2;
 
 /// A core busy more than this share of a sample is a hit.
 const HIT: f64 = 0.5;
 
 /// Whether the samples so far settle it. Some(busy) if they do, and None if another's needed.
 pub fn settled(hits: &[bool]) -> Option<bool> {
-    let run = hits.iter().rev().take_while(|h| **h).count();
-    if run >= IN_A_ROW {
-        return Some(true);
+    if hits.contains(&true) {
+        Some(true)
+    } else if hits.len() >= SAMPLES {
+        Some(false)
+    } else {
+        None
     }
-    // The hits it could still get, the last run's and the samples left, aren't enough.
-    if run + (SAMPLES - hits.len()) < IN_A_ROW {
-        return Some(false);
-    }
-    None
 }
 
 /// Each core's busy ticks and all its ticks, from /proc/stat's `cpuN` lines (not the `cpu` total).
@@ -101,12 +100,11 @@ mod tests {
     }
 
     #[test]
-    fn two_hits_in_a_row_are_busy_and_it_stops_once_its_known() {
-        assert_eq!(decided("MM"), (false, 2));
-        assert_eq!(decided("MHH"), (true, 3));
-        assert_eq!(decided("MHM"), (false, 3));
-        assert_eq!(decided("HM"), (false, 2));
-        assert_eq!(decided("HH"), (true, 2));
+    fn any_hit_is_busy_and_three_misses_in_a_row_arent() {
+        assert_eq!(decided("H"), (true, 1));
+        assert_eq!(decided("MH"), (true, 2));
+        assert_eq!(decided("MMH"), (true, 3));
+        assert_eq!(decided("MMM"), (false, 3));
     }
 
     /// /proc/stat with a core per (busy, idle) pair, and its iowait half the idle given.
@@ -139,7 +137,7 @@ mod tests {
 
     #[test]
     fn it_reads_until_its_settled() {
-        let windows = [(10, 90), (90, 10), (90, 10)];
+        let windows = [(10, 90), (40, 60), (90, 10)];
         let mut reads = 0;
         let mut at = (0, 0);
         let busy = busy(

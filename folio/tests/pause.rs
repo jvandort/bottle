@@ -647,8 +647,8 @@ fn an_agent_at_rest_is_snapshotted_without_asking_and_again_only_after_more_work
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
     assert_eq!(state(&f), "running");
     assert!(events(&f).is_empty(), "{:?}", events(&f));
-    // At rest, two samples at rest: that settles it.
-    assert_eq!(stat_reads(&f), 3);
+    // Three samples at rest, so four reads, settle it.
+    assert_eq!(stat_reads(&f), 4);
     // Nothing done since: no other.
     let first = taken(&f).unwrap();
     std::thread::sleep(Duration::from_secs(6));
@@ -667,8 +667,8 @@ fn an_agent_at_rest_is_snapshotted_without_asking_and_again_only_after_more_work
 
 #[test]
 fn a_busy_bottle_puts_it_off_till_its_while_is_up() {
-    // A core over half busy in every sample: busy, looked at again IDLE later, until 8 IDLEs (16s)
-    // after the first, when it's taken without looking.
+    // A core over half busy in every sample is busy. It's looked at again IDLE later, until 8 IDLEs
+    // (16s) after the first, when it's taken without looking.
     let f = idling("90");
     at_work(&f);
     let started = Instant::now();
@@ -679,25 +679,27 @@ fn a_busy_bottle_puts_it_off_till_its_while_is_up() {
         started.elapsed()
     );
     let reads = stat_reads(&f);
-    assert!(reads >= 6 && reads % 3 == 0, "{reads}");
+    // The first sample settles each look, so two reads each.
+    assert!(reads >= 4 && reads % 2 == 0, "{reads}");
     assert!(events(&f).is_empty());
 }
 
 #[test]
-fn a_hit_then_a_miss_isnt_busy() {
-    // At rest, busy, at rest: no two in a row, so it's taken, the first time.
+fn a_lone_hit_among_misses_is_busy() {
+    // At rest, busy, then at rest from then on. The hit puts it off, and the next look finds three
+    // misses.
     let f = idling("10,90,10");
     at_work(&f);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
-    assert_eq!(stat_reads(&f), 4);
+    assert_eq!(stat_reads(&f), 3 + 4);
 }
 
 #[test]
 fn work_after_it_was_put_off_starts_its_while_afresh() {
     let f = idling("90");
     at_work(&f);
-    // Put off once (three reads), then at work again.
-    assert!(within(30, || stat_reads(&f) >= 3), "never looked");
+    // Put off once (two reads), then at work again.
+    assert!(within(30, || stat_reads(&f) >= 2), "never looked");
     std::thread::sleep(Duration::from_secs(13));
     at_work(&f);
     // 8 IDLEs from the first put-off would be up 16s after it, but the work starts them afresh.

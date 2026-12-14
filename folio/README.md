@@ -218,7 +218,7 @@ been at rest a while. Claude's hooks tell it whenever the agent is at work
 thread's last snapshot, it snapshots the thread and keeps its bottle. It doesn't
 ask the agent, since nothing is lost while the bottle is kept. It first samples the
 bottle's CPU use, up to three samples of 5 seconds each, and puts the snapshot off
-for 15 minutes if any core was over half busy in two samples in a row, so it doesn't
+for 15 minutes if any core was over half busy in any of them, so it doesn't
 disturb a benchmark running in the background. After 2 hours of putting it off,
 with no work from the agent meanwhile, it takes the snapshot anyway. The archives
 are made at the lowest CPU and I/O priority, and leave out untracked files over
