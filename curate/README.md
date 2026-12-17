@@ -342,10 +342,14 @@ all, is refused too; commit the rest there.
 
 Commits by anyone else are yours to decide on, author by author: adopt them,
 rewritten as yours with their original dates and signed if your commits are,
-or keep them as theirs. With one other author that is a single enter. With
-several, every author has a checkbox, and the list can only be confirmed from
-its last row, so each is a decision you made. Off a terminal, `--adopt
-<author>` and `--no-adopt <author>` have to name every one.
+or keep them as theirs. A commit is yours only when you both wrote it and
+committed it. One you wrote that someone else committed, as their rebase of
+your branch leaves it, counts as theirs, since they may have folded their own
+changes into it, and adopting it makes you its committer again. With one other
+author that is a single enter. With several, every author has a checkbox, and
+the list can only be confirmed from its last row, so each is a decision you
+made. Off a terminal, `--adopt <author>` and `--no-adopt <author>` have to name
+every one.
 
 Then where: `<new branch…>`, first, starts a branch at the review's base, and
 below it is every branch the line can fast-forward, with the one the base came

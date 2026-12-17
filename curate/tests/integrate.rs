@@ -327,6 +327,84 @@ mod several_authors {
     }
 }
 
+/// Yours as author, but committed by genie, as its rebase of your branch leaves them.
+mod committed_by_others {
+    use super::*;
+
+    const REBASED_BY_GENIE: &[(&str, &str)] = &[
+        ("GIT_COMMITTER_NAME", "genie"),
+        ("GIT_COMMITTER_EMAIL", "genie@bottle.host"),
+        ("GIT_AUTHOR_DATE", "2026-01-02T03:04:05+00:00"),
+    ];
+
+    struct Fixture {
+        i: Integrating,
+        tip: String,
+    }
+
+    fn set_up() -> Fixture {
+        let i = Integrating::new();
+        i.commit("Add b", &[("b.txt", "B\n")], REBASED_BY_GENIE);
+        let tip = i.commit("Add c", &[("c.txt", "C\n")], REBASED_BY_GENIE);
+        i.review_all();
+        Fixture { i, tip }
+    }
+
+    fn committer(r: &Repo, rev: &str) -> String {
+        r.git(&["log", "-1", "--format=%cn <%ce>", rev])
+    }
+
+    #[test]
+    fn they_arent_yours_though_you_wrote_them() {
+        let f = set_up();
+        let err = f.i.refused(&["--into", "main"]);
+        assert!(err.contains("genie <genie@bottle.host> (2)"), "{err}");
+        assert!(
+            err.contains(&format!(
+                "{}  Add c  (you wrote it, they committed it)",
+                &f.tip[..8]
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn adopting_them_makes_you_their_committer_with_your_dates_kept() {
+        let f = set_up();
+        let r = f.i.repo();
+        let out = f.i.integrate(&["--into", "main", "--adopt", "genie"]);
+        assert!(out.contains("adopted 2 of them as yours"), "{out}");
+        assert_eq!(r.log("main"), ["Add c", "Add b", "base"]);
+        assert_eq!(committer(r, "main"), "Test <test@example.com>");
+        assert_eq!(committer(r, "main~1"), "Test <test@example.com>");
+        assert_eq!(f.i.author("main"), f.i.author(&f.tip));
+        assert_ne!(r.git(&["rev-parse", "main"]), f.tip);
+        assert_eq!(r.tree_of("main"), r.tree_of(&f.tip));
+    }
+
+    #[test]
+    fn not_adopting_them_keeps_them_as_they_are() {
+        let f = set_up();
+        f.i.integrate(&["--into", "main", "--no-adopt", "genie"]);
+        assert_eq!(f.i.repo().git(&["rev-parse", "main"]), f.tip);
+    }
+
+    #[test]
+    fn on_a_terminal_its_one_enter_as_for_an_author() {
+        let f = set_up();
+        let r = f.i.repo();
+        let out =
+            f.i.t
+                .on_a_terminal(&["integrate"], &["\r", "\r", "mine", "\r"]);
+        assert!(
+            out.contains("2 commit(s) by genie <genie@bottle.host> are not yours"),
+            "{out}"
+        );
+        assert!(out.contains("Keep them as they are"), "{out}");
+        assert_eq!(committer(r, "mine"), "Test <test@example.com>");
+    }
+}
+
 mod unfinished {
     use super::*;
 

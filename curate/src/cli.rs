@@ -55,8 +55,9 @@ pub const HELP: &str = "  curate start --from <base>   begin. The clean line sta
   curate integrate             ship a finished review: fast-forward a branch,
                                or make a new one, with the clean line if you
                                curated one and the working line if not. Asks
-                               whether to adopt others' commits as yours, then
-                               where to: one that has moved on since the base
+                               whether to adopt others' commits as yours,
+                               including ones you wrote that they committed,
+                               then where to: one that has moved on since the base
                                is replayed onto first. Drops the review and
                                both its lines. --into <branch>, --replay,
                                --adopt / --no-adopt <author>.

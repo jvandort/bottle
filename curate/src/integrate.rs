@@ -4,7 +4,9 @@
 //! elsewhere, such as someone else's squash, or your own. It ships only when everything is
 //! reviewed and committed, since an uncommitted change is one whoever writes the working line
 //! hasn't seen. Commits by others are adopted, rewritten as yours, or kept as theirs, a decision
-//! made per author. The destination is a new branch, or one that can be fast-forwarded, and never
+//! made per person. A commit is yours only when you both wrote it and committed it, so one with you
+//! as author that someone else committed, as their rebase leaves it, is theirs to decide on too.
+//! They may have folded their own changes into it. The destination is a new branch, or one that can be fast-forwarded, and never
 //! anything else, but for one that has moved on since the review's base. With your say-so, the
 //! commits are replayed onto it, as a rebase would, and it's fast-forwarded to them. Your
 //! approvals hold, since each commit changes what it did, but the combination is untested, which
@@ -37,19 +39,20 @@ struct Commit {
     oid: String,
     tree: String,
     parents: Vec<String>,
-    /// The author's.
-    email: String,
+    /// Whose it is, as `whose` says, or empty if it's yours.
+    whose: String,
 }
 
 /// The commits `revs` name, oldest first: what `rewrite` needs of each, in one git rather than
 /// three a commit.
 fn commits_in(repo: &Repo, revs: &[String]) -> Result<Vec<Commit>> {
+    let mine = mine(repo)?;
     let mut args = vec![
         "log".to_string(),
         "--no-show-signature".into(),
         "--reverse".into(),
         "--topo-order".into(),
-        "--format=%H%x1f%T%x1f%P%x1f%ae".into(),
+        "--format=%H%x1f%T%x1f%P%x1f%ae%x1f%ce".into(),
     ];
     args.extend(revs.iter().cloned());
     let out = repo.git(&args).out()?;
@@ -57,23 +60,24 @@ fn commits_in(repo: &Repo, revs: &[String]) -> Result<Vec<Commit>> {
         .lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split('\x1f').collect();
-            let [oid, tree, parents, email] = fields[..] else {
+            let [oid, tree, parents, author, committer] = fields[..] else {
                 return None;
             };
             Some(Commit {
                 oid: oid.into(),
                 tree: tree.into(),
                 parents: parents.split_whitespace().map(String::from).collect(),
-                email: email.into(),
+                whose: whose(&mine, author, committer).unwrap_or("").into(),
             })
         })
         .collect())
 }
 
+/// Someone whose commits aren't yours.
 struct Author {
     name: String,
     email: String,
-    /// "a1b2c3d4  subject", newest first.
+    /// "a1b2c3d4  subject", newest first, said to be only committed by them when you wrote it.
     commits: Vec<String>,
 }
 
@@ -88,6 +92,28 @@ fn me(repo: &Repo) -> Result<(String, String)> {
     let (name, rest) = ident.split_once(" <").unwrap_or((&ident, ""));
     let email = rest.split_once('>').map_or(rest, |(email, _)| email);
     Ok((name.into(), email.into()))
+}
+
+/// Your emails, as author and as committer. They're usually the same one.
+fn mine(repo: &Repo) -> Result<BTreeSet<String>> {
+    let committer = repo.git(["var", "GIT_COMMITTER_IDENT"]).out()?;
+    let committer = committer
+        .split_once(" <")
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .map_or("", |(email, _)| email);
+    Ok(BTreeSet::from([me(repo)?.1, committer.into()]))
+}
+
+/// Whose a commit is, by email, if it isn't yours: its author's, or if you wrote it, its
+/// committer's.
+fn whose<'a>(mine: &BTreeSet<String>, author: &'a str, committer: &'a str) -> Option<&'a str> {
+    if !mine.contains(author) {
+        Some(author)
+    } else if !mine.contains(committer) {
+        Some(committer)
+    } else {
+        None
+    }
 }
 
 /// Your files as a tree, untracked ones included, whatever the mode.
@@ -199,24 +225,30 @@ fn line_to_ship(repo: &Repo, session: &Session) -> Result<String> {
 
 // -- whose commits
 
-/// Who wrote the commits `revs` name, besides you, newest first.
+/// Whose the commits `revs` name are, besides yours, newest first. A commit you wrote is still
+/// someone else's when they committed it.
 fn others(repo: &Repo, revs: &[String]) -> Result<Vec<Author>> {
-    let mine = me(repo)?.1;
+    let mine = mine(repo)?;
     let mut found: Vec<Author> = Vec::new();
     let mut args = vec![
         "log".to_string(),
         "--no-show-signature".into(),
-        "--format=%H%x1f%an%x1f%ae%x1f%s".into(),
+        "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%s".into(),
     ];
     args.extend(revs.iter().cloned());
     for line in repo.git(&args).out()?.lines() {
-        let fields: Vec<&str> = line.splitn(4, '\x1f').collect();
-        let [c, name, email, subject] = fields[..] else {
+        let fields: Vec<&str> = line.splitn(6, '\x1f').collect();
+        let [c, author_name, author, committer_name, committer, subject] = fields[..] else {
             continue;
         };
-        if email == mine {
+        let Some(email) = whose(&mine, author, committer) else {
             continue;
-        }
+        };
+        let (name, only_committed) = if email == author {
+            (author_name, false)
+        } else {
+            (committer_name, true)
+        };
         let at = match found.iter().position(|a| a.email == email) {
             Some(at) => at,
             None => {
@@ -228,9 +260,14 @@ fn others(repo: &Repo, revs: &[String]) -> Result<Vec<Author>> {
                 found.len() - 1
             }
         };
+        let how = if only_committed {
+            "  (you wrote it, they committed it)"
+        } else {
+            ""
+        };
         found[at]
             .commits
-            .push(format!("{}  {subject}", abbrev(c, 8)));
+            .push(format!("{}  {subject}{how}", abbrev(c, 8)));
     }
     Ok(found)
 }
@@ -328,10 +365,7 @@ fn to_adopt(authors: &[Author], adopt: &[String], keep: &[String]) -> Result<BTr
         header.push(String::new());
         let rows = vec![
             Row::new(vec!["Adopt them as yours".into()], Some("adopt".into())),
-            Row::new(
-                vec![format!("Keep {} as their author", a.name)],
-                Some("keep".into()),
-            ),
+            Row::new(vec!["Keep them as they are".into()], Some("keep".into())),
         ];
         let answer = choose(&header, rows, 0, None, "cancelled; nothing was changed")?;
         return Ok(if answer == "adopt" {
@@ -599,7 +633,7 @@ fn rewrite(
             .iter()
             .map(|p| new.get(p).cloned().unwrap_or_else(|| p.clone()))
             .collect();
-        let made = if !adopt.contains(&c.email) && mapped == c.parents {
+        let made = if !adopt.contains(&c.whose) && mapped == c.parents {
             c.oid.clone()
         } else {
             remade(repo, c, &c.tree, &mapped, adopt)?
@@ -610,7 +644,7 @@ fn rewrite(
 }
 
 /// `c` with this tree and these parents: the same message, author, and author date, but you, if
-/// adopted.
+/// adopted. You're its committer either way, as now.
 fn remade(
     repo: &Repo,
     c: &Commit,
@@ -619,7 +653,7 @@ fn remade(
     adopt: &BTreeSet<String>,
 ) -> Result<String> {
     let (mut env, message) = metadata(&repo.runner, &c.oid)?;
-    if adopt.contains(&c.email) {
+    if adopt.contains(&c.whose) {
         let (name, email) = me(repo)?;
         for (key, value) in env.iter_mut() {
             match key.as_str() {
@@ -897,7 +931,7 @@ pub fn integrate(repo: &Repo, args: &Args) -> Result<i32> {
     if !adopted.is_empty() {
         let mine = commits
             .iter()
-            .filter(|c| adopted.contains(&c.email) && !dropped.iter().any(|d| d.oid == c.oid))
+            .filter(|c| adopted.contains(&c.whose) && !dropped.iter().any(|d| d.oid == c.oid))
             .count();
         say!("        adopted {mine} of them as yours.");
     }
