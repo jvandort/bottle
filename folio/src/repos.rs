@@ -207,7 +207,7 @@ pub fn current(cwd: Option<&Path>) -> Result<Repo, String> {
     let toplevel = git(&["rev-parse", "--show-toplevel"], cwd)
         .map(PathBuf::from)
         .map_err(|_| "not in a git repo; folio works on the repo you're in".to_string())?;
-    Ok(Repo::new(name(&toplevel), toplevel))
+    Ok(Repo::new(name(&toplevel)?, toplevel))
 }
 
 /// Every repo folio has a directory for, wherever it's run.
@@ -233,9 +233,36 @@ pub fn known() -> Vec<Repo> {
         .collect()
 }
 
-/// The origin remote's repo name, else the directory's, as something a bottle may be named after.
-/// It's the name in the repo's key, so every Repo for a toplevel is made with it (see current).
-pub fn name(toplevel: &Path) -> String {
+/// The name folio already knows the toplevel by, else the origin remote's repo name, else the
+/// directory's, as something a bottle may be named after. It's the name in the repo's key, so every
+/// Repo for a toplevel is made with it (see current), and a repo keeps the name it was first
+/// remembered by. Adding or changing origin later would otherwise move it to a new, empty
+/// directory and lose its threads.
+pub fn name(toplevel: &Path) -> Result<String, String> {
+    Ok(remembered_name(toplevel)?.unwrap_or_else(|| fresh_name(toplevel)))
+}
+
+/// The name of the record folio has for the toplevel. Two records for one toplevel could only
+/// have been made before the name was kept, and either may have threads, so folio won't guess.
+fn remembered_name(toplevel: &Path) -> Result<Option<String>, String> {
+    let found: Vec<Repo> = known().into_iter().filter(|r| r.path == toplevel).collect();
+    match found.as_slice() {
+        [] => Ok(None),
+        [repo] => Ok(Some(repo.name.clone())),
+        _ => Err(format!(
+            "folio has more than one directory for {}, made under different names: {}. Keep the \
+             one you want and move the others' threads into it, or delete them",
+            toplevel.display(),
+            found
+                .iter()
+                .map(|r| r.directory().display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn fresh_name(toplevel: &Path) -> String {
     let from_origin = git(&["remote", "get-url", "origin"], Some(toplevel))
         .map(|url| name_from_url(&url))
         .unwrap_or_default();
@@ -547,6 +574,51 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_keeps_its_name_when_origin_comes_later() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let path = tempdir::repo(&tmp.path().join("video"));
+        let first = current(Some(&path)).unwrap();
+        assert_eq!(first.name, "video");
+        first.remember().unwrap();
+        fs::create_dir(first.directory().join("a-thread")).unwrap();
+        g(&[
+            "-C",
+            path.to_str().unwrap(),
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example/home-videos.git",
+        ]);
+        assert_eq!(current(Some(&path)).unwrap(), first);
+        assert_eq!(name(&path).unwrap(), "video");
+        // A record made under origin's name before the name was kept: folio won't guess.
+        let second = Repo::new("home-videos", &path);
+        second.remember().unwrap();
+        assert_eq!(
+            current(Some(&path)).unwrap_err(),
+            format!(
+                "folio has more than one directory for {}, made under different names: {}, {}. \
+                 Keep the one you want and move the others' threads into it, or delete them",
+                path.display(),
+                second.directory().display(),
+                first.directory().display()
+            )
+        );
+        // A repo folio hasn't remembered is still named after origin.
+        let other = tempdir::repo(&tmp.path().join("other"));
+        g(&[
+            "-C",
+            other.to_str().unwrap(),
+            "remote",
+            "add",
+            "origin",
+            "/srv/git/tools.git",
+        ]);
+        assert_eq!(current(Some(&other)).unwrap().name, "tools");
+    }
+
+    #[test]
     fn named_after_a_urls_last_segment() {
         for (url, name) in [
             ("https://github.com/example/project.git", "project"),
@@ -573,8 +645,11 @@ mod tests {
             "origin",
             "git@github.com:example/project.git",
         ]);
-        assert_eq!(name(&repo), "project");
-        assert_eq!(name(&tempdir::repo(&tmp.path().join("my-tool"))), "my-tool");
+        assert_eq!(name(&repo).unwrap(), "project");
+        assert_eq!(
+            name(&tempdir::repo(&tmp.path().join("my-tool"))).unwrap(),
+            "my-tool"
+        );
         // A clone of a path ending in .. (as the end-to-end test's is): the name current() gives,
         // so a bottle's repo has the key its thread's has.
         let clone = tempdir::repo(&tmp.path().join("clone"));
@@ -586,7 +661,7 @@ mod tests {
             "origin",
             "/src/folio/..",
         ]);
-        assert_eq!(name(&clone), "repo");
+        assert_eq!(name(&clone).unwrap(), "repo");
         assert_eq!(current(Some(&clone)).unwrap().name, "repo");
     }
 
