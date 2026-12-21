@@ -9,18 +9,18 @@ use super::{copy, fetch, run, step};
 use super::Result;
 
 /// libkrunfw's release the VMs boot. A new one is this, and the two sha256s below.
-pub(super) const VERSION: &str = "5.6.4";
+pub(super) const VERSION: &str = "5.6.5";
 
 /// That release, for each architecture: where it is, and its sha256. arm64's is the bundle built
 /// for macOS, whose kernel.c has the kernel. x86_64's is the library built for Linux, whose
 /// KERNEL_BUNDLE is the kernel and whose krunfw_get_kernel says where it goes.
 pub(super) const KERNEL_AARCH64: (&str, &str) = (
-    "https://github.com/containers/libkrunfw/releases/download/v5.6.4/libkrunfw-prebuilt-aarch64.tgz",
-    "db126ed9775e0f92fc910a90a8b7ff52bdf55644b5edc75977115f81603e48c9",
+    "https://github.com/containers/libkrunfw/releases/download/v5.6.5/libkrunfw-prebuilt-aarch64.tgz",
+    "fd3aa2e6364c3baf69dc402e6c7ab24c594b528fd935fbe81bb8a37d21d94c5b",
 );
 pub(super) const KERNEL_X86_64: (&str, &str) = (
-    "https://github.com/containers/libkrunfw/releases/download/v5.6.4/libkrunfw-x86_64.tgz",
-    "25a5554137dcc11dd71246627264f67539154ee783aa8450acfa79139e802e64",
+    "https://github.com/containers/libkrunfw/releases/download/v5.6.5/libkrunfw-x86_64.tgz",
+    "ae915f3502df65758455cb34e7f3fd6d8c96ecc64134d2984bd728db94a45649",
 );
 
 /// The kernel for `arch`, into `out`, by way of `cache`.

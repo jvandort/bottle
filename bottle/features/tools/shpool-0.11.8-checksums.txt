@@ -1,0 +1,2 @@
+2327fb5e599633812c3af83547f0e9aec58c816ccf1389c9fb54ef76df58cba9  shpool-aarch64-unknown-linux-gnu.tar.gz
+ce942671d5ee778dc99cbd2c2592192d9378bf71779eac704d775692ee4aeae6  shpool-x86_64-unknown-linux-gnu.tar.gz

@@ -4,10 +4,10 @@ set -eu
 # rustup-init from rustup's archive, checked against the checksums kept here
 # (the ones static.rust-lang.org publishes beside each, recorded when this
 # version was chosen), so a build doesn't trust what it downloads.
-version=1.29.3
+version=1.29.4
 case "$(dpkg --print-architecture)" in
-  arm64) target=aarch64-unknown-linux-gnu sha256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
-  amd64) target=x86_64-unknown-linux-gnu sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+  arm64) target=aarch64-unknown-linux-gnu sha256=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+  amd64) target=x86_64-unknown-linux-gnu sha256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
   *) echo "rust: rustup has no build for $(dpkg --print-architecture)" >&2; exit 1 ;;
 esac
 

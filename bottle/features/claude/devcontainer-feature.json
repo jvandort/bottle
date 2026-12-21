@@ -2,7 +2,7 @@
   "id": "claude",
   "version": "1.0.0",
   "name": "Claude Code",
-  "description": "Claude Code, from Anthropic's signed apt repository (stable channel), set up to start working straight away in a bottle, with its subscription token held by the host rather than the bottle, and a channel for messages between bottles' sessions.",
+  "description": "Claude Code, from Anthropic's signed apt repository (latest channel, where each release lands first), set up to start working straight away in a bottle, with its subscription token held by the host rather than the bottle, and a channel for messages between bottles' sessions.",
   "containerEnv": {
     "DISABLE_AUTOUPDATER": "1"
   },
@@ -77,8 +77,8 @@
       "apt": {
         "repositories": [
           {
-            "uri": "https://downloads.claude.ai/claude-code/apt/stable",
-            "suite": "stable",
+            "uri": "https://downloads.claude.ai/claude-code/apt/latest",
+            "suite": "latest",
             "components": [
               "main"
             ],
