@@ -1,5 +1,5 @@
 //! A real thread, end to end: made by folio, as you make one, on bottle-vm's machines, with folio
-//! serve answering what its machine routes to it; run in through `folio exec`, and bin/bottle for
+//! serve answering what its machine routes to it; run in through `folio exec`, and bin/bottle-vm for
 //! its machine. Only where bottle-vm can run VMs, a Mac, and only with `cargo xtask test
 //! --vm` (harness::real_bottle_vm).
 //!
@@ -48,9 +48,9 @@ impl EndToEnd {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// bin/bottle, for the thread's machine.
+    /// bin/bottle-vm, for the thread's machine.
     fn bottle(&self, args: &[&str]) -> Output {
-        Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/bottle"))
+        Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/bottle-vm"))
             .args(args)
             .envs(self.env.iter().cloned())
             .stdin(Stdio::null())

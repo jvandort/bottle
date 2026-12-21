@@ -348,7 +348,7 @@ the images built there, the machines and the HTTP cache; and folio keeps a
 bare mirror there of each repo its bottles use, in `~/.folio/git`, which your
 Mac pushes into as a drone is made, so its checkout borrows objects from the
 runner's disk. A drone's machine is its runner's bottle-vm's, by its own
-name there (`bottle ls` here lists only this machine's).
+name there (`bottle-vm ls` here lists only this machine's).
 
 A drone works as a local bottle does, with these differences:
 
@@ -566,7 +566,7 @@ what it needs beyond what it declares):
   (`context 45k / 200k (22%)`). Claude leaves your terminal's title alone, and
   attaching to a thread sets it to the thread's name. It also
   has a channel, `bottle-event`, an MCP server that brings events into a
-  running session (`bottle exec MACHINE -- bottle-event send -f FROM TEXT`, which
+  running session (`bottle-vm exec MACHINE -- bottle-event send -f FROM TEXT`, which
   waits until the session takes it) and gives the agent a `send` tool for
   messages to other bottles: folio serve delivers each one as an event whose `from`
   is an address for answering the sender, issued to the recipient and good
@@ -692,8 +692,8 @@ Each of its repos is checked out at a path of its own, any absolute path
 (folio's: the thread's repo at `/workspace`, its notes at `/notes`). Its objects are mounted read-only, so nothing is
 cloned and the bottle can't change the repo except by pushing to a remote
 it's served; a small repo's, such as folio's notes, are fetched instead, since
-each mount is one of the few devices a VM can have on x86_64. The first is its machine's workdir, where `bottle shell` and
-`bottle exec` start, and where an SSH login goes. What's checked out there is
+each mount is one of the few devices a VM can have on x86_64. The first is its machine's workdir, where `bottle-vm shell` and
+`bottle-vm exec` start, and where an SSH login goes. What's checked out there is
 a branch (the repo's, else origin's) or a commit, by default the origin
 remote's default branch, or, if there's no origin, whatever the repo has
 checked out.
@@ -770,7 +770,7 @@ use: no one else's. A refused
 connection is reset, and logged in the machine's `boot.log`. A bottle's names
 are looked up by the machine it runs on, with its resolver, as they're asked;
 a bottle has no UDP or IPv6. A machine starts with nothing but its name
-(`bottle start MACHINE` works without folio serve); what it routes to folio serve is
+(`bottle-vm start MACHINE` works without folio serve); what it routes to folio serve is
 refused while folio serve isn't running. folio serve logs one line per connection it
 serves, in `~/.folio/logs/serve.log` (`src/serve/`).
 
@@ -897,5 +897,5 @@ On a Mac, `cargo xtask test --vm` adds two that run real machines, on this check
 
 - `tests/krun_contract.rs`: what folio relies on bottle-vm for, asked as folio asks it.
   Run it after changing bottle-vm, the agent or libkrun.
-- `tests/end_to_end.rs`: a real thread, made and used through folio and `bin/bottle`, in its
+- `tests/end_to_end.rs`: a real thread, made and used through folio and `bin/bottle-vm`, in its
   own `BOTTLE_HOME` (`BOTTLE_E2E_HOME`, default `/tmp/bottle-e2e`).

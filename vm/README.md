@@ -54,8 +54,8 @@ folio configure --feature claude
 folio claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
 ```
 
-`bottle` itself is bottle-vm, which runs every bottle's VM, its *machine*: `bottle ls` lists
-this machine's (a thread's say which, as a label), and `bottle shell MACHINE` opens a shell in
+bottle-vm runs every bottle's VM, its *machine*: `bottle-vm ls` lists
+this machine's (a thread's say which, as a label), and `bottle-vm shell MACHINE` opens a shell in
 one. A runner's are its own bottle-vm's, which folio runs there.
 
 ## Prerequisites
@@ -73,34 +73,34 @@ bottle-vm is built for Linux too, x86_64 and arm64, static, so it runs on any
 distribution: what [folio](folio/README.md#runners) copies to a runner, the
 other machines it makes bottles on, where it's all there is of bottle. Your
 Mac builds Linux's in a Linux VM of its own bottle-vm, whenever it builds its
-own (in a checkout, `bin/bottle` does; the first time takes a while).
+own (in a checkout, `bin/bottle-vm` does; the first time takes a while).
 
 ## Commands
 
-`bottle` is bottle-vm: this machine's machines, by their names. Bottles -- a machine with a
+bottle-vm's commands take this machine's machines, by their names. Bottles -- a machine with a
 repo, served its remotes, its features and credentials -- are [folio](folio/README.md)'s, one for
 each thread (and its sidecar), as are credentials, features, `folio serve`, and runners: other
 machines, where folio runs their bottle-vm over ssh.
 
 | Command | |
 | --- | --- |
-| `bottle ls` / `status MACHINE` | List machines, and their state |
-| `bottle shell MACHINE` | Open a shell in a machine, at its workdir |
-| `bottle exec MACHINE` | Run one command in a machine |
-| `bottle cp SRC DST` | Copy into, out of, or between machines |
-| `bottle start` / `stop MACHINE` | Start or stop a machine |
-| `bottle create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as folio makes one |
+| `bottle-vm ls` / `status MACHINE` | List machines, and their state |
+| `bottle-vm shell MACHINE` | Open a shell in a machine, at its workdir |
+| `bottle-vm exec MACHINE` | Run one command in a machine |
+| `bottle-vm cp SRC DST` | Copy into, out of, or between machines |
+| `bottle-vm start` / `stop MACHINE` | Start or stop a machine |
+| `bottle-vm create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as folio makes one |
 
 <details>
 <summary><b>Full reference</b> — every command, its arguments and its rules.</summary>
 
-### `bottle shell MACHINE`
+### `bottle-vm shell MACHINE`
 
 Opens a login shell in the machine, at its workdir, as its user (a bottle's:
 its first repo, as `genie`), starting it if it's stopped and it has its
-network. `MACHINE` is its name as `bottle ls` has it.
+network. `MACHINE` is its name as `bottle-vm ls` has it.
 
-### `bottle exec MACHINE [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...`
+### `bottle-vm exec MACHINE [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...`
 
 Runs one command in the machine, as `shell` does, and exits with its status.
 Put `--` before the command if it takes options of its own; `-t` gives it a
@@ -111,7 +111,7 @@ bottle exec foo -- claude -p 'fix the failing test'
 bottle exec foo -- cat /workspace/report.json | jq .failures
 ```
 
-### `bottle cp SRC DST`
+### `bottle-vm cp SRC DST`
 
 Copies SRC, a file or a directory, to DST, as `cp -r` would: into DST if it's
 a directory, else as DST. `MACHINE:PATH` is a path in that machine (a relative
@@ -128,7 +128,7 @@ bottle cp ./fixtures foo:/workspace/src/test/
 bottle cp foo:build/libs/app.jar bar:
 ```
 
-### `bottle start MACHINE` / `bottle stop MACHINE`
+### `bottle-vm start MACHINE` / `bottle-vm stop MACHINE`
 
 Starts or stops a machine's VM, without folio: what its policy routes to
 folio serve is refused while it isn't running. Stopping keeps its disk.
@@ -144,7 +144,7 @@ PROXY protocol header saying where it was going and from which machine. A
 refused connection is reset, and logged in the machine's `boot.log`. A
 bottle's names are looked up by the machine it runs on, with its resolver, as
 they're asked; a bottle has no UDP or IPv6. A machine starts with nothing but
-its name: `bottle start MACHINE` needs nothing else, and what it routes is
+its name: `bottle-vm start MACHINE` needs nothing else, and what it routes is
 refused while nothing answers there.
 
 For the hosts its policy routes by name and caches over https, a machine's
@@ -212,14 +212,14 @@ repo's patches, `xtask/libkrun/*.patch`, until upstream has them. The
 workspace takes it from `.libkrun`, which `cargo xtask libkrun` makes (a clone,
 the patches applied by `git am`), and makes again when the pin or a patch
 changes; cargo can't load the workspace before it's there. `cargo xtask dist`
-and `cargo xtask test` make it first, as do `bin/bottle` and `bin/folio`. A
+and `cargo xtask test` make it first, as do `bin/bottle-vm` and `bin/folio`. A
 patch is worked on in `.libkrun`, a commit there, then written back with `git
 format-patch --zero-commit --no-signature -o ../xtask/libkrun v1.19.8`. Each
 patch is an upstream pull request's commit, ported to the release, its message
 naming the request: it goes when a release has it.
 
-`bin/bottle` and `bin/folio`, shell scripts, build bottle-vm from the
-checkout first when its sources have changed since it was (`libexec/bottle-build`:
+`bin/bottle-vm` and `bin/folio`, shell scripts, build bottle-vm from the
+checkout first when its sources have changed since it was (`libexec/bottle-vm-build`:
 a hash of their contents, `sha256sum`'s, against the one the last build left,
 then one `cargo xtask dist` for every distribution whose sources differ,
 which builds and copies only what's changed: this machine's and the ones

@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! running   the bottle is up: attach to it
-//! stopped   the VM stopped, its disk intact (a crash, a restart, `bottle stop`): start it, and the
+//! stopped   the VM stopped, its disk intact (a crash, a restart, `bottle-vm stop`): start it, and the
 //!           work is all there
 //! paused    no bottle, and a snapshot of it (see snapshots.rs): attaching resumes it in a new
 //!           bottle, made from the repo's spec as it is now

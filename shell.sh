@@ -2,7 +2,7 @@
 #
 #   source ~/src/bottle/shell.sh
 #
-# It's all there is to installing bottle, curate, and folio. It puts their bin/ on your PATH,
+# It's all there is to installing bottle-vm, curate, and folio. It puts their bin/ on your PATH,
 # and wraps folio in a function that lets its menu leave you in the directory you picked. A process
 # can't change its parent shell's directory, so folio writes the directory to $FOLIO_CD_FILE, and
 # the function moves your shell there once folio has gone. Nothing here runs folio, so a new shell

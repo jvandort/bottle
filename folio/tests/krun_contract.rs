@@ -244,7 +244,7 @@ impl Contract {
         self.run(&args, "")
     }
 
-    /// `argv` in the machine, as bottle runs a command for a caller (bottle exec), bytes in and out.
+    /// `argv` in the machine, as bottle-vm runs a command for a caller (bottle-vm exec), bytes in and out.
     fn bytes(&self, argv: &[&str], input: &[u8]) -> Output {
         let args = Contract::exec_args(&self.machine, argv, None, None, &[], false);
         let mut child = Command::new(&self.cli)

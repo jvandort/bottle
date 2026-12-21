@@ -1,6 +1,6 @@
 #!/bin/sh
 # The dev shim: folio from this checkout, with bottle-vm from it, each built first if its sources
-# have changed since it was (libexec/folio-build; libexec/bottle-build, with every runner's), unless
+# have changed since it was (libexec/folio-build; libexec/bottle-vm-build, with every runner's), unless
 # $FOLIO_CLI or $BOTTLE_VM names one.
 set -eu
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
@@ -11,7 +11,7 @@ while [ -L "$self" ]; do
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
 if [ -z "${BOTTLE_VM:-}" ]; then
-  "$root/libexec/bottle-build"
+  "$root/libexec/bottle-vm-build"
   export BOTTLE_VM="$root/target/dist/bottle-vm"
 fi
 if [ -n "${FOLIO_CLI:-}" ]; then

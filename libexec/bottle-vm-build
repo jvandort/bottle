@@ -7,7 +7,7 @@
 # build left beside it (.sources); a build is one `cargo xtask dist` for every one that's changed,
 # its progress on stderr, and leaves the hash once it's done.
 #
-#   bottle-build
+#   bottle-vm-build
 set -eu
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
 self=$0
@@ -31,7 +31,7 @@ case $(uname -s)/$(uname -m) in
     others="aarch64-unknown-linux-musl x86_64-unknown-linux-musl" ;;
   Linux/x86_64) own=x86_64-unknown-linux-musl; others=aarch64-unknown-linux-musl ;;
   Linux/aarch64) own=aarch64-unknown-linux-musl; others=x86_64-unknown-linux-musl ;;
-  *) echo "bottle-build: bottle-vm isn't built for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
+  *) echo "bottle-vm-build: bottle-vm isn't built for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
 esac
 # Those whose sources have changed since they were built, all in one `cargo xtask dist`: Linux's by
 # one cargo, which builds what they share once.

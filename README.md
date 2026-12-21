@@ -12,7 +12,7 @@ credentials.
 echo 'source /path/to/bottle/shell.sh' >> ~/.zshrc
 ```
 
-That puts `bottle`, `folio`, and `curate` on your `PATH`. It also wraps `folio`
+That puts `bottle-vm`, `folio`, and `curate` on your `PATH`. It also wraps `folio`
 in a shell function, so that folio can change the directory of your shell.
 
 ```sh

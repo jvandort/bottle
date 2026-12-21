@@ -26,7 +26,7 @@
 //! Restoring them gets back the exact checkouts and conversation; a pause loses only running
 //! processes. A restored checkout is then pointed at the new bottle's objects and remotes
 //! (repoint), which bottle says where they are: a snapshot from an older bottle had them elsewhere.
-//! Archives travel over `bottle exec`, never a mount. The scripts are POSIX sh, and `tar` either
+//! Archives travel over `bottle-vm exec`, never a mount. The scripts are POSIX sh, and `tar` either
 //! GNU's or BSD's.
 //!
 //! An archive is the agent's, made in a bottle it controls, so on this machine it's only ever

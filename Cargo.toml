@@ -50,7 +50,7 @@ tar = { version = "0.4", default-features = false }
 opt-level = 3
 
 # What `cargo xtask dist --release` builds with: smaller (no symbols; one unit, optimized across
-# crates), slower to build. The dev shims' distributions (libexec/bottle-build) are cargo's release
+# crates), slower to build. The dev shims' distributions (libexec/bottle-vm-build) are cargo's release
 # profile, unchanged, to build quickly.
 [profile.distribution]
 inherits = "release"

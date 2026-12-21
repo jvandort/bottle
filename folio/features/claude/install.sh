@@ -9,7 +9,7 @@ set -eu
 
 # The channel: bottle-event serve takes events into Claude's session, and gives
 # it a tool to send messages to other bottles; bottle-event send is how an event
-# gets in, run in the bottle by bottled, or by `bottle exec`. It needs jq,
+# gets in, run in the bottle by bottled, or by `bottle-vm exec`. It needs jq,
 # inotify-tools and curl; flock is util-linux, already in the base image.
 install -m 0755 bottle-event /usr/local/bin/bottle-event
 
