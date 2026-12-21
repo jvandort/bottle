@@ -7,13 +7,12 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::lanes::Lane;
 use crate::repos::Repo;
 use crate::serve::messages;
 use crate::snapshots;
 use crate::store::{self, Content};
 
-use super::checkouts::{archive_at, checkouts, lanes, paths, register_lanes};
+use super::checkouts::{Working, archive_at, checkouts, paths, register_lanes, working};
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
@@ -151,7 +150,7 @@ impl Take {
 fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), String> {
     let staging = store::staging(&directory(repo, &thread.name))?;
     let saved = (|| -> Result<(), String> {
-        // Each checkout's archive the snapshot before had: replaced, or else gone, so none is left
+        // What the snapshot before had for each checkout: replaced, or else gone, so nothing is left
         // from an older snapshot.
         let older: Vec<String> = store::current_slot(&directory(repo, &thread.name))
             .and_then(|slot| fs::read_dir(slot).ok())
@@ -159,7 +158,7 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
             .flatten()
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| snapshots::is_checkout_archive(name))
+            .filter(|name| snapshots::is_a_checkouts(name))
             .collect();
         let mut taken: Vec<(String, PathBuf)> = Vec::new();
         let ours = checkouts(repo, thread);
@@ -181,6 +180,11 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
             snapshots::check(&archive)?;
             taken.push((name.to_string(), archive));
         }
+        for one in working_in(engine, repo, thread)? {
+            let found = staging.join(&one.work);
+            engine.run_to_file(&thread.bottle, &how.sh(work_script(&one.path)), &found)?;
+            taken.push((one.work, found));
+        }
         let mut archived: Vec<(&str, Content)> = older
             .iter()
             .filter(|name| !taken.iter().any(|(t, _)| t == *name))
@@ -189,23 +193,26 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
         archived.extend(
             taken
                 .iter()
-                .map(|(name, archive)| (name.as_str(), Content::Move(archive.clone()))),
+                .map(|(name, file)| (name.as_str(), Content::Move(file.clone()))),
         );
         let claude = staging.join(snapshots::CLAUDE_ARCHIVE);
-        let work = staging.join(snapshots::WORK);
-        engine.run_to_file(
-            &thread.bottle,
-            &how.sh(work_script(&workdir(engine, repo, thread)?)),
-            &work,
-        )?;
         archive_claude(engine, thread, &claude, how)?;
         snapshots::check(&claude)?;
         archived.push((snapshots::CLAUDE_ARCHIVE, Content::Move(claude)));
-        archived.push((snapshots::WORK, Content::Move(work)));
         save(repo, thread, archived)
     })();
     let _ = fs::remove_dir_all(&staging);
     saved
+}
+
+/// The repos the thread works in, as its bottle has them: its own is the bottle's first mount, which
+/// a bottle made before may have elsewhere.
+fn working_in(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Working>, String> {
+    let mut all = working(repo, thread);
+    if let Some(own) = all.first_mut() {
+        own.path = workdir(engine, repo, thread)?;
+    }
+    Ok(all)
 }
 
 /// How many times Claude's archive is tried, and how long apart.
@@ -394,74 +401,81 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
 
 /// What deleting the thread would lose, for the user to read first.
 ///
-/// Branches in the lane that aren't on the user's branches or origin's, and work that never reached
-/// the lane: read from the bottle, which is started if it's stopped, or from a paused thread's
+/// In each repo it works in: branches in its lane that aren't on the user's branches or origin's, and
+/// work that never reached the lane, read from the bottle, which is started if it's stopped, or from a paused thread's
 /// snapshot.
 pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
     if thread.broker {
         return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
     }
     let mut lost = Vec::new();
-    for (path, lane) in lanes(repo, thread) {
-        lost.extend(
-            lane.unintegrated(&path)?
-                .into_iter()
-                .map(|branch| format!("{branch}: pushed, but not on your branches or origin's")),
-        );
+    for one in working(repo, thread) {
+        lost.extend(one.lane.unintegrated(&one.repo)?.into_iter().map(|branch| {
+            format!(
+                "{}: pushed, but not on your branches or origin's",
+                one.name(&branch)
+            )
+        }));
     }
     let state = state_of(engine, repo, thread)?;
     if state == State::Missing {
         return Ok(lost);
     }
-    let work = if state == State::Paused {
-        // As the bottle saw it at pause: the snapshot itself is never opened here (see
-        // snapshots.rs).
-        let path = snapshot(repo, thread).unwrap().join(snapshots::WORK);
-        fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?
-    } else {
-        // A bottle that can't say what's in it (one broken from inside, say) is no reason to keep it:
-        // that it couldn't is what's said to lose.
-        let asked = if state == State::Running {
-            Ok(())
-        } else {
-            engine.start(&thread.bottle)
+    if state == State::Paused {
+        lost.extend(unpushed_in_snapshot(repo, thread)?);
+        return Ok(lost);
+    }
+    // A bottle that can't say what's in it (one broken from inside, say) is no reason to keep it:
+    // that it couldn't is what's said to lose.
+    let asked = (|| {
+        if state != State::Running {
+            engine.start(&thread.bottle)?;
         }
-        .and_then(|()| {
-            engine.run(
-                &thread.bottle,
-                &sh(work_script(&workdir(engine, repo, thread)?)),
-                None,
-                true,
-            )
-        });
-        match asked {
-            Ok(out) => out.stdout,
-            Err(e) => {
-                crate::interrupt::check()?;
-                lost.push(format!(
-                    "whatever is in the bottle, which couldn't be asked what it has ({e})"
-                ));
-                return Ok(lost);
+        working_in(engine, repo, thread)?
+            .into_iter()
+            .map(|one| {
+                let script = sh(work_script(&one.path));
+                let found = engine.run(&thread.bottle, &script, None, true)?.stdout;
+                Ok((one, found))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })();
+    match asked {
+        Ok(found) => {
+            for (one, work) in found {
+                lost.extend(unpushed(&one, &work, "the bottle")?);
             }
         }
-    };
-    let place = if state == State::Paused {
-        "the snapshot"
-    } else {
-        "the bottle"
-    };
-    lost.extend(unpushed(repo, &thread.name, &work, place)?);
+        Err(e) => {
+            crate::interrupt::check()?;
+            lost.push(format!(
+                "whatever is in the bottle, which couldn't be asked what it has ({e})"
+            ));
+        }
+    }
     Ok(lost)
 }
 
-/// What `work` (work_script's, of a bottle of thread `name`'s) has that the lane doesn't: its
-/// branches never pushed, and its uncommitted changes, said to be in `place`.
-pub(super) fn unpushed(
-    repo: &Repo,
-    name: &str,
-    work: &str,
-    place: &str,
-) -> Result<Vec<String>, String> {
+/// What the thread's snapshot has, in each repo it works in, that its lane there doesn't: as the
+/// bottle saw it at pause, since the snapshot itself is never opened here (see snapshots.rs).
+pub(super) fn unpushed_in_snapshot(repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
+    let slot = snapshot(repo, thread).unwrap();
+    let mut lost = Vec::new();
+    for one in working(repo, thread) {
+        // A snapshot from before the thread had the repo has nothing of it.
+        if one.other && !slot.join(&one.archive).exists() {
+            continue;
+        }
+        let path = slot.join(&one.work);
+        let work = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        lost.extend(unpushed(&one, &work, "the snapshot")?);
+    }
+    Ok(lost)
+}
+
+/// What `work` (work_script's, of a checkout of `one`) has that the lane there doesn't: its branches
+/// never pushed, and its uncommitted changes, said to be in `place`.
+pub(super) fn unpushed(one: &Working, work: &str, place: &str) -> Result<Vec<String>, String> {
     let (mut tips, mut dirty) = (BTreeMap::new(), false);
     for line in work.lines() {
         let (branch, commit) = line.split_once('\t').unwrap_or((line, ""));
@@ -471,13 +485,19 @@ pub(super) fn unpushed(
             tips.insert(branch.to_string(), commit.to_string());
         }
     }
-    let mut lost: Vec<String> = Lane::of(name)
-        .unsaved(&repo.path, &tips)?
+    let mut lost: Vec<String> = one
+        .lane
+        .unsaved(&one.repo, &tips)?
         .into_iter()
-        .map(|branch| format!("{branch}: in {place}, never pushed"))
+        .map(|branch| format!("{}: in {place}, never pushed", one.name(&branch)))
         .collect();
     if dirty {
-        lost.push(format!("uncommitted changes in {place}"));
+        let changes = one.name("uncommitted changes");
+        lost.push(if one.other {
+            format!("{changes}, in {place}")
+        } else {
+            format!("{changes} in {place}")
+        });
     }
     Ok(lost)
 }

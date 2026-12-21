@@ -407,6 +407,24 @@ impl Bottle {
         self.home.join(self.key()).join(thread)
     }
 
+    /// Another repo, `tool`, that `thread` has from its next bottle on, at /repos/tool. Nothing
+    /// gives a thread one yet, so its record is told of it.
+    pub fn give_another_repo(&self, thread: &str) -> PathBuf {
+        let tool = self.tmp.join("tool");
+        let path = tool.to_str().unwrap();
+        self.git(&["init", "-q", "-b", "main", path]);
+        std::fs::write(tool.join("tool.txt"), "v1\n").unwrap();
+        self.git(&["-C", path, "add", "."]);
+        self.git(&["-C", path, "commit", "-q", "-m", "a tool"]);
+        let record = current_slot(&self.thread_dir(thread))
+            .expect("a thread record")
+            .join("thread.json");
+        let mut told = read_json(&record).unwrap();
+        told["repos"] = json!([{"path": "/repos/tool", "repo": tool}]);
+        write_json(&record, &told);
+        tool
+    }
+
     /// A thread's record.
     pub fn thread(&self, thread: &str) -> Value {
         let slot = current_slot(&self.thread_dir(thread)).expect("a thread record");

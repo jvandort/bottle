@@ -16,11 +16,12 @@ use serde_json::json;
 use crate::bottles::{State, USER};
 use crate::engine::Engine;
 use crate::repos::{self, Repo};
-use crate::{runner, runners, snapshots};
+use crate::{runner, runners};
 
-use super::pause::{resume, unpushed, work_script};
+use super::checkouts::working;
+use super::pause::{resume, unpushed, unpushed_in_snapshot, work_script};
 use super::state::states;
-use super::{Settings, Thread, directory, load, save, snapshot, snapshot_taken};
+use super::{Settings, Thread, directory, load, save, snapshot_taken};
 
 /// What taking a thread over throws away, for the user to read before agreeing.
 pub struct Takeover {
@@ -57,13 +58,11 @@ pub fn takeover_plan(
     let Some(taken) = snapshot_taken(repo, thread) else {
         return Ok(None);
     };
-    let path = snapshot(repo, thread).unwrap().join(snapshots::WORK);
-    let work = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(Takeover {
         runner: place,
         state,
         taken,
-        unpushed: unpushed(repo, &thread.name, &work, "the snapshot")?,
+        unpushed: unpushed_in_snapshot(repo, thread)?,
     }))
 }
 
@@ -149,17 +148,29 @@ pub fn clear_left(name: &str) -> Result<(), String> {
                     );
                     continue;
                 }
-                let workdir = about["workdir"].as_str().unwrap_or("/workspace");
-                let work = on.start(&machine).and_then(|()| {
-                    on.exec(
-                        &machine,
-                        &["sh".into(), "-c".into(), work_script(workdir)],
-                        Some(USER),
-                        None,
-                    )
+                // The thread still has every repo it had then, as its record keeps them. One it's
+                // had since isn't in the machine, which then says nothing of it.
+                let mut all = working(repo, thread);
+                if let (Some(own), Some(workdir)) = (all.first_mut(), about["workdir"].as_str()) {
+                    own.path = workdir.into();
+                }
+                let asked = on.start(&machine).and_then(|()| {
+                    all.into_iter()
+                        .map(|one| {
+                            let script = ["sh".into(), "-c".into(), work_script(&one.path)];
+                            let work = on.exec(&machine, &script, Some(USER), None)?;
+                            Ok((one, work))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
                 });
-                match work {
-                    Ok(work) => unpushed(repo, &thread.name, &work, &place)?,
+                match asked {
+                    Ok(found) => {
+                        let mut lost = Vec::new();
+                        for (one, work) in found {
+                            lost.extend(unpushed(&one, &work, &place)?);
+                        }
+                        lost
+                    }
                     Err(e) => vec![format!("whatever is in it, which couldn't be asked ({e})")],
                 }
             }

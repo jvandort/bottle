@@ -100,15 +100,65 @@ pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<St
     Ok((mounts, kept))
 }
 
-/// The thread's lanes, each with the repo it's in: one in each repo it works in, none for the
-/// broker. Not its lanes in the stores of notes it shares, which notes.rs has.
-pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
+/// A repo the thread works in, with its lane there, and where a snapshot has what it's to lose.
+#[derive(Debug, PartialEq)]
+pub(super) struct Working {
+    /// Where it's checked out in the bottle.
+    pub path: String,
+    /// Where it is here.
+    pub repo: PathBuf,
+    pub lane: Lane,
+    /// Its archive's name in a snapshot, and that of the work found in it (pause::work_script).
+    pub archive: String,
+    pub work: String,
+    /// Whether it's another repo than the thread's own.
+    pub other: bool,
+}
+
+impl Working {
+    /// `what` of this repo's, for the user to read: as it is in the thread's own repo, and said to
+    /// be in another's checkout.
+    pub fn name(&self, what: &str) -> String {
+        if self.other {
+            format!("{what} in {}", self.path)
+        } else {
+            what.into()
+        }
+    }
+}
+
+/// The repos the thread works in, its own first; none for the broker. Not the stores of notes it
+/// shares, whose lanes notes.rs has.
+pub(super) fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
     checkouts(repo, thread)
         .into_iter()
         .filter_map(|c| match c.of {
-            Of::Work { repo, lane, .. } => Some((repo, lane)),
+            Of::Work { repo, lane, .. } => {
+                let other = c.path != WORKSPACE;
+                Some(Working {
+                    // The thread's own keeps the name snapshots have always had.
+                    work: if other {
+                        snapshots::work_name(&c.path)
+                    } else {
+                        snapshots::WORK.into()
+                    },
+                    path: c.path,
+                    repo,
+                    lane,
+                    archive: c.archive,
+                    other,
+                })
+            }
             _ => None,
         })
+        .collect()
+}
+
+/// The thread's lanes, each with the repo it's in: one in each repo it works in.
+pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
+    working(repo, thread)
+        .into_iter()
+        .map(|w| (w.repo, w.lane))
         .collect()
 }
 
@@ -267,6 +317,14 @@ mod tests {
                 (PathBuf::from("/src/app"), Lane::of("fix-it")),
                 (PathBuf::from("/src/tool"), lane)
             ]
+        );
+        let [own, tool] = &working(&repo, &thread)[..] else {
+            panic!("it works in two repos")
+        };
+        assert_eq!((own.work.as_str(), &*own.name("x")), ("work.txt", "x"));
+        assert_eq!(
+            (tool.work.as_str(), &*tool.name("x")),
+            ("work-repos-tool.txt", "x in /repos/tool")
         );
     }
 

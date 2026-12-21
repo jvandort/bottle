@@ -34,8 +34,9 @@
 //! copied, and read through to check it's whole: never unpacked, and never run git in. A repo's own
 //! config can make git run commands (`core.fsmonitor`, a filter driver), so git run on the agent's
 //! `.git` here would be running the agent's commands outside the sandbox. What bottle needs to know
-//! about a paused thread's workspace -- what in it was never pushed -- it records in the bottle at
-//! pause, as `work.txt`.
+//! about a paused thread's checkouts of the repos it works in -- what in them was never pushed -- it
+//! records in the bottle at pause, as `work.txt` for /workspace, and by its path for another repo's
+//! (`work-repos-app.txt` for /repos/app).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -49,6 +50,8 @@ pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
 const ARCHIVE: &str = ".tar.gz";
 /// The workspace's branches and whether it had changes, as the bottle saw them at pause.
 pub const WORK: &str = "work.txt";
+/// What the name of the same of another repo's checkout begins with.
+const OTHER_WORK: &str = "work-";
 
 /// The name of the archive of the checkout at `path` in a bottle: its path without the leading /,
 /// each further / a -. So /workspace's is workspace.tar.gz, and /repos/app's repos-app.tar.gz.
@@ -59,9 +62,19 @@ pub fn archive_name(path: &str) -> String {
     )
 }
 
-/// Whether `name`, a file in a thread's slot, is a checkout's archive: any archive but Claude's.
-pub fn is_checkout_archive(name: &str) -> bool {
-    name.ends_with(ARCHIVE) && name != CLAUDE_ARCHIVE
+/// The name of the work found in the checkout at `path` of a repo beside the thread's own, whose is
+/// WORK: /repos/app's is work-repos-app.txt.
+pub fn work_name(path: &str) -> String {
+    format!(
+        "{OTHER_WORK}{}.txt",
+        path.trim_start_matches('/').replace('/', "-")
+    )
+}
+
+/// Whether `name`, a file in a thread's slot, is there for one checkout, and goes when the thread
+/// no longer has it: any archive but Claude's, or the work found in another repo's.
+pub fn is_a_checkouts(name: &str) -> bool {
+    (name.ends_with(ARCHIVE) && name != CLAUDE_ARCHIVE) || name.starts_with(OTHER_WORK)
 }
 
 /// ~/.claude's files that are only cache, and CLAUDE.md: a link to the ~/BOTTLE.md that every
@@ -248,12 +261,14 @@ mod tests {
     }
 
     #[test]
-    fn every_archive_in_a_slot_but_claudes_is_a_checkouts() {
-        assert!(is_checkout_archive("workspace.tar.gz"));
-        assert!(is_checkout_archive("repos-app.tar.gz"));
-        assert!(!is_checkout_archive(CLAUDE_ARCHIVE));
-        assert!(!is_checkout_archive(WORK));
-        assert!(!is_checkout_archive("thread.json"));
+    fn every_archive_in_a_slot_but_claudes_is_a_checkouts_and_so_is_other_repos_work() {
+        assert_eq!(work_name("/repos/app"), "work-repos-app.txt");
+        assert!(is_a_checkouts("workspace.tar.gz"));
+        assert!(is_a_checkouts("repos-app.tar.gz"));
+        assert!(is_a_checkouts(&work_name("/repos/app")));
+        assert!(!is_a_checkouts(CLAUDE_ARCHIVE));
+        assert!(!is_a_checkouts(WORK));
+        assert!(!is_a_checkouts("thread.json"));
     }
 
     #[test]

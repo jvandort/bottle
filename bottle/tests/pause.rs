@@ -278,7 +278,7 @@ fn a_snapshot_from_before_resumes_as_it_was() {
 }
 
 #[test]
-fn the_next_snapshot_drops_an_archive_of_a_checkout_the_thread_no_longer_has() {
+fn the_next_snapshot_drops_what_was_kept_of_a_checkout_the_thread_no_longer_has() {
     let f = started();
     f.ok(&["pause", "fix-it"]);
     // As an older snapshot of a thread with another checkout, since taken away, would have it.
@@ -287,6 +287,7 @@ fn the_next_snapshot_drops_an_archive_of_a_checkout_the_thread_no_longer_has() {
         slot(&f).join("repos-gone.tar.gz"),
     )
     .unwrap();
+    fs::write(slot(&f).join("work-repos-gone.txt"), "").unwrap();
     f.ok(&["shell", "fix-it"]);
     f.ok(&["pause", "fix-it"]);
     assert_eq!(names(&slot(&f)), names_of(&SNAPSHOT, "thread.json"));
@@ -296,16 +297,8 @@ fn the_next_snapshot_drops_an_archive_of_a_checkout_the_thread_no_longer_has() {
 fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_its_own() {
     let f = started();
     f.ok(&["pause", "fix-it"]);
-    let tool = f.tmp.join("tool");
-    f.git(&["init", "-q", "-b", "main", tool.to_str().unwrap()]);
-    fs::write(tool.join("tool.txt"), "v1\n").unwrap();
-    git_in(&tool, &["add", "."]);
-    f.git(&["-C", tool.to_str().unwrap(), "commit", "-q", "-m", "a tool"]);
-    // Nothing gives a thread another repo yet, so its record is told of one.
-    let record = slot(&f).join("thread.json");
-    let mut thread = read_json(&record).unwrap();
-    thread["repos"] = json!([{"path": "/repos/tool", "repo": tool}]);
-    write_json(&record, &thread);
+    let tool = f.give_another_repo("fix-it");
+    let repos = f.thread("fix-it")["repos"].clone();
     // A bottle made of it has it, and your repo there has a remote for the thread's lane.
     f.ok(&["shell", "fix-it"]);
     let checkout = f.there("fix-it").join("repos/tool");
@@ -319,10 +312,7 @@ fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_
     fs::write(checkout.join("new.txt"), "never committed\n").unwrap();
     f.ok(&["pause", "fix-it"]);
     assert!(slot(&f).join("repos-tool.tar.gz").exists());
-    assert_eq!(
-        read_json(&slot(&f).join("thread.json")).unwrap()["repos"],
-        thread["repos"]
-    );
+    assert_eq!(f.thread("fix-it")["repos"], repos);
     f.ok(&["shell", "fix-it"]);
     assert_eq!(
         fs::read_to_string(checkout.join("new.txt")).unwrap(),
@@ -347,6 +337,66 @@ fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_
     assert_eq!(
         git_in(&tool, &["for-each-ref", "refs/namespaces/"]).trim(),
         ""
+    );
+}
+
+#[test]
+fn deleting_a_thread_says_what_would_be_lost_in_each_repo_it_works_in() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let tool = f.give_another_repo("fix-it");
+    let loses = || {
+        let (code, out) = f.on_terminal(
+            &["delete", "fix-it"],
+            &[(b"Type fix-it to delete it: ", b"no\r")],
+        );
+        assert_eq!(code, 1, "{out}");
+        let lines = out.lines().skip_while(|l| !l.starts_with("Deleting"));
+        lines
+            .take_while(|l| !l.starts_with("Type"))
+            .map(|l| l.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    // Its snapshot is from before it had the repo, so it has nothing of it to lose.
+    let nothing = ["Deleting fix-it loses nothing that isn't on your branches or origin's."];
+    assert_eq!(loses(), nothing);
+    f.ok(&["shell", "fix-it"]);
+    assert_eq!(loses(), nothing);
+
+    // In the other repo alone: a branch pushed to its lane there, one never pushed, and a draft.
+    let checkout = f.there("fix-it").join("repos/tool");
+    git_in(&checkout, &["switch", "-q", "-c", "genie/local"]);
+    f.commit(&checkout, "never pushed");
+    fs::write(checkout.join("draft.txt"), "draft\n").unwrap();
+    git_in(&tool, &["switch", "-q", "-c", "theirs"]);
+    let pushed = f.commit(&tool, "pushed");
+    git_in(&tool, &["switch", "-q", "main"]);
+    git_in(&tool, &["branch", "-q", "-D", "theirs"]);
+    let out = format!("refs/namespaces/{}-fix-it-out/refs/heads/genie/x", f.key());
+    git_in(&tool, &["update-ref", &out, &pushed]);
+    let lost = |place: &str| {
+        [
+            "Deleting fix-it loses:".to_string(),
+            "genie/x in /repos/tool: pushed, but not on your branches or origin's".into(),
+            format!("genie/local in /repos/tool: in {place}, never pushed"),
+            format!("uncommitted changes in /repos/tool, in {place}"),
+        ]
+    };
+    assert_eq!(loses(), lost("the bottle"));
+    f.ok(&["pause", "fix-it"]);
+    assert!(slot(&f).join("work-repos-tool.txt").exists());
+    assert_eq!(loses(), lost("the snapshot"));
+    // Once its lane there has the branch, it isn't lost with the bottle.
+    f.ok(&["shell", "fix-it"]);
+    let tip = git_in(&checkout, &["rev-parse", "HEAD"]);
+    git_in(
+        &tool,
+        &["fetch", "-q", checkout.to_str().unwrap(), "genie/local"],
+    );
+    git_in(&tool, &["update-ref", &out, tip.trim()]);
+    assert_eq!(
+        loses()[1..],
+        [lost("the bottle")[1].clone(), lost("the bottle")[3].clone()]
     );
 }
 

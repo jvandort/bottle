@@ -386,6 +386,37 @@ fn whats_left_is_kept_unless_agreed_and_asked_about_again() {
 }
 
 #[test]
+fn a_takeover_and_whats_left_say_what_another_repo_has_too() {
+    let d = Drone::new();
+    d.f.ok(&["pause", "t"]);
+    d.f.give_another_repo("t");
+    d.f.ok(&["shell", "t"]);
+    let there = d.box_.workspace("t").with_file_name("repos").join("tool");
+    std::fs::write(there.join("draft.txt"), "draft\n").unwrap();
+    d.f.ok(&["pause", "t"]);
+    d.f.ok(&["shell", "t"]);
+    d.box_.power(false);
+    let (code, out) =
+        d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("  uncommitted changes in /repos/tool, in the snapshot"),
+        "{out}"
+    );
+    d.box_.power(true);
+    let (code, out) =
+        d.f.on_terminal(&["runner", "attach", "box"], &[(b"[y/N] ", b"n\r")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&format!(
+            "  uncommitted changes in /repos/tool, in {}, left on box",
+            d.machine
+        )),
+        "{out}"
+    );
+}
+
+#[test]
 fn one_whose_thread_isnt_found_is_asked_about_as_that() {
     let d = taken_over();
     d.f.ok(&["delete", "t", "--yes"]);
