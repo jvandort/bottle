@@ -12,7 +12,7 @@ credentials.
 echo 'source /path/to/bottle/shell.sh' >> ~/.zshrc
 ```
 
-That puts `bottle`, `curate`, and `bottle-vm` on your `PATH`. It also wraps `bottle`
+That puts `bottle` and `curate` on your `PATH`. It also wraps `bottle`
 in a shell function, so that bottle can change the directory of your shell.
 
 ```sh

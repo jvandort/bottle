@@ -3,7 +3,7 @@
 //! there, under a lock, and points each machine's config at the stages' new place. It won't while
 //! a machine runs from the old place: a running VM reopens its sockets, its CA and the HTTP cache
 //! by their paths. Until then it refuses every command but a VM's own. With $BOTTLE_VM_HOME set it
-//! moves nothing, so `BOTTLE_VM_HOME=~/.bottle bottle-vm stop NAME` stops one at the old place.
+//! moves nothing, so `BOTTLE_VM_HOME=~/.bottle bottle vm stop NAME` stops one at the old place.
 
 use std::fs;
 use std::io;
@@ -43,7 +43,7 @@ fn relocate_from(old: &Path, new: &Path) -> Result<(), String> {
     if !running.is_empty() {
         return Err(format!(
             "bottle-vm's store moves from {} to {}, which it can't while {} {} running from there. \
-             Stop {} with `BOTTLE_VM_HOME={} bottle-vm stop NAME` first",
+             Stop {} with `BOTTLE_VM_HOME={} bottle vm stop NAME` first",
             old.display(),
             new.display(),
             running.join(", "),
@@ -191,7 +191,7 @@ mod tests {
         let refused = relocate_from(&old, &new).unwrap_err();
         assert!(refused.contains("while m is running"), "{refused}");
         assert!(refused.contains(&format!(
-            "BOTTLE_VM_HOME={} bottle-vm stop NAME",
+            "BOTTLE_VM_HOME={} bottle vm stop NAME",
             old.display()
         )));
         assert!(old.join("krun/machines/m").exists());

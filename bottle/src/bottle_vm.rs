@@ -32,12 +32,27 @@ pub enum Cli {
     },
 }
 
-/// bottle-vm here: $BOTTLE_VM's, else the one on PATH.
+/// bottle-vm here: $BOTTLE_VM's, else the one beside this program (a distribution's), else the
+/// one on PATH.
 pub fn binary() -> String {
-    std::env::var("BOTTLE_VM")
+    if let Some(given) = std::env::var("BOTTLE_VM").ok().filter(|b| !b.is_empty()) {
+        return given;
+    }
+    std::env::current_exe()
         .ok()
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "bottle-vm".into())
+        .map(|me| me.with_file_name("bottle-vm"))
+        .filter(|beside| beside.is_file())
+        .map_or_else(|| "bottle-vm".into(), |beside| beside.display().to_string())
+}
+
+/// `bottle vm ARGS...`: bottle-vm here, run with `args` in this process's place, so its terminal,
+/// signals and exit status are its own.
+pub fn exec_here(args: Vec<String>) -> std::process::ExitCode {
+    use std::os::unix::process::CommandExt;
+    let binary = binary();
+    let error = std::process::Command::new(&binary).args(args).exec();
+    eprintln!("bottle: error: {binary}: {error}");
+    std::process::ExitCode::from(crate::FAILED)
 }
 
 /// This program, as a command line names it: $BOTTLE_CLI, if it's set, else the one running.

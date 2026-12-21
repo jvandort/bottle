@@ -54,9 +54,10 @@ bottle configure --feature claude
 bottle claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
 ```
 
-bottle-vm runs every bottle's VM, its *machine*: `bottle-vm ls` lists
-this machine's (a thread's say which, as a label), and `bottle-vm shell MACHINE` opens a shell in
-one. A runner's are its own bottle-vm's, which bottle runs there.
+bottle-vm runs every bottle's VM, its *machine*. You reach it through bottle, as `bottle vm`.
+`bottle vm ls` lists this machine's machines (a thread's say which, as a label), and
+`bottle vm shell MACHINE` opens a shell in one. A runner's are its own bottle-vm's, which bottle
+runs there.
 
 ## Prerequisites
 
@@ -84,34 +85,34 @@ machines, where bottle runs their bottle-vm over ssh.
 
 | Command | |
 | --- | --- |
-| `bottle-vm ls` / `status MACHINE` | List machines, and their state |
-| `bottle-vm shell MACHINE` | Open a shell in a machine, at its workdir |
-| `bottle-vm exec MACHINE` | Run one command in a machine |
-| `bottle-vm cp SRC DST` | Copy into, out of, or between machines |
-| `bottle-vm start` / `stop MACHINE` | Start or stop a machine |
-| `bottle-vm create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as bottle makes one |
+| `bottle vm ls` / `status MACHINE` | List machines, and their state |
+| `bottle vm shell MACHINE` | Open a shell in a machine, at its workdir |
+| `bottle vm exec MACHINE` | Run one command in a machine |
+| `bottle vm cp SRC DST` | Copy into, out of, or between machines |
+| `bottle vm start` / `stop MACHINE` | Start or stop a machine |
+| `bottle vm create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as bottle makes one |
 
 <details>
 <summary><b>Full reference</b> — every command, its arguments and its rules.</summary>
 
-### `bottle-vm shell MACHINE`
+### `bottle vm shell MACHINE`
 
 Opens a login shell in the machine, at its workdir, as its user (a bottle's:
 its first repo, as `genie`), starting it if it's stopped and it has its
-network. `MACHINE` is its name as `bottle-vm ls` has it.
+network. `MACHINE` is its name as `bottle vm ls` has it.
 
-### `bottle-vm exec MACHINE [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...`
+### `bottle vm exec MACHINE [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...`
 
 Runs one command in the machine, as `shell` does, and exits with its status.
 Put `--` before the command if it takes options of its own; `-t` gives it a
 terminal.
 
 ```sh
-bottle-vm exec foo -- claude -p 'fix the failing test'
-bottle-vm exec foo -- cat /workspace/report.json | jq .failures
+bottle vm exec foo -- claude -p 'fix the failing test'
+bottle vm exec foo -- cat /workspace/report.json | jq .failures
 ```
 
-### `bottle-vm cp SRC DST`
+### `bottle vm cp SRC DST`
 
 Copies SRC, a file or a directory, to DST, as `cp -r` would: into DST if it's
 a directory, else as DST. `MACHINE:PATH` is a path in that machine (a relative
@@ -123,12 +124,12 @@ unpacked, here. Either way it's unpacked beside DST first, so a copy that
 fails leaves DST as it was.
 
 ```sh
-bottle-vm cp foo:build/reports/tests .
-bottle-vm cp ./fixtures foo:/workspace/src/test/
-bottle-vm cp foo:build/libs/app.jar bar:
+bottle vm cp foo:build/reports/tests .
+bottle vm cp ./fixtures foo:/workspace/src/test/
+bottle vm cp foo:build/libs/app.jar bar:
 ```
 
-### `bottle-vm start MACHINE` / `bottle-vm stop MACHINE`
+### `bottle vm start MACHINE` / `bottle vm stop MACHINE`
 
 Starts or stops a machine's VM, without bottle: what its policy routes to
 bottle serve is refused while it isn't running. Stopping keeps its disk.
@@ -144,7 +145,7 @@ PROXY protocol header saying where it was going and from which machine. A
 refused connection is reset, and logged in the machine's `boot.log`. A
 bottle's names are looked up by the machine it runs on, with its resolver, as
 they're asked; a bottle has no UDP or IPv6. A machine starts with nothing but
-its name: `bottle-vm start MACHINE` needs nothing else, and what it routes is
+its name: `bottle vm start MACHINE` needs nothing else, and what it routes is
 refused while nothing answers there.
 
 For the hosts its policy routes by name and caches over https, a machine's

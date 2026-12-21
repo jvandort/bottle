@@ -2,11 +2,11 @@
 #
 #   source ~/src/bottle/shell.sh
 #
-# It's all there is to installing bottle, curate, and bottle-vm. It puts their bin/ on your PATH,
-# and wraps bottle in a function that lets its menu leave you in the directory you picked. A process
-# can't change its parent shell's directory, so bottle writes the directory to $BOTTLE_CD_FILE, and
-# the function moves your shell there once bottle has gone. Nothing here runs bottle, so a new shell
-# starts as fast as ever, and `git pull` updates it.
+# It's all there is to installing bottle and curate (bottle-vm is `bottle vm`). It puts their bin/
+# on your PATH, and wraps bottle in a function that lets its menu leave you in the directory you
+# picked. A process can't change its parent shell's directory, so bottle writes the directory to
+# $BOTTLE_CD_FILE, and the function moves your shell there once bottle has gone. Nothing here runs
+# bottle, so a new shell starts as fast as ever, and `git pull` updates it.
 
 # The checkout's bin/, beside this file, from the path this file was sourced by: bash says it in
 # BASH_SOURCE, zsh in %x (in an eval, as bash can't read zsh's syntax).

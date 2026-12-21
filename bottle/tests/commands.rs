@@ -218,3 +218,22 @@ fn stopping_one_waits_till_its_gone() {
     assert_eq!(asked(&calls), ["shutdown", "closed", "closed"]);
     assert!(!home.0.join("serve.sock").exists());
 }
+
+#[test]
+fn bottle_vm_is_bottle_vm_with_its_arguments_and_exit_status() {
+    let home = Home::new("v");
+    let vm = home.0.join("vm");
+    fs::write(&vm, "#!/bin/sh\necho \"$@\"\necho to stderr >&2\nexit 3\n").unwrap();
+    fs::set_permissions(&vm, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(BOTTLE)
+        .args(["vm", "exec", "m", "-t", "--", "ls", "--help"])
+        .env("BOTTLE_HOME", &home.0)
+        .env("BOTTLE_VM", &vm)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        said(&out),
+        ("exec m -t -- ls --help\n".into(), "to stderr\n".into())
+    );
+}

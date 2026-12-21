@@ -36,6 +36,14 @@ pub fn main(args: Vec<String>) -> ExitCode {
         Ok(matches) => matches,
         Err(e) => e.exit(),
     };
+    // bottle-vm's, as they are: nothing of bottle's runs first.
+    if let Some(("vm", sub)) = matches.subcommand() {
+        let args = sub
+            .get_many::<String>("arguments")
+            .map(|a| a.cloned().collect())
+            .unwrap_or_default();
+        return crate::bottle_vm::exec_here(args);
+    }
     // Runners' commands are runner.rs's, and so are their signals: a forward ends on SIGTERM.
     if matches.subcommand_name() != Some("runner") {
         crate::interrupt::install();

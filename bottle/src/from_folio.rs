@@ -84,7 +84,7 @@ fn blocked(old: &Path) -> Result<(), String> {
         return Err(format!(
             "folio's home, {}, moves to bottle's, which it can't while bottle-vm has machines that may \
              use it: {}. Pause every thread with the folio that made them first, or delete the \
-             machines with `bottle-vm delete NAME`",
+             machines with `bottle vm delete NAME`",
             old.display(),
             names.join(", ")
         ));

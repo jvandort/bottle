@@ -1,5 +1,5 @@
 //! A real thread, end to end: made by bottle, as you make one, on bottle-vm's machines, with bottle
-//! serve answering what its machine routes to it; run in through `bottle exec`, and bin/bottle-vm for
+//! serve answering what its machine routes to it; run in through `bottle exec`, and `bottle vm` for
 //! its machine. Only where bottle-vm can run VMs, a Mac, and only with `cargo xtask test
 //! --vm` (harness::real_bottle_vm).
 //!
@@ -48,9 +48,10 @@ impl EndToEnd {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// bin/bottle-vm, for the thread's machine.
+    /// `bottle vm`, for the thread's machine.
     fn bottle_vm(&self, args: &[&str]) -> Output {
-        Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/bottle-vm"))
+        Command::new(harness::BOTTLE)
+            .arg("vm")
             .args(args)
             .envs(self.env.iter().cloned())
             .stdin(Stdio::null())
