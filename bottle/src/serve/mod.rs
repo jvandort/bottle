@@ -623,6 +623,32 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
+/// Once its control socket is gone or another's, nobody can reach this bottle serve to stop it, so
+/// it exits: its home was deleted (a test's, when the test that started it is done), or another
+/// took its place. It exits at once, without its wind-up, which would delete the service sockets
+/// that may be the other one's now.
+fn orphaned_exits(control: PathBuf) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: fs::Metadata| (m.dev(), m.ino());
+    let bound = id(fs::symlink_metadata(&control)?);
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            let now = fs::symlink_metadata(&control).map(id);
+            if now.as_ref().ok() != Some(&bound) {
+                log!(
+                    "bottle.daemon",
+                    "bottle serve {}: {} is gone or another's; exiting",
+                    std::process::id(),
+                    control.display()
+                );
+                std::process::exit(0);
+            }
+        }
+    });
+    Ok(())
+}
+
 fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io::Result<()> {
     log!("bottle.daemon", "open files: up to {}", raise_open_files());
     if control.exists() {
@@ -701,6 +727,7 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
         std::process::id(),
         control.display()
     );
+    orphaned_exits(control.clone())?;
     let mut winding = None;
     for stream in listener.incoming() {
         if server.done.load(Ordering::SeqCst) {

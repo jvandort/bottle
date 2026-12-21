@@ -360,6 +360,26 @@ fn its_control_socket_says_its_code_binds_restores_and_shuts_it_down() {
 }
 
 #[test]
+fn it_exits_once_its_control_socket_is_gone_or_anothers() {
+    // Gone, as when its home is deleted: a test's, once the test that started it is done.
+    let mut gone = Serve::start("g", &[], json!([]));
+    fs::remove_file(gone.dir.join("serve.sock")).unwrap();
+    assert!(gone.exits(), "its log:\n{}", gone.log());
+    assert!(
+        gone.log().contains("is gone or another's; exiting"),
+        "{}",
+        gone.log()
+    );
+    // Another's: its services' sockets are left to that one.
+    let mut replaced = Serve::start("r", &[], json!([]));
+    let control = replaced.dir.join("serve.sock");
+    fs::remove_file(&control).unwrap();
+    let _other = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    assert!(replaced.exits(), "its log:\n{}", replaced.log());
+    assert!(replaced.dir.join("s/git.sock").exists());
+}
+
+#[test]
 fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() {
     let dir = PathBuf::from(format!("/tmp/fsmsg{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
