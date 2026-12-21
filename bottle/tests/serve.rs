@@ -15,6 +15,10 @@ use harness::{Serve, bind};
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        // Never with the config of whoever runs the tests: theirs could sign a commit, and ask
+        // their SSH agent or gpg to.
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .arg("-C")
         .arg(dir)
         .args(args)

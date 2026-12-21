@@ -487,8 +487,13 @@ fn proposes_file(store: &Path, namespace: &str, branch: &str, file: &str) -> Str
             .arg(store)
             .args(args)
             .env("GIT_INDEX_FILE", &index)
+            // Never with the config of whoever runs the tests: theirs could sign the commit.
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "genie")
             .env("GIT_AUTHOR_EMAIL", "genie@bottle.host")
+            .env("GIT_COMMITTER_NAME", "genie")
+            .env("GIT_COMMITTER_EMAIL", "genie@bottle.host")
             .output()
             .unwrap();
         assert!(out.status.success(), "{args:?}");
