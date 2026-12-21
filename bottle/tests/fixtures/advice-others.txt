@@ -1,0 +1,18 @@
+
+## Your other repos
+
+This thread's work spans more than one repo. `project`, at `/workspace`, is its main
+one, and it works in these too:
+
+- `/repos/tool`
+
+The Git workflow above holds in each of them, and each has a lane of its own.
+
+- **A change that spans repos** is a branch in each. Give them the same name, and
+  tell the user which repos it's in and which to merge first, if that matters.
+- **After a push to one of these**, tell the user which repo and branch it's in,
+  and how to pick it up. Their remote for your lane has a longer name there, and
+  they run this in their own copy of that repo:
+
+      # /repos/tool
+      git fetch bottle/project-1234/fix-it && git switch genie/<feature>

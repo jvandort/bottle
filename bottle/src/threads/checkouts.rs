@@ -108,6 +108,10 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
             path: c.path.clone(),
             what: c.what.clone(),
             push: c.push,
+            remote: match &c.of {
+                Of::Work { lane, .. } if c.path != WORKSPACE => Some(lane.remote().to_string()),
+                _ => None,
+            },
         })
         .collect()
 }
@@ -303,7 +307,7 @@ mod tests {
         };
         let was = include_str!("../../tests/fixtures/advice.txt");
         assert_eq!(says(&thread(false)), was);
-        // Another repo is a row more, and one more that a snapshot keeps.
+        // Another repo is a row more, one more that a snapshot keeps, and a section of its own.
         let two = Thread {
             repos: vec![WorkRepo {
                 path: "/repos/tool".into(),
@@ -323,7 +327,14 @@ mod tests {
                 "(`/workspace`, `/notes`",
                 "(`/workspace`, `/repos/tool`, `/notes`",
             );
-        assert_eq!(says(&two), with);
+        let said = says(&two);
+        let from = said.find("\n## Your other repos\n").unwrap();
+        let to = said.find("\n## Your notes\n").unwrap();
+        assert_eq!(said[..from].to_string() + &said[to..], with);
+        assert_eq!(
+            said[from..to].replace(&repo.key(), "project-1234"),
+            include_str!("../../tests/fixtures/advice-others.txt")
+        );
     }
 
     #[test]

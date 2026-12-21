@@ -54,6 +54,26 @@ and how to pick it up:
   same branch.
 "#;
 
+/// The other repos a thread works in, when it has any: what of the workflow is each one's own.
+const OTHERS: &str = r#"
+## Your other repos
+
+This thread's work spans more than one repo. `{repo}`, at `/workspace`, is its main
+one, and it works in these too:
+
+{others}
+
+The Git workflow above holds in each of them, and each has a lane of its own.
+
+- **A change that spans repos** is a branch in each. Give them the same name, and
+  tell the user which repos it's in and which to merge first, if that matters.
+- **After a push to one of these**, tell the user which repo and branch it's in,
+  and how to pick it up. Their remote for your lane has a longer name there, and
+  they run this in their own copy of that repo:
+
+{pickups}
+"#;
+
 /// What survives a pause, for every bottle that bottle makes (the broker's too): what snapshots.rs keeps,
 /// and what a restart without one keeps.
 const NOTES: &str = r#"
@@ -212,6 +232,8 @@ pub struct Told {
     pub what: String,
     /// What the agent pushes there: BRANCHES or MAIN.
     pub push: &'static str,
+    /// If it's another repo the thread works in than its own: the user's remote there for its lane.
+    pub remote: Option<String>,
 }
 
 /// What a snapshot keeps, for a bottle with these checkouts (snapshots.rs keeps each), and how it's asked for.
@@ -241,13 +263,32 @@ pub fn sidecar_itself(thread: &str, repo: &str) -> String {
         .replace("{repo}", repo)
 }
 
+/// OTHERS, of those of `checkouts` that are other repos the thread works in; nothing if none is.
+fn others(checkouts: &[Told]) -> String {
+    let all: Vec<(&str, &str)> = checkouts
+        .iter()
+        .filter_map(|c| Some((c.path.as_str(), c.remote.as_deref()?)))
+        .collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    let paths: Vec<String> = all.iter().map(|(p, _)| format!("- `{p}`")).collect();
+    let pickups: Vec<String> = all
+        .iter()
+        .map(|(p, r)| format!("      # {p}\n      git fetch {r} && git switch genie/<feature>"))
+        .collect();
+    OTHERS
+        .replace("{others}", &paths.join("\n"))
+        .replace("{pickups}", &pickups.join("\n"))
+}
+
 /// What the agent of `thread` of `repo` is told, its bottle having `checkouts`.
 pub fn advice(thread: &str, repo: &str, checkouts: &[Told], sidecar: &str) -> String {
     let rows: Vec<String> = checkouts
         .iter()
         .map(|c| format!("| `{}` | {} | {} |", c.path, c.what, c.push))
         .collect();
-    (ADVICE.to_string() + NOTES + SHARED)
+    (ADVICE.to_string() + &others(checkouts) + NOTES + SHARED)
         .replace("{thread}", thread)
         .replace("{repo}", repo)
         .replace("{checkouts}", &rows.join("\n"))
@@ -269,6 +310,7 @@ mod tests {
             path: "/notes".into(),
             what: "your personal notes".into(),
             push: MAIN,
+            remote: None,
         };
         let spec = Spec::of(json!({"features": [], "memory": "2G"}));
         assert_eq!(
