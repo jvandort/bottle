@@ -104,30 +104,75 @@ fn lock(new: &Path) -> Result<fs::File, String> {
     Ok(lock)
 }
 
-/// Everything in `old` moved into `new`. A directory both have is merged; a file both have is an
-/// error.
+/// Directories both homes may have that are merged, file by file: logs, and ssh's.
+const MERGED: [&str; 2] = ["logs", "ssh"];
+/// What the Python bottle kept in ~/.bottle, before folio, of which these say it's there.
+const PYTHON_ERA: [&str; 3] = ["bottled.sock", "repos.json", "images"];
+
+/// Everything in `old` moved into `new`, but Finder's .DS_Store. A directory both have is merged
+/// if it's one of MERGED; any other name both have is a clash, and every clash is found before
+/// anything moves, so a refusal leaves both homes as they were.
 fn move_home(old: &Path, new: &Path) -> Result<(), String> {
+    let mut clashes = Vec::new();
+    plan(old, new, &mut clashes)?;
+    if !clashes.is_empty() {
+        let listed: Vec<String> = clashes
+            .iter()
+            .map(|c| format!("  {}", c.display()))
+            .collect();
+        let python = PYTHON_ERA.iter().any(|n| new.join(n).exists());
+        return Err(format!(
+            "folio's home, {}, can't be moved into {}, which has these already:\n{}\n{}Move \
+             them aside or delete them, then run bottle again",
+            old.display(),
+            new.display(),
+            listed.join("\n"),
+            if python {
+                format!(
+                    "{} looks like the Python bottle's home, from before folio: what it kept \
+                     there is no longer used. ",
+                    new.display()
+                )
+            } else {
+                String::new()
+            }
+        ));
+    }
+    merge(old, new)
+}
+
+/// The names under `old` that `new` has too, and can't be merged.
+fn plan(old: &Path, new: &Path, clashes: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(old).map_err(|e| format!("{}: {e}", old.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", old.display()))?;
+        let name = entry.file_name();
+        let to = new.join(&name);
+        if name == ".DS_Store" || fs::symlink_metadata(&to).is_err() {
+            continue;
+        }
+        let both_dirs = to.is_dir() && entry.file_type().is_ok_and(|t| t.is_dir());
+        if both_dirs && MERGED.iter().any(|m| name == *m) {
+            plan(&entry.path(), &to, clashes)?;
+        } else {
+            clashes.push(to);
+        }
+    }
+    Ok(())
+}
+
+/// `old` moved into `new`, which plan found no clash in.
+fn merge(old: &Path, new: &Path) -> Result<(), String> {
     let failed = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
-    let entries = fs::read_dir(old).map_err(|e| failed(old, e))?;
-    for entry in entries {
+    for entry in fs::read_dir(old).map_err(|e| failed(old, e))? {
         let entry = entry.map_err(|e| failed(old, e))?;
         let (from, to) = (entry.path(), new.join(entry.file_name()));
-        match fs::symlink_metadata(&to) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::rename(&from, &to).map_err(|e| failed(&from, e))?;
-            }
-            Err(e) => return Err(failed(&to, e)),
-            Ok(there) if there.is_dir() && entry.file_type().is_ok_and(|t| t.is_dir()) => {
-                move_home(&from, &to)?;
-                fs::remove_dir(&from).map_err(|e| failed(&from, e))?;
-            }
-            Ok(_) => {
-                return Err(format!(
-                    "both {} and {} exist: move or delete one, then run bottle again",
-                    from.display(),
-                    to.display()
-                ));
-            }
+        if entry.file_name() == ".DS_Store" {
+            fs::remove_file(&from).map_err(|e| failed(&from, e))?;
+        } else if fs::symlink_metadata(&to).is_ok() {
+            merge(&from, &to)?;
+            fs::remove_dir(&from).map_err(|e| failed(&from, e))?;
+        } else {
+            fs::rename(&from, &to).map_err(|e| failed(&from, e))?;
         }
     }
     Ok(())
@@ -317,7 +362,52 @@ mod tests {
 
         fs::write(old.join("runners.json"), "{}").unwrap();
         let refused = move_home(&old, &new).unwrap_err();
-        assert!(refused.contains("both"), "{refused}");
+        assert!(
+            refused.contains(&new.join("runners.json").display().to_string()),
+            "{refused}"
+        );
+    }
+
+    /// A ~/.bottle the Python bottle left, before folio: every clash is named at once, nothing
+    /// moves, and a directory both have isn't merged unless it's a log's.
+    #[test]
+    fn a_python_era_home_is_refused_whole_before_anything_moves() {
+        let tmp = tempdir::Dir::new();
+        let (old, new) = (tmp.path().join(".folio"), tmp.path().join(".bottle"));
+        for home in [&old, &new] {
+            fs::create_dir_all(home.join("views/abc.git/objects")).unwrap();
+            fs::write(home.join("views/abc.git/HEAD"), "ref").unwrap();
+            fs::write(home.join("runners.json"), "{}").unwrap();
+            fs::write(home.join(".DS_Store"), "").unwrap();
+            fs::create_dir_all(home.join("logs")).unwrap();
+        }
+        fs::write(old.join("logs/serve.log"), "").unwrap();
+        fs::write(old.join("messages.key"), "k").unwrap();
+        fs::write(new.join("repos.json"), "{}").unwrap();
+
+        let refused = move_home(&old, &new).unwrap_err();
+        for clash in ["runners.json", "views"] {
+            assert!(
+                refused.contains(&new.join(clash).display().to_string()),
+                "{refused}"
+            );
+        }
+        assert!(!refused.contains(".DS_Store"), "{refused}");
+        assert!(refused.contains("the Python bottle's home"), "{refused}");
+        assert!(old.join("messages.key").exists() && old.join("logs/serve.log").exists());
+
+        for aside in ["runners.json", "views", "repos.json"] {
+            let p = new.join(aside);
+            if p.is_dir() {
+                fs::remove_dir_all(p).unwrap();
+            } else {
+                fs::remove_file(p).unwrap();
+            }
+        }
+        move_home(&old, &new).unwrap();
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
+        assert!(new.join("messages.key").exists() && new.join("logs/serve.log").exists());
+        assert!(new.join("views/abc.git/HEAD").exists());
     }
 
     #[test]
