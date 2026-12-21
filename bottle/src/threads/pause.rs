@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::bottles::State;
@@ -150,16 +150,25 @@ impl Take {
 fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), String> {
     let staging = store::staging(&directory(repo, &thread.name))?;
     let saved = (|| -> Result<(), String> {
-        // None left from an older snapshot.
-        let mut archived: Vec<(&str, Content)> = vec![
-            (snapshots::WORKSPACE_ARCHIVE, Content::Leave),
-            (snapshots::NOTES_ARCHIVE, Content::Leave),
-            (snapshots::REPO_NOTES_ARCHIVE, Content::Leave),
-            (snapshots::GLOBAL_NOTES_ARCHIVE, Content::Leave),
-        ];
+        // Each checkout's archive the snapshot before had: replaced, or else gone, so none is left
+        // from an older snapshot.
+        let older: Vec<String> = store::current_slot(&directory(repo, &thread.name))
+            .and_then(|slot| fs::read_dir(slot).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| snapshots::is_checkout_archive(name))
+            .collect();
+        let mut taken: Vec<(String, PathBuf)> = Vec::new();
         let ours = checkouts(repo, thread);
         for path in bottle_mounts(engine, repo, thread)? {
             let Some(name) = archive_at(&ours, &path) else {
+                crate::log::log!(
+                    "threads",
+                    "{}: its bottle's {path} isn't one of the thread's checkouts, so the snapshot doesn't keep it",
+                    thread.name
+                );
                 continue;
             };
             let archive = staging.join(name);
@@ -169,10 +178,18 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
                 &archive,
             )?;
             snapshots::check(&archive)?;
-            for entry in archived.iter_mut().filter(|(n, _)| *n == name) {
-                entry.1 = Content::Move(archive.clone());
-            }
+            taken.push((name.to_string(), archive));
         }
+        let mut archived: Vec<(&str, Content)> = older
+            .iter()
+            .filter(|name| !taken.iter().any(|(t, _)| t == *name))
+            .map(|name| (name.as_str(), Content::Leave))
+            .collect();
+        archived.extend(
+            taken
+                .iter()
+                .map(|(name, archive)| (name.as_str(), Content::Move(archive.clone()))),
+        );
         let claude = staging.join(snapshots::CLAUDE_ARCHIVE);
         let work = staging.join(snapshots::WORK);
         engine.run_to_file(
@@ -315,7 +332,7 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
     make_bottle(engine, repo, thread)?;
     let restored = (|| -> Result<(), String> {
         for checkout in checkouts(repo, thread) {
-            let (path, archive) = (checkout.path, slot.join(checkout.archive));
+            let (path, archive) = (checkout.path, slot.join(&checkout.archive));
             // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of
             // it to restore: it's checked out afresh.
             if archive.exists() {

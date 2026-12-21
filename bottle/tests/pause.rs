@@ -278,6 +278,21 @@ fn a_snapshot_from_before_resumes_as_it_was() {
 }
 
 #[test]
+fn the_next_snapshot_drops_an_archive_of_a_checkout_the_thread_no_longer_has() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    // As an older snapshot of a thread with another checkout, since taken away, would have it.
+    fs::copy(
+        slot(&f).join(NOTES_ARCHIVE),
+        slot(&f).join("repos-gone.tar.gz"),
+    )
+    .unwrap();
+    f.ok(&["shell", "fix-it"]);
+    f.ok(&["pause", "fix-it"]);
+    assert_eq!(names(&slot(&f)), names_of(&SNAPSHOT, "thread.json"));
+}
+
+#[test]
 fn a_resumed_thread_keeps_its_snapshot_till_the_next() {
     let f = started();
     fs::write(f.workspace("fix-it").join("first.txt"), "first\n").unwrap();

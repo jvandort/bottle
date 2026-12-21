@@ -15,8 +15,8 @@ use super::{Thread, WORKSPACE, notes_dir};
 pub(super) struct Checkout {
     /// Where it's checked out in the bottle.
     pub path: &'static str,
-    /// Its archive's name in a snapshot.
-    pub archive: &'static str,
+    /// Its archive's name in a snapshot (snapshots::archive_name).
+    pub archive: String,
     of: Of,
 }
 
@@ -39,7 +39,7 @@ enum Of {
 pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     let notes = |first: String| Checkout {
         path: notes::MOUNT,
-        archive: snapshots::NOTES_ARCHIVE,
+        archive: snapshots::archive_name(notes::MOUNT),
         of: Of::Notes {
             path: notes_dir(repo, &thread.name),
             first,
@@ -51,7 +51,7 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     let mut all = vec![
         Checkout {
             path: WORKSPACE,
-            archive: snapshots::WORKSPACE_ARCHIVE,
+            archive: snapshots::archive_name(WORKSPACE),
             of: Of::Work {
                 repo: repo.path.clone(),
                 base: thread.base.clone(),
@@ -63,20 +63,11 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     for shared in notes::shared(repo, &thread.name) {
         all.push(Checkout {
             path: shared.mount,
-            archive: shared_archive(shared.mount),
+            archive: snapshots::archive_name(shared.mount),
             of: Of::Shared(shared),
         });
     }
     all
-}
-
-/// The archive of a shared store's checkout.
-fn shared_archive(mount: &str) -> &'static str {
-    if mount == notes::GLOBAL_MOUNT {
-        snapshots::GLOBAL_NOTES_ARCHIVE
-    } else {
-        snapshots::REPO_NOTES_ARCHIVE
-    }
 }
 
 /// The paths of `checkouts`, in order.
@@ -101,8 +92,11 @@ pub(super) fn mounts(
 
 /// The archive of the checkout at `path`, among `checkouts`; None if none is there (a bottle made
 /// before may have a mount elsewhere).
-pub(super) fn archive_at(checkouts: &[Checkout], path: &str) -> Option<&'static str> {
-    checkouts.iter().find(|c| c.path == path).map(|c| c.archive)
+pub(super) fn archive_at<'a>(checkouts: &'a [Checkout], path: &str) -> Option<&'a str> {
+    checkouts
+        .iter()
+        .find(|c| c.path == path)
+        .map(|c| c.archive.as_str())
 }
 
 impl Checkout {
@@ -171,7 +165,7 @@ mod tests {
             ["/workspace", "/notes", "/repo-notes", "/global-notes"]
         );
         assert_eq!(
-            all.iter().map(|c| c.archive).collect::<Vec<_>>(),
+            all.iter().map(|c| c.archive.as_str()).collect::<Vec<_>>(),
             [
                 "workspace.tar.gz",
                 "notes.tar.gz",

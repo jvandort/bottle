@@ -44,13 +44,25 @@ use std::path::Path;
 
 use crate::shell::quote as q;
 
-pub const WORKSPACE_ARCHIVE: &str = "workspace.tar.gz";
-pub const NOTES_ARCHIVE: &str = "notes.tar.gz";
-pub const REPO_NOTES_ARCHIVE: &str = "repo-notes.tar.gz";
-pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";
 pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
+/// What a checkout's archive's name ends in.
+const ARCHIVE: &str = ".tar.gz";
 /// The workspace's branches and whether it had changes, as the bottle saw them at pause.
 pub const WORK: &str = "work.txt";
+
+/// The name of the archive of the checkout at `path` in a bottle: its path without the leading /,
+/// each further / a -. So /workspace's is workspace.tar.gz, and /repos/app's repos-app.tar.gz.
+pub fn archive_name(path: &str) -> String {
+    format!(
+        "{}{ARCHIVE}",
+        path.trim_start_matches('/').replace('/', "-")
+    )
+}
+
+/// Whether `name`, a file in a thread's slot, is a checkout's archive: any archive but Claude's.
+pub fn is_checkout_archive(name: &str) -> bool {
+    name.ends_with(ARCHIVE) && name != CLAUDE_ARCHIVE
+}
 
 /// ~/.claude's files that are only cache, and CLAUDE.md: a link to the ~/BOTTLE.md that every
 /// bottle writes afresh.
@@ -225,6 +237,24 @@ fn read_through(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn a_checkouts_archive_is_named_for_its_path_as_snapshots_always_named_them() {
+        assert_eq!(archive_name("/workspace"), "workspace.tar.gz");
+        assert_eq!(archive_name("/notes"), "notes.tar.gz");
+        assert_eq!(archive_name("/repo-notes"), "repo-notes.tar.gz");
+        assert_eq!(archive_name("/global-notes"), "global-notes.tar.gz");
+        assert_eq!(archive_name("/repos/app"), "repos-app.tar.gz");
+    }
+
+    #[test]
+    fn every_archive_in_a_slot_but_claudes_is_a_checkouts() {
+        assert!(is_checkout_archive("workspace.tar.gz"));
+        assert!(is_checkout_archive("repos-app.tar.gz"));
+        assert!(!is_checkout_archive(CLAUDE_ARCHIVE));
+        assert!(!is_checkout_archive(WORK));
+        assert!(!is_checkout_archive("thread.json"));
+    }
 
     #[test]
     fn the_scripts_are_as_they_were() {

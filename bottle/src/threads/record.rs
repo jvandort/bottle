@@ -240,24 +240,19 @@ pub(super) fn save(
     store::write_slot(&directory(repo, &thread.name), all).map(|_| ())
 }
 
-/// What a thread's snapshot is, in its slot: each mount's archive, Claude's, and the work found
-/// in it as it was paused.
-pub(super) const SNAPSHOT: [&str; 6] = [
-    snapshots::WORKSPACE_ARCHIVE,
-    snapshots::NOTES_ARCHIVE,
-    snapshots::REPO_NOTES_ARCHIVE,
-    snapshots::GLOBAL_NOTES_ARCHIVE,
-    snapshots::CLAUDE_ARCHIVE,
-    snapshots::WORK,
-];
-
 /// The bytes the thread's snapshot takes up; None if it has none.
 pub fn snapshot_size(repo: &Repo, thread: &Thread) -> Option<u64> {
+    // A slot is the record and the snapshot: each checkout's archive, Claude's, and the work found
+    // as it was paused.
     let slot = snapshot(repo, thread)?;
     Some(
-        SNAPSHOT
-            .iter()
-            .filter_map(|name| fs::metadata(slot.join(name)).ok())
+        fs::read_dir(&slot)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name() != RECORD)
+            .filter_map(|entry| entry.metadata().ok())
+            .filter(|m| m.is_file())
             .map(|m| m.len())
             .sum(),
     )
