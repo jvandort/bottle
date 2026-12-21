@@ -10,25 +10,14 @@ use crate::engine::Engine;
 use crate::repos::Repo;
 use crate::serve::messages;
 use crate::store::{self, Content};
-use crate::{lanes, notes, snapshots};
+use crate::{lanes, snapshots};
 
-use super::WORKSPACE;
+use super::checkouts::{archive_at, checkouts, paths};
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
 use super::state::state_of;
-use super::{Thread, directory, mounts, save, snapshot};
-
-/// Each mount's archive in a snapshot.
-pub(super) fn archive_of(path: &str) -> Option<&'static str> {
-    match path {
-        WORKSPACE => Some(snapshots::WORKSPACE_ARCHIVE),
-        notes::MOUNT => Some(snapshots::NOTES_ARCHIVE),
-        notes::REPO_MOUNT => Some(snapshots::REPO_NOTES_ARCHIVE),
-        notes::GLOBAL_MOUNT => Some(snapshots::GLOBAL_NOTES_ARCHIVE),
-        _ => None,
-    }
-}
+use super::{Thread, directory, save, snapshot};
 
 /// Lists a workspace's own branches and whether it has uncommitted changes, one per line,
 /// tab-separated so a name is never split.
@@ -168,8 +157,9 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
             (snapshots::REPO_NOTES_ARCHIVE, Content::Leave),
             (snapshots::GLOBAL_NOTES_ARCHIVE, Content::Leave),
         ];
-        for path in bottle_mounts(engine, thread)? {
-            let Some(name) = archive_of(&path) else {
+        let ours = checkouts(repo, thread);
+        for path in bottle_mounts(engine, repo, thread)? {
+            let Some(name) = archive_at(&ours, &path) else {
                 continue;
             };
             let archive = staging.join(name);
@@ -187,7 +177,7 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
         let work = staging.join(snapshots::WORK);
         engine.run_to_file(
             &thread.bottle,
-            &how.sh(work_script(&workdir(engine, thread)?)),
+            &how.sh(work_script(&workdir(engine, repo, thread)?)),
             &work,
         )?;
         archive_claude(engine, thread, &claude, how)?;
@@ -229,7 +219,10 @@ fn archive_claude(engine: &Engine, thread: &Thread, path: &Path, how: Take) -> R
 /// What the agent is told when a pause asks it to get ready for a snapshot (BOTTLE.md says what one
 /// is, and what to do).
 fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
-    let kept: Vec<String> = mounts(thread).iter().map(|p| format!("`{p}`")).collect();
+    let kept: Vec<String> = paths(&checkouts(repo, thread))
+        .iter()
+        .map(|p| format!("`{p}`"))
+        .collect();
     let last = match super::snapshot_size(repo, thread) {
         Some(size) => format!(
             "The last snapshot of this thread took {}.",
@@ -321,8 +314,8 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
     }
     make_bottle(engine, repo, thread)?;
     let restored = (|| -> Result<(), String> {
-        for path in mounts(thread) {
-            let archive = slot.join(archive_of(path).unwrap());
+        for checkout in checkouts(repo, thread) {
+            let (path, archive) = (checkout.path, slot.join(checkout.archive));
             // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of
             // it to restore: it's checked out afresh.
             if archive.exists() {
@@ -414,7 +407,7 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
         .and_then(|()| {
             engine.run(
                 &thread.bottle,
-                &sh(work_script(&workdir(engine, thread)?)),
+                &sh(work_script(&workdir(engine, repo, thread)?)),
                 None,
                 true,
             )

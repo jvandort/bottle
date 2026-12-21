@@ -32,11 +32,11 @@
 //! started keeps running. shpool passes the session's output straight through, so it's the
 //! terminal's own scrollback that has it.
 
-use crate::notes;
 use crate::repos::Repo;
 
 mod archive;
 mod busy;
+mod checkouts;
 mod lifecycle;
 mod pause;
 mod record;
@@ -67,21 +67,6 @@ pub const SHELL: &str = "shell";
 /// What a session's programs are told their terminal is. Not the one attached, whose TERM the
 /// bottle may have no terminfo for, and which a session outlives.
 const TERM: &str = "xterm-256color";
-
-/// The paths of the thread's bottle's mounts: its repo's checkout, its notes, and the notes it
-/// shares; the broker, its notes.
-fn mounts(thread: &Thread) -> Vec<&'static str> {
-    if thread.broker {
-        vec![notes::MOUNT]
-    } else {
-        vec![
-            WORKSPACE,
-            notes::MOUNT,
-            notes::REPO_MOUNT,
-            notes::GLOBAL_MOUNT,
-        ]
-    }
-}
 
 /// Where the thread's next bottle is made: its own runner, else the repo's; None for bottle's
 /// default. The broker's is always here.

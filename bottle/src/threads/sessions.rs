@@ -110,7 +110,7 @@ pub fn bring_up(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Str
         lanes::register(&repo.path, &thread.name)?;
     }
     ensure_running(engine, repo, thread)?;
-    ensure_session(engine, thread, super::CLAUDE)?;
+    ensure_session(engine, repo, thread, super::CLAUDE)?;
     engine.touch(&thread.bottle)
 }
 
@@ -125,7 +125,7 @@ pub fn attach(
         lanes::register(&repo.path, &thread.name)?; // brings its remote up to this bottle's
     }
     ensure_running(engine, repo, thread)?;
-    ensure_session(engine, thread, session)?;
+    ensure_session(engine, repo, thread, session)?;
     engine.touch(&thread.bottle)?;
     title(&thread.name);
     // -f detaches anything else on it: closing a terminal doesn't hang up its attach inside the VM.
@@ -136,7 +136,7 @@ pub fn attach(
         "attach".into(),
         session.into(),
         session_command(session),
-        workdir(engine, thread)?,
+        workdir(engine, repo, thread)?,
     ];
     engine.attach(&thread.bottle, &argv, None)
 }
@@ -243,6 +243,7 @@ pub(super) fn sessions(engine: &Engine, thread: &Thread) -> Result<Vec<Session>,
 
 pub(super) fn ensure_session(
     engine: &Engine,
+    repo: &Repo,
     thread: &Thread,
     session: &str,
 ) -> Result<(), String> {
@@ -275,7 +276,7 @@ pub(super) fn ensure_session(
         "attach".into(),
         "--background".into(),
         "--dir".into(),
-        workdir(engine, thread)?,
+        workdir(engine, repo, thread)?,
         "--cmd".into(),
         session_command(session),
         session.into(),

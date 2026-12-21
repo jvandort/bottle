@@ -7,39 +7,46 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::advice::{advice, durable, sidecar as sidecar_advice};
 use crate::bottles::State;
-use crate::engine::{self, Engine, Mount, Order};
+use crate::engine::{self, Engine, Order};
 use crate::git::git;
 use crate::repos::{Repo, check_repo_spec, default_spec};
 use crate::{broker, lanes, notes, runners, store};
 
+use super::checkouts::{checkouts, mounts, paths};
 use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
 use super::{
-    Settings, Thread, WORKSPACE, directory, exists, is_name, mounts, notes_dir, runner_of, save,
-    sidecar_base, taken,
+    Settings, Thread, directory, exists, is_name, notes_dir, runner_of, save, sidecar_base, taken,
 };
 
 /// The paths of the mounts the thread's bottle has, as bottle has them -- a bottle made before this
 /// bottle may have fewer, or have them elsewhere -- else the thread's.
-pub(super) fn bottle_mounts(engine: &Engine, thread: &Thread) -> Result<Vec<String>, String> {
+pub(super) fn bottle_mounts(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<Vec<String>, String> {
     let row = &engine.status(std::slice::from_ref(&thread.bottle))?[&thread.bottle];
-    let paths: Vec<String> = row
+    let had: Vec<String> = row
         .bottle
         .iter()
         .flat_map(|b| &b.mounts)
         .map(|m| m.path.clone())
         .collect();
-    Ok(if paths.is_empty() {
-        mounts(thread).into_iter().map(String::from).collect()
+    Ok(if had.is_empty() {
+        paths(&checkouts(repo, thread))
+            .into_iter()
+            .map(String::from)
+            .collect()
     } else {
-        paths
+        had
     })
 }
 
 /// Where the thread's sessions start: its bottle's first mount.
-pub(super) fn workdir(engine: &Engine, thread: &Thread) -> Result<String, String> {
-    Ok(bottle_mounts(engine, thread)?.remove(0))
+pub(super) fn workdir(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<String, String> {
+    Ok(bottle_mounts(engine, repo, thread)?.remove(0))
 }
 
 /// A new thread: its bottle (on `runner`, else the repo's) and its lane. Nothing runs in it until
@@ -108,21 +115,13 @@ pub fn create(
 pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     if thread.broker {
         repo.remember()?;
-        let notes_path = notes::ensure(&notes_dir(repo, &thread.name), "The broker's notes")?;
-        let mounts_ = [Mount {
-            path: notes::MOUNT.into(),
-            repo: notes_path,
-            checkout: None,
-            remotes: notes::remotes(),
-            fetched: true,
-            tracks: Some(notes::PUSHED_TO.into()),
-        }];
+        let (mounts_, kept) = mounts(repo, thread)?;
         return engine.create(&Order {
             owner: &directory(repo, &thread.name),
             name: &thread.bottle,
             spec: &engine::validate_spec(&broker::spec())?,
             mounts: &mounts_,
-            context: &(broker::CONTEXT.to_string() + &durable(&mounts(thread))),
+            context: &(broker::CONTEXT.to_string() + &durable(&kept)),
             runner: None,
             sidecar: None,
         });
@@ -142,44 +141,7 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
     } else {
         repos_spec
     };
-    let notes_path = notes::ensure(
-        &notes_dir(repo, &thread.name),
-        &format!("Notes of thread {}", thread.name),
-    )?;
-    let mut repos_ = vec![
-        Mount {
-            path: WORKSPACE.into(),
-            repo: repo.path.clone(),
-            checkout: thread.base.clone(),
-            remotes: lanes::bottle_remotes(&thread.name),
-            fetched: false,
-            tracks: None,
-        },
-        // Fetched, as the shared notes are: nearly all its objects are the agent's, in the bottle
-        // already, and a snapshot keeps them; mounted, it would cost a VM one of the few devices it
-        // can have on x86_64.
-        Mount {
-            path: notes::MOUNT.into(),
-            repo: notes_path,
-            checkout: None,
-            remotes: notes::remotes(),
-            fetched: true,
-            tracks: Some(notes::PUSHED_TO.into()),
-        },
-    ];
-    for shared in notes::shared(repo, &thread.name) {
-        repos_.push(Mount {
-            path: shared.mount.into(),
-            repo: shared.ensure()?,
-            checkout: None,
-            remotes: shared.remotes(),
-            // Small, and every thread has two: mounted, they'd cost a VM two of the few devices
-            // it can have on x86_64.
-            fetched: true,
-            // Its main is the user's, as they approved it.
-            tracks: Some(notes::APPROVED.into()),
-        });
-    }
+    let (repos_, kept) = mounts(repo, thread)?;
     let mut told = String::new();
     let mut sidecar_bottle = None;
     match &thread.sidecar {
@@ -222,7 +184,7 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
             name: &thread.bottle,
             spec: &labelled,
             mounts: &repos_,
-            context: &advice(&thread.name, &repo.name, &mounts(thread), &told),
+            context: &advice(&thread.name, &repo.name, &kept, &told),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
         })
