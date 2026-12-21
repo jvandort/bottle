@@ -1,6 +1,6 @@
 //! `cargo xtask test`: the workspace's tests, with what they run.
 //!
-//!     cargo xtask test [--root] [--vm] [-- CARGO_TEST_ARGS...]
+//!     cargo xtask test [--root] [--vm] [--fail-fast] [-- CARGO_TEST_ARGS...]
 //!
 //! `cargo test` alone runs the tests that need nothing but their own package (once libkrun's made:
 //! see libkrun.rs; this makes it first). The others run another
@@ -28,6 +28,10 @@
 //! on PATH (mke2fs, losetup): those that need root are skipped otherwise. Everything's built before,
 //! as whoever runs this, so nothing in the target directory is root's. CARGO_TEST_ARGS go to `cargo
 //! test` as they are: `-p bottle`, say, tests bottle alone, `-- --nocapture` passes to the tests.
+//!
+//! Every test binary runs, and xtask's own tests too, though one before them fails (cargo test's
+//! --no-fail-fast), so one run says everything that fails: a run with VMs takes minutes. With
+//! --fail-fast, cargo test stops at the first binary that fails, as it does by default.
 
 use std::env;
 use std::ffi::OsString;
@@ -39,13 +43,14 @@ use crate::{Profile, Result, cargo, dist, libkrun, mke2fs, root, step, target};
 const INTEGRATION: [&str; 3] = ["bottle-vm", "bottle-disk", "bottle"];
 
 pub fn test(args: &[String]) -> Result<()> {
-    let (mut as_root, mut vm) = (false, false);
+    let (mut as_root, mut vm, mut fail_fast) = (false, false, false);
     let mut args = args.iter();
     let mut passed: Vec<String> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--root" => as_root = true,
             "--vm" => vm = true,
+            "--fail-fast" => fail_fast = true,
             "--" => passed.extend(args.by_ref().cloned()),
             _ => return Err(format!("unknown option {arg} (cargo test's go after --)")),
         }
@@ -132,6 +137,11 @@ pub fn test(args: &[String]) -> Result<()> {
         .map(|p| format!("{p}/integration"))
         .collect();
     let mut command: Vec<String> = vec!["test".into()];
+    // Before the tests' own arguments, if any (after a -- of cargo's).
+    let no_fail_fast = !fail_fast && !passed.iter().any(|a| a == "--no-fail-fast");
+    if no_fail_fast {
+        command.push("--no-fail-fast".into());
+    }
     if named.is_empty() {
         command.push("--workspace".into());
     }
@@ -141,15 +151,22 @@ pub fn test(args: &[String]) -> Result<()> {
     command.extend(passed.iter().cloned());
     step(&format!("cargo {}", command.join(" ")));
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
-    cargo(&command, &env)?;
+    let tested = cargo(&command, &env);
+    if fail_fast && tested.is_err() {
+        return tested;
+    }
     // xtask's own, a workspace of its own (see libkrun.rs), with the rest's.
     if named.is_empty() {
         let mut command = vec!["test", "--manifest-path", "xtask/Cargo.toml"];
+        if no_fail_fast {
+            command.push("--no-fail-fast");
+        }
         command.extend(passed.iter().map(String::as_str));
         step(&format!("cargo {}", command.join(" ")));
-        cargo(&command, &[])?;
+        let own = cargo(&command, &[]);
+        return tested.and(own);
     }
-    Ok(())
+    tested
 }
 
 /// Whether this runs as root.

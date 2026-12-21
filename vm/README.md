@@ -206,6 +206,7 @@ cargo xtask test --root           # Linux: and those that need root (they stack 
                                   # with loop devices, in namespaces), as root, built as you
 cargo xtask test --vm             # a Mac: and bottle's with real VMs (minutes, the first time)
 cargo xtask test -- -p bottle      # cargo test's own arguments, after --
+cargo xtask test --fail-fast       # stop at the first test binary that fails (by default, all run)
 ```
 
 libkrun is upstream's release, pinned in `xtask/src/libkrun.rs`, with this
