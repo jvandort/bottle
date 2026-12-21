@@ -216,7 +216,7 @@ the patches applied by `git am`), and makes again when the pin or a patch
 changes; cargo can't load the workspace before it's there. `cargo xtask dist`
 and `cargo xtask test` make it first, as do `bin/bottle-vm` and `bin/bottle`. A
 patch is worked on in `.libkrun`, a commit there, then written back with `git
-format-patch --zero-commit --no-signature -o ../xtask/libkrun v1.19.8`. Each
+format-patch --zero-commit --no-signature -o ../xtask/libkrun v2.0.0`. Each
 patch is an upstream pull request's commit, ported to the release, its message
 naming the request: it goes when a release has it.
 

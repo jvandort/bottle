@@ -472,6 +472,11 @@ pub mod net {
 pub mod init {
     use serde::{Deserialize, Serialize};
 
+    /// Where the agent, booted as the VM's init with no arguments, finds them instead: a JSON array
+    /// of strings, in the first root. The kernel's command line can't carry them, as libkrun puts
+    /// the devices there after what it's given, and anything after `--` would go to init.
+    pub const ARGS: &str = "/bottle-init.args";
+
     #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     pub struct Config {

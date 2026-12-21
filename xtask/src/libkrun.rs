@@ -11,7 +11,7 @@
 //! (builder.rs), which has this checkout read-only, finds the one this Mac's made before it started.
 //!
 //! .libkrun is a git checkout, each patch a commit: a patch is worked on there, then written back
-//! with `git format-patch --zero-commit --no-signature -o ../xtask/libkrun v1.19.8` (anything not
+//! with `git format-patch --zero-commit --no-signature -o ../xtask/libkrun v2.0.0` (anything not
 //! written back goes when it's made again; those flags keep a patch's file the same however
 //! often it's written).
 //!
@@ -26,8 +26,8 @@ use crate::{Result, digest, root, run, step};
 /// Upstream, and the release of it: its tag, and the commit the tag's checked against (a tag can
 /// be moved).
 const UPSTREAM: &str = "https://github.com/libkrun/libkrun";
-const TAG: &str = "v1.19.8";
-const COMMIT: &str = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8";
+const TAG: &str = "v2.0.0";
+const COMMIT: &str = "35010041be248e17d662730b1869d249151918e2";
 
 /// In .libkrun: what it was made from (made_from).
 const STAMP: &str = ".xtask-made-from";
@@ -96,6 +96,10 @@ pub fn libkrun() -> Result<()> {
 /// The patches, in their names' order.
 fn patches() -> Result<Vec<PathBuf>> {
     let dir = root().join("xtask/libkrun");
+    // None at all, once upstream has them all.
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
     let mut patches: Vec<PathBuf> = fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(|e| e.ok())

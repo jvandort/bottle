@@ -40,6 +40,20 @@ fn main() -> ExitCode {
 #[cfg(target_os = "linux")]
 fn run() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Booted with none: they're in the first root (see bottle_agent_proto::init::ARGS).
+    if args.is_empty() && bottle_agent::BOOTED.load(std::sync::atomic::Ordering::Relaxed) {
+        let path = bottle_agent_proto::init::ARGS;
+        let given = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|json| serde_json::from_slice(&json).map_err(|e| e.to_string()));
+        match given {
+            Ok(given) => args = given,
+            Err(e) => {
+                bottle_agent::say!("bottle-agent: {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     if args.first().map(String::as_str) == Some("unpack") {
         return match bottle_agent::unpack::main(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,

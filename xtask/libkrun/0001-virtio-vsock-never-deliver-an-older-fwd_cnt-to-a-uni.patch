@@ -1,0 +1,287 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: genie <genie@bottle.host>
+Date: Mon, 21 Dec 2026 22:41:06 +0000
+Subject: [PATCH] virtio/vsock: never deliver an older fwd_cnt to a unix
+ proxy's guest
+
+A unix proxy's credit update or request goes through push_packet(),
+which writes it straight into the guest's RX ring when a buffer is free
+and otherwise parks it in rxq with the fwd_cnt from when it was made.
+Data does not wait in rxq. recv_pkt() writes it straight into the ring,
+stamped with the current tx_cnt. So once a credit packet is parked, the
+guest can be sent a newer fwd_cnt before it, in a data packet's header
+or in a later credit update that finds a free buffer, and the parked
+packet then delivers the older one. The guest keeps the last fwd_cnt it
+sees, so its view of our buffer moves backwards.
+
+Each step back is less than peer_buf_alloc / 2, but they add up. Once
+the guest is behind by its own buf_alloc it has no credit, blocks in
+send() with nothing unsent, and we send no further update because we
+believe it already has a recent one. Both sides wait.
+
+Pausing reads when the guest runs out of RX buffers does not prevent
+this. A credit packet is parked by whichever thread finds the ring empty
+while the proxy itself may still be polling, so the muxer thread can
+fill buffers the guest posts before the RX kick drains rxq. A credit
+update made on the TX path or by flush_pending() takes a free buffer
+without looking at rxq at all.
+
+TSI streams already avoid this. They stage credit in rxq, one entry per
+connection holding the newest count, delivered only once rxq's own
+queue is empty, and dropped or raised when a data packet carries a newer
+count. Use the same for unix proxies. Credit updates and requests are
+staged rather than pushed, recv_pkt() reports the count its data
+carried, and the staged credit is forgotten when the connection is
+reset or released. Windows unix proxies already staged their updates,
+and they share recv_pkt(), so they now get the same dropping.
+
+Two tests give a proxy no RX buffers, let a credit update park, and then
+post buffers. When data reaches the guest first, it used to see fwd_cnt
+192 and then 128. When a newer update came first, 256 and then 128.
+Both now see only the newest.
+
+Assisted-by: Claude Code: claude-opus-5-5
+---
+ .../src/virtio/vsock/unix_proxy/mod.rs        |  19 +++
+ .../src/virtio/vsock/unix_proxy/unix.rs       | 135 +++++++++++++++---
+ 2 files changed, 135 insertions(+), 19 deletions(-)
+
+diff --git a/src/devices/src/virtio/vsock/unix_proxy/mod.rs b/src/devices/src/virtio/vsock/unix_proxy/mod.rs
+index 45f61bb4..9f9524aa 100644
+--- a/src/devices/src/virtio/vsock/unix_proxy/mod.rs
++++ b/src/devices/src/virtio/vsock/unix_proxy/mod.rs
+@@ -186,6 +186,7 @@ impl UnixProxy {
+             self.id, self.peer_port, self.local_port
+         );
+ 
++        self.rxq.lock().unwrap().clear_stream_credit(self.id);
+         let rx = MuxerRx::Reset {
+             local_port: self.local_port,
+             peer_port: self.peer_port,
+@@ -194,6 +195,18 @@ impl UnixProxy {
+         push_packet(self.cid, rx, &self.rxq, &self.queue, &self.mem);
+     }
+ 
++    /// Credit for the guest waits in rxq, one entry per connection that
++    /// holds the newest count, and is dropped once data has carried it.
++    /// The guest keeps only the last fwd_cnt it sees, so one delivered
++    /// after a newer one would shrink its view of our buffer.
++    #[cfg(unix)]
++    pub(crate) fn stage_credit(&self, request: bool) {
++        self.rxq
++            .lock()
++            .unwrap()
++            .stage_stream_credit(self.id, self.tx_cnt.0, request);
++    }
++
+     pub(crate) fn push_op_response(&self) {
+         let rx = MuxerRx::OpResponse {
+             local_port: self.local_port,
+@@ -295,6 +308,12 @@ impl UnixProxy {
+         }
+ 
+         debug!("recv_pkt: have_used={have_used}");
++        if have_used {
++            self.rxq
++                .lock()
++                .unwrap()
++                .stream_credit_piggybacked(self.id, self.tx_cnt.0);
++        }
+         (have_used, wait_credit)
+     }
+ 
+diff --git a/src/devices/src/virtio/vsock/unix_proxy/unix.rs b/src/devices/src/virtio/vsock/unix_proxy/unix.rs
+index 49eb2ec9..64445b36 100644
+--- a/src/devices/src/virtio/vsock/unix_proxy/unix.rs
++++ b/src/devices/src/virtio/vsock/unix_proxy/unix.rs
+@@ -107,7 +107,7 @@ fn send_host(fd: RawFd, buf: &[u8]) -> Result<usize, Errno> {
+ }
+ 
+ /// Returns credit to the guest once enough data was forwarded to the host.
+-fn credit_update(proxy: &mut super::UnixProxy, update: &mut ProxyUpdate) {
++fn credit_update(proxy: &mut super::UnixProxy) {
+     if (proxy.tx_cnt - proxy.last_tx_cnt_sent).0 < proxy.peer_buf_alloc / 2 {
+         return;
+     }
+@@ -116,15 +116,7 @@ fn credit_update(proxy: &mut super::UnixProxy, update: &mut ProxyUpdate) {
+         proxy.id, proxy.tx_cnt, proxy.last_tx_cnt_sent
+     );
+     proxy.last_tx_cnt_sent = proxy.tx_cnt;
+-
+-    let rx = MuxerRx::CreditUpdate {
+-        local_port: proxy.local_port,
+-        peer_port: proxy.peer_port,
+-        fwd_cnt: proxy.tx_cnt.0,
+-    };
+-
+-    push_packet(proxy.cid, rx, &proxy.rxq, &proxy.queue, &proxy.mem);
+-    update.signal_queue = true;
++    proxy.stage_credit(false);
+ }
+ 
+ fn close_after_send_error(proxy: &mut super::UnixProxy, err: Errno) -> ProxyUpdate {
+@@ -152,7 +144,7 @@ fn flush_pending(proxy: &mut super::UnixProxy, update: &mut ProxyUpdate) {
+             }
+         }
+     }
+-    credit_update(proxy, update);
++    credit_update(proxy);
+     if proxy.send_queue.is_empty() && proxy.shutdown_write_pending {
+         proxy.shutdown_write_pending = false;
+         if let Err(e) = shutdown(proxy.fd.as_raw_fd(), Shutdown::Write) {
+@@ -306,7 +298,7 @@ fn send_data(proxy: &mut super::UnixProxy, data: &[u8]) -> ProxyUpdate {
+         }
+     }
+     if queue_was_empty {
+-        credit_update(proxy, &mut update);
++        credit_update(proxy);
+     }
+ 
+     update
+@@ -372,6 +364,7 @@ pub(crate) fn release(proxy: &mut super::UnixProxy) -> ProxyUpdate {
+         proxy.id, proxy.tx_cnt, proxy.last_tx_cnt_sent
+     );
+     proxy.send_queue.clear();
++    proxy.rxq.lock().unwrap().clear_stream_credit(proxy.id);
+ 
+     ProxyUpdate {
+         remove_proxy: ProxyRemoval::Immediate,
+@@ -425,12 +418,7 @@ pub(crate) fn process_event(proxy: &mut super::UnixProxy, evset: EventSet) -> Pr
+ 
+             if wait_credit {
+                 proxy.status = ProxyStatus::WaitingCreditUpdate;
+-                let rx = MuxerRx::CreditRequest {
+-                    local_port: proxy.local_port,
+-                    peer_port: proxy.peer_port,
+-                    fwd_cnt: proxy.tx_cnt.0,
+-                };
+-                update.push_credit_req = Some(rx);
++                proxy.stage_credit(true);
+             }
+ 
+             if proxy.host_read_closed
+@@ -612,7 +600,7 @@ mod tests {
+     use crate::virtio::queue::VIRTQ_DESC_F_WRITE;
+     use crate::virtio::queue::tests::VirtQueue;
+     use crate::virtio::vsock::defs::uapi;
+-    use crate::virtio::vsock::muxer_rxq::MuxerRxQ;
++    use crate::virtio::vsock::muxer_rxq::{MuxerRxQ, rx_to_pkt};
+     use crate::virtio::vsock::packet::VSOCK_PKT_HDR_SIZE;
+     use crate::virtio::vsock::proxy::Proxy;
+     use crate::virtio::vsock::send_queue::SendQueue;
+@@ -756,6 +744,115 @@ mod tests {
+         );
+     }
+ 
++    /// A guest ring and a reverse proxy on it, connected, with no RX buffers posted.
++    fn credit_proxy<'a>(
++        mem: &'a GuestMemoryMmap,
++    ) -> (VirtQueue<'a>, UnixProxy, Arc<Mutex<MuxerRxQ>>, UnixStream) {
++        let (socket, peer) = UnixStream::pair().unwrap();
++        let ring = VirtQueue::new(GuestAddress(0), mem, 4);
++        let rxq = Arc::new(Mutex::new(MuxerRxQ::new()));
++        let mut proxy = UnixProxy::new_reverse(
++            1 << 32 | 620,
++            3,
++            620,
++            1,
++            socket.into(),
++            mem.clone(),
++            Arc::new(Mutex::new(ring.create_queue())),
++            rxq.clone(),
++        );
++        proxy.status = ProxyStatus::Connected;
++        proxy.peer_buf_alloc = 256;
++        (ring, proxy, rxq, peer)
++    }
++
++    fn post_rx_buffer(ring: &VirtQueue, index: u16) {
++        ring.dtable[index as usize].set(
++            0x1000 * (u64::from(index) + 1),
++            VSOCK_PKT_HDR_SIZE as u32 + 32,
++            VIRTQ_DESC_F_WRITE,
++            0,
++        );
++        let avail = ring.avail.idx.get();
++        ring.avail.ring[avail as usize].set(index);
++        ring.avail.idx.set(avail + 1);
++    }
++
++    /// Fill RX buffers from rxq, as the muxer thread does before it waits.
++    fn drain_rxq(proxy: &UnixProxy) {
++        let mut queue = proxy.queue.lock().unwrap();
++        let mut rxq = proxy.rxq.lock().unwrap();
++        while !rxq.is_empty() {
++            let Some(head) = queue.pop(&proxy.mem) else {
++                break;
++            };
++            let mut pkt = VsockPacket::from_rx_virtq_head(&head).unwrap();
++            rx_to_pkt(proxy.cid, rxq.pop().unwrap(), &mut pkt);
++            let len = pkt.finish_rx().unwrap();
++            queue.add_used(&proxy.mem, head.index, len).unwrap();
++        }
++    }
++
++    /// The fwd_cnt of each packet the guest was given, in the order it was given them.
++    fn guest_fwd_cnts(ring: &VirtQueue, mem: &GuestMemoryMmap) -> Vec<u32> {
++        (0..ring.used.idx.get() as usize)
++            .map(|i| {
++                let desc = &ring.dtable[ring.used.ring[i].get().id as usize];
++                let addr = GuestAddress(desc.addr.get() + 40);
++                u32::from_le(mem.read_obj(addr).unwrap())
++            })
++            .collect()
++    }
++
++    #[test]
++    fn parked_credit_update_never_follows_newer_data() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
++        let (ring, mut proxy, rxq, mut peer) = credit_proxy(&mem);
++
++        // Half the guest's buffer forwarded: a credit update, which waits for an RX buffer.
++        send_data(&mut proxy, &[0; 128]);
++        // Not enough for another update.
++        send_data(&mut proxy, &[0; 64]);
++        assert!(!rxq.lock().unwrap().is_empty());
++
++        // Host data reaches a new buffer first, carrying fwd_cnt 192.
++        peer.write_all(b"reply").unwrap();
++        post_rx_buffer(&ring, 0);
++        assert!(proxy.process_event(EventSet::IN).signal_queue);
++
++        post_rx_buffer(&ring, 1);
++        drain_rxq(&proxy);
++
++        let fwd_cnts = guest_fwd_cnts(&ring, &mem);
++        assert_eq!(fwd_cnts[0], 192);
++        assert!(
++            fwd_cnts.is_sorted(),
++            "the guest's fwd_cnt went backwards: {fwd_cnts:?}"
++        );
++    }
++
++    #[test]
++    fn parked_credit_update_never_follows_a_newer_one() {
++        let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x8000)]).unwrap();
++        let (ring, mut proxy, _rxq, _peer) = credit_proxy(&mem);
++
++        // A credit update for 128 waits for an RX buffer.
++        send_data(&mut proxy, &[0; 128]);
++        // The guest posts one, and before rxq is drained the next update, for 256, is made.
++        post_rx_buffer(&ring, 0);
++        send_data(&mut proxy, &[0; 128]);
++
++        post_rx_buffer(&ring, 1);
++        drain_rxq(&proxy);
++
++        let fwd_cnts = guest_fwd_cnts(&ring, &mem);
++        assert!(
++            fwd_cnts.is_sorted(),
++            "the guest's fwd_cnt went backwards: {fwd_cnts:?}"
++        );
++        assert_eq!(fwd_cnts.last(), Some(&256));
++    }
++
+     #[test]
+     fn acceptor_replaces_stale_socket_and_cleans_up_on_drop() {
+         let path = socket_path("stale");

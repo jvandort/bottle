@@ -31,13 +31,15 @@ rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 time = { version = "0.3", default-features = false }
-# libkrun, linked: its C API, called directly. Its own init is ours instead (bottle-agent), so not
-# its init-blob; disks, not its network devices (bottle's network is the agent's, over vsock).
+# libkrun, linked: its Rust API. Its own init is ours instead (bottle-agent), so not its init-blob
+# nor its C API (ffi); disks, not its network devices (bottle's network is the agent's, over vsock).
 # Upstream's release with this repo's patches, which `cargo xtask libkrun` makes (xtask/src/libkrun.rs
 # pins the release; xtask/libkrun has the patches).
 libkrun = { path = ".libkrun/src/libkrun", default-features = false, features = ["blk"] }
 # libkrun's own, for the interrupt lines it gives a VM's devices: no more than it builds already.
 krun-arch = { path = ".libkrun/src/arch" }
+# libkrun's log, which bottle-vm writes (libkrun's own logger comes with its C API).
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

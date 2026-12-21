@@ -28,14 +28,20 @@
 //! (xtask/hypervisor.entitlements).
 
 use std::env;
-use std::ffi::{CStr, CString};
 use std::fs;
 use std::io;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use bottle_agent_proto::init;
 use bottle_net::policy::Decide as _;
+
+use ::krun::{
+    BalloonDevice, BlockDevice, ConsoleDevice, DeviceManager as _, DiskFormat,
+    FreePageReportingMode, FsDevice, FsOverlay, KernelFormat, MmioDeviceManager, Payload,
+    RngDevice, TermSize, TsiFlags, VmmBuilder, VsockDevice,
+};
 
 use crate::FAILED;
 use crate::libkrun as krun;
@@ -52,38 +58,41 @@ const CACHE_EXPIRY_INTERVAL: std::time::Duration = std::time::Duration::from_sec
 /// The vsock port the agent listens on.
 const AGENT_PORT: u32 = 1024;
 
-/// What the agent runs commands with, before a command's own environment.
-const PATH: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// The guest's vsock address.
+const GUEST_CID: u64 = 3;
 
-const DISK_FORMAT_RAW: u32 = 0;
+/// Where init is, and what the agent runs commands with, before a command's own environment: on
+/// the kernel's command line, which gives init its environment.
+const INIT: &str =
+    "init=/init.krun PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// libkrun's own command line (its DEFAULT_KERNEL_CMDLINE, as of 2.0.0), which it only gives a
+/// kernel of libkrunfw's: one of ours is given it here.
+const KERNEL_CMDLINE: &str = "reboot=k panic=-1 panic_print=0 nomodule console=hvc0 \
+                              rootfstype=virtiofs rw quiet no-kvmapf";
+
 /// How the kernel file is: on arm64 an Image (libkrun's raw format); on x86_64 an ELF, which
 /// libkrun loads by its segments' addresses (`cargo xtask dist` wraps libkrunfw's kernel in one).
 #[cfg(target_arch = "aarch64")]
-const KERNEL_FORMAT: u32 = 0;
+const KERNEL_FORMAT: KernelFormat = KernelFormat::Raw;
 #[cfg(target_arch = "x86_64")]
-const KERNEL_FORMAT: u32 = 1;
-const FREE_PAGE_REPORTING_MODE_REPLACE: u32 = 1;
+const KERNEL_FORMAT: KernelFormat = KernelFormat::Elf;
 /// The tag of the first root's virtio-fs device.
-const ROOT_TAG: &std::ffi::CStr = c"/dev/root";
+const ROOT_TAG: &str = "/dev/root";
 
 /// The kernel the VM boots (see KERNEL_FORMAT): $BOTTLE_KERNEL, else `kernel` beside this program
 /// (see `cargo xtask dist`). Without one, libkrun loads libkrunfw, as it would anyway, if it can
 /// (a static bottle-vm can't load a library).
-fn kernel() -> io::Result<Option<CString>> {
+fn kernel() -> io::Result<Option<PathBuf>> {
     let path = match env::var_os("BOTTLE_KERNEL") {
         Some(path) => PathBuf::from(path),
         None => env::current_exe()?.with_file_name("kernel"),
     };
-    if !path.exists() {
-        return Ok(None);
-    }
-    CString::new(path.as_os_str().as_encoded_bytes())
-        .map(Some)
-        .map_err(|_| io::Error::other("a NUL in the kernel's path"))
+    Ok(path.exists().then_some(path))
 }
 
 /// The bottle's environment and mounts, for the agent, in the first root.
-const CONFIG: &std::ffi::CStr = c"bottle-init.json";
+const CONFIG: &str = "bottle-init.json";
 
 /// The mount points the agent needs in the first root, which is read-only.
 /// Where a machine's caching CA's certificate is in it, as it boots: the image's to trust (the base
@@ -91,7 +100,7 @@ const CONFIG: &std::ffi::CStr = c"bottle-init.json";
 /// machine whose policy terminates no TLS.
 const CA_CERTIFICATE: &str = "/run/bottle/ca.crt";
 
-const MOUNT_POINTS: [&std::ffi::CStr; 4] = [c"dev", c"proc", c"sys", c"run"];
+const MOUNT_POINTS: [&str; 4] = ["dev", "proc", "sys", "run"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
@@ -241,13 +250,14 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     ExitCode::from(FAILED)
 }
 
-/// The devices libkrun gives every VM of its own: a balloon, an rng and a console (its builder's
-/// attach_balloon_device, attach_rng_device and attach_console_devices, as of v1.19.8).
+/// The devices boot gives every VM besides those below: a balloon, an rng and a console, which
+/// libkrun 1 gave every VM of its own.
 const KRUN_DEVICES: usize = 3;
 
 /// Refused if a VM with `mounts` and `disks` stage disks has more devices than libkrun has
 /// interrupt lines for: each virtio device has one of its own, from IRQ_BASE to IRQ_MAX, and
-/// libkrun fails to start a VM it has run out for. On x86_64 that's 11 (5 to 15); on arm64, 128.
+/// libkrun fails to start a VM it has run out for. On x86_64 that's 19 (5 to 23, of the IOAPIC's
+/// 24); on arm64, 128.
 pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
     // Ours, as boot adds them: the vsock, the root, each mount, each stage disk, the machine's own.
     let devices = KRUN_DEVICES + 1 + 1 + mounts + disks + 1;
@@ -270,23 +280,16 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
     bottle_disk::mke2fs::empty(&mke2fs, &args.upper, args.size_gib << 30)
         .map_err(|e| io::Error::other(format!("making {}: {e}", args.upper.display())))?;
 
-    let c = |s: &str| CString::new(s).map_err(|_| io::Error::other(format!("{s:?}: a NUL")));
-    let path = |p: &Path| -> io::Result<CString> {
-        let p =
-            fs::canonicalize(p).map_err(|e| io::Error::other(format!("{}: {e}", p.display())))?;
-        c(&p.to_string_lossy())
+    let path = |p: &Path| -> io::Result<PathBuf> {
+        fs::canonicalize(p).map_err(|e| io::Error::other(format!("{}: {e}", p.display())))
     };
     let _ = fs::remove_file(&args.socket);
-    let socket = c(&args.socket.to_string_lossy())?;
     let disks = args
         .disks
         .iter()
         .map(|d| path(d))
         .collect::<io::Result<Vec<_>>>()?;
     let upper = path(&args.upper)?;
-    let ids: Vec<CString> = (0..disks.len())
-        .map(|i| c(&format!("s{i}")))
-        .collect::<io::Result<_>>()?;
     let mut init = vec!["init".to_string()];
     for i in 0..disks.len() {
         init.extend(["--lower".into(), format!("s{i}")]);
@@ -318,7 +321,7 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
                     }
                 });
             }
-            Some(c(&path.to_string_lossy())?)
+            Some(path)
         }
     };
     // The bottle's network takes several descriptors here per connection it makes, and libkrun's
@@ -356,87 +359,133 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
             content: pem,
         });
     }
-    let config = serde_json::to_vec(&config).expect("a config is JSON");
-    let config: &'static [u8] = Box::leak(config.into_boxed_slice());
-    init.extend(["--config".into(), format!("/{}", CONFIG.to_string_lossy())]);
+    let config = leak(serde_json::to_vec(&config).expect("a config is JSON"));
+    init.extend(["--config".into(), format!("/{CONFIG}")]);
     init.extend(["--vsock".into(), AGENT_PORT.to_string()]);
+    let init = leak(serde_json::to_vec(&init).expect("arguments are JSON"));
     let mounts = args
         .mounts
         .iter()
         .enumerate()
-        .map(|(i, (source, _, writable))| Ok((c(&format!("m{i}"))?, path(source)?, *writable)))
+        .map(|(i, (source, _, writable))| Ok((format!("m{i}"), path(source)?, *writable)))
         .collect::<io::Result<Vec<_>>>()?;
-    let init: Vec<CString> = init.iter().map(|a| c(a)).collect::<io::Result<_>>()?;
-    let argv: Vec<&CStr> = init.iter().map(CString::as_c_str).collect();
-    let env = c(PATH)?;
-    let console = args
-        .console
-        .as_deref()
-        .map(|p| c(&p.to_string_lossy()))
-        .transpose()?;
+    // Open as long as the VM runs, which is as long as this process does.
+    let console: Option<&'static fs::File> = match &args.console {
+        Some(p) => {
+            Some(Box::leak(Box::new(fs::File::create(p).map_err(|e| {
+                io::Error::other(format!("{}: {e}", p.display()))
+            })?)))
+        }
+        None => None,
+    };
 
     let level = env::var("BOTTLE_KRUN_LOG")
         .ok()
         .and_then(|l| l.parse().ok())
         .unwrap_or(1);
     krun::set_log_level(level);
-    let vm = krun::Vm::new()?;
+    let mut devices = MmioDeviceManager::new();
+    // Memory the guest frees goes back to the host, really, on macOS too.
+    let mut balloon = BalloonDevice::new().map_err(krun::error("adding the balloon"))?;
+    balloon.set_free_page_reporting_mode(FreePageReportingMode::Replace);
+    devices.add(balloon);
+    devices.add(RngDevice::new().map_err(krun::error("adding the rng"))?);
+    // The guest's console: the file, else this process's stdio, as libkrun 1 had it.
+    let mut ports = ConsoleDevice::builder();
+    match console {
+        Some(file) => ports.add_inout_port(
+            "",
+            None,
+            Some(file.as_fd()),
+            Some(&TermSize { cols: 0, rows: 0 }),
+        ),
+        None => {
+            let [stdin, stdout, stderr] = krun::stdio();
+            ports.add_default_console(Some(stdin), Some(stdout), Some(stderr))
+        }
+    }
+    .map_err(krun::error("adding the console"))?;
+    devices.add(ports.build().map_err(krun::error("adding the console"))?);
+    // vsock for the agent alone: no TSI, which would give the guest sockets of the host's.
+    let mut vsock =
+        VsockDevice::new(GUEST_CID, TsiFlags::empty()).map_err(krun::error("adding vsock"))?;
+    vsock.add_unix_port(AGENT_PORT, &args.socket, true);
+    if let Some(net_socket) = &net_socket {
+        // The guest connects; libkrun connects here for it.
+        vsock.add_unix_port(bottle_net::PORT, net_socket, false);
+    }
+    devices.add(vsock);
+    // The first root: no host directory, only what's added to it.
+    let mut overlay = FsOverlay::new();
+    for dir in MOUNT_POINTS {
+        overlay
+            .add_dir(dir.as_bytes(), 0o040755)
+            .map_err(krun::error(&format!("adding /{dir}")))?;
+    }
+    overlay
+        .add_file(b"init.krun", agent, 0o100755, false)
+        .map_err(krun::error("adding the agent"))?;
+    overlay
+        .add_file(CONFIG.as_bytes(), config, 0o100644, false)
+        .map_err(krun::error("adding the bottle's config"))?;
+    overlay
+        .add_file(init::ARGS.as_bytes(), init, 0o100644, false)
+        .map_err(krun::error("adding init's arguments"))?;
+    let mut root = FsDevice::new_null(ROOT_TAG).map_err(krun::error("adding the root"))?;
+    root.set_overlay(overlay);
+    devices.add(root);
+    for (tag, source, writable) in &mounts {
+        let mount = if *writable {
+            FsDevice::new(tag, source)
+        } else {
+            FsDevice::new_read_only(tag, source)
+        };
+        devices.add(mount.map_err(krun::error("adding a mount"))?);
+    }
+    for (i, disk) in disks.iter().enumerate() {
+        let mut stage = BlockDevice::new(&format!("s{i}"), disk, DiskFormat::Raw)
+            .map_err(krun::error("adding a stage disk"))?;
+        stage.set_read_only(true);
+        devices.add(stage);
+    }
+    devices.add(
+        BlockDevice::new("rw", &upper, DiskFormat::Raw)
+            .map_err(krun::error("adding the bottle's disk"))?,
+    );
+    let payload = match kernel {
+        Some(kernel) => Payload::load_external(&kernel, KERNEL_FORMAT, None, &cmdline())
+            .map_err(krun::error("loading the kernel"))?,
+        None => {
+            let mut payload = Payload::load_krunfw().map_err(krun::error("loading libkrunfw"))?;
+            payload.append_cmdline(INIT);
+            payload
+        }
+    };
+    let mut vm = VmmBuilder::new();
     // No more than the hypervisor gives a VM (HVF's own limit on a Mac; KVM's on Linux).
     let cpus = match krun::max_vcpus() {
         Some(most) if args.cpus > most => most,
         _ => args.cpus,
     };
-    vm.set_vm_config(cpus, args.mem_mib)?;
-    // Memory the guest frees goes back to the host, really, on macOS too.
-    vm.set_free_page_reporting_mode(FREE_PAGE_REPORTING_MODE_REPLACE)?;
-    // vsock for the agent alone: no TSI, which would give the guest sockets of the host's.
-    vm.disable_implicit_vsock()?;
-    vm.add_vsock(0)?;
-    vm.add_vsock_port("adding the agent's port", AGENT_PORT, &socket, true)?;
-    if let Some(net_socket) = &net_socket {
-        // The guest connects; libkrun connects here for it.
-        vm.add_vsock_port(
-            "adding the network's port",
-            bottle_net::PORT,
-            net_socket,
-            false,
-        )?;
+    vm.vcpus(cpus).map_err(krun::error("setting cpus"))?;
+    vm.ram_mib(args.mem_mib)
+        .map_err(krun::error("setting memory"))?;
+    vm.payload(payload).devices(devices);
+    let vm = vm.build().map_err(krun::error("making the VM"))?;
+    match vm.run_and_exit() {
+        Err(e) => Err(krun::error("starting the VM")(e)),
     }
-    // The first root: no host directory, read-only.
-    vm.add_virtiofs("adding the root", ROOT_TAG, None, true)?;
-    for dir in MOUNT_POINTS {
-        let what = format!("adding /{}", dir.to_string_lossy());
-        vm.add_overlay_dir(&what, ROOT_TAG, dir, 0o040755)?;
-    }
-    vm.add_overlay_file("adding the agent", ROOT_TAG, c"init.krun", agent, 0o100755)?;
-    vm.add_overlay_file(
-        "adding the bottle's config",
-        ROOT_TAG,
-        CONFIG,
-        config,
-        0o100644,
-    )?;
-    for (tag, source, writable) in &mounts {
-        vm.add_virtiofs("adding a mount", tag, Some(source), !writable)?;
-    }
-    for (id, disk) in ids.iter().zip(&disks) {
-        vm.add_disk("adding a stage disk", id, disk, DISK_FORMAT_RAW, true)?;
-    }
-    vm.add_disk(
-        "adding the bottle's disk",
-        c"rw",
-        &upper,
-        DISK_FORMAT_RAW,
-        false,
-    )?;
-    vm.set_exec(c"/init.krun", &argv, &[&env])?;
-    if let Some(console) = &console {
-        vm.set_console_output(console)?;
-    }
-    if let Some(kernel) = &kernel {
-        vm.set_kernel(kernel, KERNEL_FORMAT)?;
-    }
-    Err(vm.start_enter())
+}
+
+/// `bytes`, kept for as long as the VM runs, which is as long as this process does.
+fn leak(bytes: Vec<u8>) -> &'static [u8] {
+    Box::leak(bytes.into_boxed_slice())
+}
+
+/// The kernel's command line: libkrun's own, then where init is and its environment. Its
+/// arguments are in the first root (see bottle_agent_proto::init::ARGS).
+fn cmdline() -> String {
+    format!("{KERNEL_CMDLINE} {INIT}")
 }
 
 /// The bottle's address, on an interface of its own with nothing behind it: what leaves it is the
@@ -524,9 +573,8 @@ mod tests {
             refused.contains(&format!("room for {lines}: 1 fewer")),
             "{refused}"
         );
-        // On x86_64, two repos' mounts and three stages: all there is.
         if cfg!(target_arch = "x86_64") {
-            assert_eq!(lines, 11);
+            assert_eq!(lines, 19);
         }
     }
 

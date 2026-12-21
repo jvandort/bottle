@@ -175,7 +175,7 @@ pub(super) fn elf_symbol<'a>(so: &'a [u8], name: &str) -> Result<&'a [u8]> {
 }
 
 /// An x86_64 ELF executable of `image`, loaded at physical address `load` and entered at `entry`:
-/// how libkrun takes an x86_64 kernel from a file (krun_set_kernel's ELF format, which loads each
+/// how libkrun takes an x86_64 kernel from a file (Payload::load_external's KernelFormat::Elf, which loads each
 /// PT_LOAD segment at its physical address and starts at the entry, as it does libkrunfw's).
 pub(super) fn elf_kernel(image: &[u8], load: u64, entry: u64) -> Vec<u8> {
     const PAGE: u64 = 0x1000;
