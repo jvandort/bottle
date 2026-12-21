@@ -1,4 +1,4 @@
-//! The JSON bottle-vm takes and gives, as Rust types: what a program that runs bottle-vm (folio)
+//! The JSON bottle-vm takes and gives, as Rust types: what a program that runs bottle-vm (bottle)
 //! builds and reads, and what bottle-vm itself parses and prints, from one definition. Types only:
 //! what bottle-vm does with them is its own (bottle-net's policy.rs decides by a
 //! Policy, bottle-disk builds a Recipe).

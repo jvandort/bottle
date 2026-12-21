@@ -96,9 +96,9 @@ mod tests {
         );
         let made: Machine = serde_json::from_str(
             r#"{"name": "m", "state": "running", "cpus": 2, "mem_mib": 4096, "storage_gib": 64,
-                "image": "debian", "labels": {"folio": "1"}}"#,
+                "image": "debian", "labels": {"bottle": "1"}}"#,
         )
         .unwrap();
-        assert_eq!(made.made.unwrap().labels["folio"], "1");
+        assert_eq!(made.made.unwrap().labels["bottle"], "1");
     }
 }

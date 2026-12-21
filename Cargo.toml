@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "folio", "folio/standin", "curate"]
+members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "bottle", "bottle/standin", "curate"]
 # xtask, a workspace of its own: it makes .libkrun, which loading this one takes (see
 # xtask/src/libkrun.rs). .libkrun's crates are libkrun's, not this workspace's (their tests and
 # dev-dependencies too), though they're in its directory.
@@ -43,9 +43,9 @@ serde_json = "1"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 
-# folio hashes its own program to tell whether folio serve runs the same code (control::code), and a
-# debug folio is about 100 MB. Unoptimized, that took a second, and over the 5 seconds folio gives
-# folio serve to start when the tests ran in parallel.
+# bottle hashes its own program to tell whether bottle serve runs the same code (control::code), and a
+# debug bottle is about 100 MB. Unoptimized, that took a second, and over the 5 seconds bottle gives
+# bottle serve to start when the tests ran in parallel.
 [profile.dev.package.sha2]
 opt-level = 3
 

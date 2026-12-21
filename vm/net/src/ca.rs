@@ -1,5 +1,5 @@
 //! bottle-vm's caching CA: what lets the host side read a bottle's HTTPS to the hosts its policy
-//! caches (see cache.rs) and routes by name (a credential's, given to folio serve).
+//! caches (see cache.rs) and routes by name (a credential's, given to bottle serve).
 //!
 //! Each machine (and builds, together) has its own, constrained to those hosts by a name
 //! constraint, so a certificate it signs is good for nothing else; the bottle trusts it (boot gives

@@ -1,6 +1,6 @@
 //! The working line follows its upstream while you read when something says to: `curate git`
 //! with a fast-forward or a reset brings your files along, as unread, and leaves your approvals
-//! alone. folio does that when an agent pushes the branch. A fetch alone moves nothing.
+//! alone. bottle does that when an agent pushes the branch. A fetch alone moves nothing.
 
 mod harness;
 
@@ -73,7 +73,7 @@ mod follow_upstream {
         }
     }
 
-    /// What folio runs, in read mode, to bring the working line to what was pushed.
+    /// What bottle runs, in read mode, to bring the working line to what was pushed.
     fn follow(f: &Fixture, how: &[&str]) -> i32 {
         let mut args = vec!["git"];
         args.extend(how);

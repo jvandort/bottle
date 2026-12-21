@@ -49,7 +49,7 @@ pub(super) fn mac_cli(profile: Profile, out: &Path) -> Result<()> {
         same_time(&built, &cli)?;
     }
     if profile == Profile::Release {
-        for program in ["folio", "curate"] {
+        for program in ["bottle", "curate"] {
             let built = target().join(profile.dir()).join(program);
             let copied = out.join(program);
             if copy(&built, &copied)? {

@@ -516,7 +516,7 @@ mod tests {
     #[test]
     fn a_vm_has_room_for_as_many_devices_as_libkrun_has_lines() {
         let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
-        // Six of its own, and three stages (an image of folio's), leave the rest for mounts.
+        // Six of its own, and three stages (an image of bottle's), leave the rest for mounts.
         let mounts = lines - 6 - 3;
         assert!(room_for(mounts, 3).is_ok());
         let refused = room_for(mounts + 1, 3).unwrap_err().to_string();

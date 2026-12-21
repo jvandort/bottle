@@ -1,5 +1,5 @@
 //! What the host's side of a bottle's network decides about each connection the bottle makes, by
-//! its machine's network policy (its network.json, given when it's made: see folio/src/services.rs's
+//! its machine's network policy (its network.json, given when it's made: see bottle/src/services.rs's
 //! network): which hosts' downloads are kept here (cache.rs), which connections a service answers
 //! (routes, each to a unix socket: see net.rs), and the private addresses the bottle may reach by
 //! name.
@@ -558,7 +558,7 @@ mod tests {
             r#"{"routes": [
                 {"address": "192.0.2.1", "port": 80, "socket": "/s/host.sock"},
                 {"network": "192.0.2.0/24", "port": 22, "socket": "/s/ssh.sock"},
-                {"host": "*.anthropic.example", "port": 443, "socket": "/s/folio.sock"},
+                {"host": "*.anthropic.example", "port": 443, "socket": "/s/bottle.sock"},
                 {"host": "git.bottle.example", "port": 80, "socket": "/s/git.sock"}],
               "cache": [{"host": "deb.example", "ports": [80]}, {"host": "repo.example"}]}"#,
         );
@@ -573,7 +573,7 @@ mod tests {
             ),
             Local::Route(2)
         );
-        assert_eq!(p.routes[2].socket(), &PathBuf::from("/s/folio.sock"));
+        assert_eq!(p.routes[2].socket(), &PathBuf::from("/s/bottle.sock"));
         // Another name, or none on another port: as any connection.
         assert_eq!(
             p.decide(to("1.2.3.4", 443), &client_hello("other.example"), nothing),

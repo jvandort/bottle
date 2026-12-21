@@ -2,10 +2,10 @@
 #
 #   source ~/src/bottle/shell.sh
 #
-# It's all there is to installing bottle-vm, curate, and folio. It puts their bin/ on your PATH,
-# and wraps folio in a function that lets its menu leave you in the directory you picked. A process
-# can't change its parent shell's directory, so folio writes the directory to $FOLIO_CD_FILE, and
-# the function moves your shell there once folio has gone. Nothing here runs folio, so a new shell
+# It's all there is to installing bottle, curate, and bottle-vm. It puts their bin/ on your PATH,
+# and wraps bottle in a function that lets its menu leave you in the directory you picked. A process
+# can't change its parent shell's directory, so bottle writes the directory to $BOTTLE_CD_FILE, and
+# the function moves your shell there once bottle has gone. Nothing here runs bottle, so a new shell
 # starts as fast as ever, and `git pull` updates it.
 
 # The checkout's bin/, beside this file, from the path this file was sourced by: bash says it in
@@ -15,7 +15,7 @@ if [ -n "${BASH_SOURCE:-}" ]; then
 elif [ -n "${ZSH_VERSION:-}" ]; then
   eval '_bottle_bin=${(%):-%x}'
 fi
-# Through any symlinks to this file, as bin/folio finds its checkout.
+# Through any symlinks to this file, as bin/bottle finds its checkout.
 while [ -L "$_bottle_bin" ]; do
   _bottle_link=$(readlink "$_bottle_bin")
   case $_bottle_link in
@@ -32,11 +32,11 @@ esac
 export PATH
 unset _bottle_bin _bottle_link
 
-folio() {
+bottle() {
   # Not `status`, which zsh keeps for itself.
   local cd_file dir code
   cd_file=$(mktemp) || return
-  FOLIO_CD_FILE=$cd_file command folio "$@"
+  BOTTLE_CD_FILE=$cd_file command bottle "$@"
   code=$?
   dir=$(cat "$cd_file")
   rm -f "$cd_file"

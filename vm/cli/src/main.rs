@@ -1,6 +1,6 @@
 //! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name
 //! (machine.rs), and the images they boot (build.rs). `boot`, a machine's VM, is its own process.
-//! Another machine's are its bottle-vm's, there: whoever reaches it runs that (folio does, over
+//! Another machine's are its bottle-vm's, there: whoever reaches it runs that (bottle does, over
 //! ssh). Its state is in $BOTTLE_VM_HOME, else ~/.bottle/vm (home), where relocate.rs moves what it kept
 //! in ~/.bottle before bottle took that for its own.
 

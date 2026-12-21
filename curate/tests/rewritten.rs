@@ -129,7 +129,7 @@ mod rewritten {
         let rebased = f.t.repo.git(&["rev-parse", "feature"]);
         f.t.repo
             .git(&["update-ref", "refs/heads/feature", "HEAD@{1}"]);
-        // As folio brings an agent's force-push along: off a terminal, nothing asked.
+        // As bottle brings an agent's force-push along: off a terminal, nothing asked.
         f.t.repo.curate(&["read"]).ok();
         let ran = f.t.repo.curate(&["git", "reset", "-q", "--keep", &rebased]);
         assert_eq!(ran.code, 0, "{}", ran.stderr);

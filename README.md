@@ -12,12 +12,12 @@ credentials.
 echo 'source /path/to/bottle/shell.sh' >> ~/.zshrc
 ```
 
-That puts `bottle-vm`, `folio`, and `curate` on your `PATH`. It also wraps `folio`
-in a shell function, so that folio can change the directory of your shell.
+That puts `bottle`, `curate`, and `bottle-vm` on your `PATH`. It also wraps `bottle`
+in a shell function, so that bottle can change the directory of your shell.
 
 ```sh
 cd ~/path/to/repo
-folio claude fix-flaky-test # Create a new thread or resume an existing one.
+bottle claude fix-flaky-test # Create a new thread or resume an existing one.
 ```
 
 ## Git
@@ -29,6 +29,6 @@ by a bottle.
 
 ## Snapshots
 
-When you're not working on a thread, `folio pause <thread>` snapshots its files,
-branches, notes, and agent context and deletes its bottle. `folio claude <thread>`
+When you're not working on a thread, `bottle pause <thread>` snapshots its files,
+branches, notes, and agent context and deletes its bottle. `bottle claude <thread>`
 resumes it in a new VM.

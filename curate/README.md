@@ -24,12 +24,12 @@ everything.
 `bin/curate` beside this directory is the command. It's a shim that builds
 curate from this checkout when its sources have changed, then runs it. Sourcing
 `shell.sh` from your shell's rc file puts it on your `PATH`, with bottle and
-folio (see [Install](../README.md#install)). Putting that directory on your
+bottle (see [Install](../README.md#install)). Putting that directory on your
 `PATH` yourself, or linking `bin/curate` into a directory already on it, works
 too -- it resolves itself through the symlink.
 
 A release distribution (`cargo xtask dist --release`) has curate built, beside
-bottle-vm and folio, for installs without a checkout.
+bottle-vm and bottle, for installs without a checkout.
 
 ## Quick start
 
@@ -216,7 +216,7 @@ leaving read mode. Your approvals stay staged.
 curate git pull              # plain conflicts, in your working tree, as usual
 ```
 
-folio does the same for you when a thread's agent pushes the branch you're
+bottle does the same for you when a thread's agent pushes the branch you're
 reading: `curate git merge --ff-only`, or `curate git reset --keep` for a rewrite
 of what you hadn't added to, and nothing when an edit of yours is in the way.
 
@@ -320,7 +320,7 @@ match, and then it guesses as a copy does. Off a terminal it says so and reads
 anyway. `curate integrate` asks the same before it ships, and refuses off a
 terminal. Once the review is on its new base, anything that leaves unreviewed is
 refused as always, so a base guessed too far back can't ship what you never read. `curate status` lists it as something wrong, and so does a `curate git`
-that rewrote it, such as folio bringing an agent's force-push along. A rebase
+that rewrote it, such as bottle bringing an agent's force-push along. A rebase
 that keeps the old base in its history, onto a newer `main` say, can't be told
 apart from more work on the branch, so that one's still yours to notice.
 
@@ -378,7 +378,7 @@ got wrong leaves the review it came from exactly as it was.
 
 Then each branch whose review just ended is deleted from its upstream, if
 that remote says to: `git config remote.<name>.curateDelete true`. It's done
-with there too. Whatever keeps the remote can refuse the delete, and folio's
+with there too. Whatever keeps the remote can refuse the delete, and bottle's
 lanes do if the agent has pushed to the branch since you fetched it. It's
 pushed after the integrate, so a refusal is reported, and the integrate
 stands.

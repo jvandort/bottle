@@ -1,6 +1,6 @@
 //! What curate's tests share: a throwaway repository, and curate run in it as a person runs it.
 //!
-//! The terminal helpers are folio's (folio/tests/harness/mod.rs).
+//! The terminal helpers are bottle's (bottle/tests/harness/mod.rs).
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

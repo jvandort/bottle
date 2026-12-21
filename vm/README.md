@@ -18,7 +18,7 @@ over ssh. Let the agent run with full permissions inside. Take back only the com
   your machine (a drone's, from its runner), decided by its machine's policy, so a bottle gets your
   VPN routes but not your local network, even as root.
 - **Credentials that stay on your machine.** A feature can name the hosts its token belongs to, and
-  folio attaches it there. The bottle never holds the token.
+  bottle attaches it there. The bottle never holds the token.
 - **On another machine, too.** Add a Linux machine you reach over ssh as a *runner*, and a
   bottle there, a *drone*, works as one here does: its pushes, credentials and messages go
   through your Mac, which stays the one place your repo and tokens are.
@@ -38,25 +38,25 @@ it without you watching.
 A bottle is **not** a box for a hostile agent. Egress allows any public destination, so anything
 inside a bottle — the repo, and anything you put there — can leave. Treat a bottle's contents as
 the agent's to read and to send: don't put a secret in one you wouldn't hand to the agent
-directly. Credentials folio manages stay out of the bottle: folio serve attaches them (see
-[folio's Credentials](folio/README.md#credentials)), so they're never there to leave, though the
+directly. Credentials bottle manages stay out of the bottle: bottle serve attaches them (see
+[bottle's Credentials](bottle/README.md#credentials)), so they're never there to leave, though the
 bottle can still spend them against the hosts they're attached to.
 
 ## Quick start
 
 Bottle is the sandbox. To work in one -- a line of work with its own lane of branches, Claude
-running in a session you can detach from, and pause and resume -- use [folio](folio/README.md), which makes
+running in a session you can detach from, and pause and resume -- use [bottle](bottle/README.md), which makes
 bottles for you:
 
 ```sh
 cd ~/path/to/foo
-folio configure --feature claude
-folio claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
+bottle configure --feature claude
+bottle claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
 ```
 
 bottle-vm runs every bottle's VM, its *machine*: `bottle-vm ls` lists
 this machine's (a thread's say which, as a label), and `bottle-vm shell MACHINE` opens a shell in
-one. A runner's are its own bottle-vm's, which folio runs there.
+one. A runner's are its own bottle-vm's, which bottle runs there.
 
 ## Prerequisites
 
@@ -70,7 +70,7 @@ dist`, into `target/dist`) when it's missing or its sources have changed;
 `BOTTLE_VM` names another to use instead.
 
 bottle-vm is built for Linux too, x86_64 and arm64, static, so it runs on any
-distribution: what [folio](folio/README.md#runners) copies to a runner, the
+distribution: what [bottle](bottle/README.md#runners) copies to a runner, the
 other machines it makes bottles on, where it's all there is of bottle. Your
 Mac builds Linux's in a Linux VM of its own bottle-vm, whenever it builds its
 own (in a checkout, `bin/bottle-vm` does; the first time takes a while).
@@ -78,9 +78,9 @@ own (in a checkout, `bin/bottle-vm` does; the first time takes a while).
 ## Commands
 
 bottle-vm's commands take this machine's machines, by their names. Bottles -- a machine with a
-repo, served its remotes, its features and credentials -- are [folio](folio/README.md)'s, one for
-each thread (and its sidecar), as are credentials, features, `folio serve`, and runners: other
-machines, where folio runs their bottle-vm over ssh.
+repo, served its remotes, its features and credentials -- are [bottle](bottle/README.md)'s, one for
+each thread (and its sidecar), as are credentials, features, `bottle serve`, and runners: other
+machines, where bottle runs their bottle-vm over ssh.
 
 | Command | |
 | --- | --- |
@@ -89,7 +89,7 @@ machines, where folio runs their bottle-vm over ssh.
 | `bottle-vm exec MACHINE` | Run one command in a machine |
 | `bottle-vm cp SRC DST` | Copy into, out of, or between machines |
 | `bottle-vm start` / `stop MACHINE` | Start or stop a machine |
-| `bottle-vm create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as folio makes one |
+| `bottle-vm create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as bottle makes one |
 
 <details>
 <summary><b>Full reference</b> — every command, its arguments and its rules.</summary>
@@ -130,15 +130,15 @@ bottle-vm cp foo:build/libs/app.jar bar:
 
 ### `bottle-vm start MACHINE` / `bottle-vm stop MACHINE`
 
-Starts or stops a machine's VM, without folio: what its policy routes to
-folio serve is refused while it isn't running. Stopping keeps its disk.
+Starts or stops a machine's VM, without bottle: what its policy routes to
+bottle serve is refused while it isn't running. Stopping keeps its disk.
 
 ### A machine's network
 
 A machine decides each TCP connection the bottle opens itself, by the network
 policy it was made with (`network.json` in its directory): public destinations
 go straight there; private addresses are refused, but for a name allowed
-private; and what the policy routes (folio's: its services by name, ssh to other
+private; and what the policy routes (bottle's: its services by name, ssh to other
 bottles, and credentials' hosts) goes to the unix socket it names, after a
 PROXY protocol header saying where it was going and from which machine. A
 refused connection is reset, and logged in the machine's `boot.log`. A
@@ -196,15 +196,15 @@ CA for them, as for any cached host.
 
 The tests are Rust's. `cargo test` runs those that need nothing but their own
 package, once libkrun's made (below). The rest run another package's program
-(the agent, bottle-vm, folio, folio's stand-ins), which cargo doesn't hand a
+(the agent, bottle-vm, bottle, bottle's stand-ins), which cargo doesn't hand a
 test; `cargo xtask test` builds those first and runs them all:
 
 ```sh
 cargo xtask test                  # everything that runs here
 cargo xtask test --root           # Linux: and those that need root (they stack disks
                                   # with loop devices, in namespaces), as root, built as you
-cargo xtask test --vm             # a Mac: and folio's with real VMs (minutes, the first time)
-cargo xtask test -- -p folio      # cargo test's own arguments, after --
+cargo xtask test --vm             # a Mac: and bottle's with real VMs (minutes, the first time)
+cargo xtask test -- -p bottle      # cargo test's own arguments, after --
 ```
 
 libkrun is upstream's release, pinned in `xtask/src/libkrun.rs`, with this
@@ -212,22 +212,22 @@ repo's patches, `xtask/libkrun/*.patch`, until upstream has them. The
 workspace takes it from `.libkrun`, which `cargo xtask libkrun` makes (a clone,
 the patches applied by `git am`), and makes again when the pin or a patch
 changes; cargo can't load the workspace before it's there. `cargo xtask dist`
-and `cargo xtask test` make it first, as do `bin/bottle-vm` and `bin/folio`. A
+and `cargo xtask test` make it first, as do `bin/bottle-vm` and `bin/bottle`. A
 patch is worked on in `.libkrun`, a commit there, then written back with `git
 format-patch --zero-commit --no-signature -o ../xtask/libkrun v1.19.8`. Each
 patch is an upstream pull request's commit, ported to the release, its message
 naming the request: it goes when a release has it.
 
-`bin/bottle-vm` and `bin/folio`, shell scripts, build bottle-vm from the
+`bin/bottle-vm` and `bin/bottle`, shell scripts, build bottle-vm from the
 checkout first when its sources have changed since it was (`libexec/bottle-vm-build`:
 a hash of their contents, `sha256sum`'s, against the one the last build left,
 then one `cargo xtask dist` for every distribution whose sources differ,
 which builds and copies only what's changed: this machine's and the ones
 runners take, on a Mac Linux's two, by one cargo in a Linux VM, and on Linux
 the other architecture's, by the same cargo as its own, with Debian's cross
-gcc), then run bottle-vm, or folio with `BOTTLE_VM` naming it. `bin/folio`
-builds folio-cli too, the same way (`libexec/folio-build`, its own sources' hash),
-and sets `FOLIO_CLI`. Nothing else builds them: folio runs `$BOTTLE_VM`, else
-`bottle-vm` on `PATH`, and `$FOLIO_CLI`, else `folio-cli` on `PATH`. folio's tests,
-the suites that drive bottle-vm from folio's side among them, are in
-[folio](folio/README.md#development).
+gcc), then run bottle-vm, or bottle with `BOTTLE_VM` naming it. `bin/bottle`
+builds bottle-cli too, the same way (`libexec/bottle-build`, its own sources' hash),
+and sets `BOTTLE_CLI`. Nothing else builds them: bottle runs `$BOTTLE_VM`, else
+`bottle-vm` on `PATH`, and `$BOTTLE_CLI`, else `bottle-cli` on `PATH`. bottle's tests,
+the suites that drive bottle-vm from bottle's side among them, are in
+[bottle](bottle/README.md#development).

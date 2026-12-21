@@ -3,7 +3,7 @@
 //! First this Mac's own distribution (target/dist), whose bottle-vm then builds the builder, an
 //! image of Debian with what `cargo xtask dist` takes on Linux to build for both of Linux's
 //! targets (the `cc` and `rust` features, as a bottle's are installed, and what this repo's own
-//! feature, .folio/feature, says its build needs: the C toolchains, the VM's own and a cross one for
+//! feature, .bottle/feature, says its build needs: the C toolchains, the VM's own and a cross one for
 //! the other architecture, and Rust's musl targets), and runs it as a machine, this repo
 //! read-only at /src. There one `cargo xtask dist --target TRIPLE...` builds the distributions
 //! asked for, by one cargo, and each comes out as a tar, over exec, into its directory here.
@@ -189,10 +189,10 @@ fn take_out(exec: &dyn Fn(&[&str]) -> Command, there: &Path, out: &Path) -> Resu
 /// other scripts make another stage.
 ///
 /// The repo's feature is read from the working tree, as the build is: a bottle reads it from the
-/// commit it starts at instead (folio/src/features/repo.rs).
+/// commit it starts at instead (bottle/src/features/repo.rs).
 fn recipe(debian: &str) -> Result<Recipe> {
-    // folio's features, borrowed: the same cc and rust a bottle gets.
-    let features = root().join("folio/features");
+    // bottle's features, borrowed: the same cc and rust a bottle gets.
+    let features = root().join("bottle/features");
     let user: BTreeMap<String, String> = [
         ("_REMOTE_USER", "root"),
         ("_REMOTE_USER_HOME", "/root"),
@@ -201,10 +201,10 @@ fn recipe(debian: &str) -> Result<Recipe> {
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .into();
-    let repo = read_json(&root().join(".folio/feature/devcontainer-feature.json"))?;
+    let repo = read_json(&root().join(".bottle/feature/devcontainer-feature.json"))?;
     let musl = repo["dependsOn"]["rust"]["targets"]
         .as_str()
-        .ok_or(".folio/feature: dependsOn names no rust targets for the builder to build")?
+        .ok_or(".bottle/feature: dependsOn names no rust targets for the builder to build")?
         .to_string();
     let rust: BTreeMap<String, String> = [
         ("TOOLCHAIN", "stable"),

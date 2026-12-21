@@ -1,4 +1,4 @@
-//! bottle-vm's store moved from ~/.bottle to ~/.bottle/vm when bottle, which was folio, took
+//! bottle-vm's store moved from ~/.bottle to ~/.bottle/vm when bottle, which was bottle, took
 //! ~/.bottle for its own. The first bottle-vm to run with the default home moves what it kept
 //! there, under a lock, and points each machine's config at the stages' new place. It won't while
 //! a machine runs from the old place: a running VM reopens its sockets, its CA and the HTTP cache

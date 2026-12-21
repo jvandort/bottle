@@ -198,6 +198,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "bottle"
+version = "0.1.0"
+dependencies = [
+ "bottle-formats",
+ "clap",
+ "crossterm",
+ "flate2",
+ "libc",
+ "ratatui",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook 0.4.6",
+ "tar",
+ "time",
+]
+
+[[package]]
 name = "bottle-agent"
 version = "0.1.0"
 dependencies = [
@@ -261,6 +283,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "time",
+]
+
+[[package]]
+name = "bottle-standin"
+version = "0.1.0"
+dependencies = [
+ "bottle-formats",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -711,37 +742,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "folio"
-version = "0.1.0"
-dependencies = [
- "bottle-formats",
- "clap",
- "crossterm",
- "flate2",
- "libc",
- "ratatui",
- "rcgen",
- "rustix",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook 0.4.6",
- "tar",
- "time",
-]
-
-[[package]]
-name = "folio-standin"
-version = "0.1.0"
-dependencies = [
- "bottle-formats",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "futures"

@@ -1,0 +1,410 @@
+//! Snapshots: what a paused thread keeps of its bottle, in an archive per mount and one of Claude's.
+//!
+//! Each mount is archived the same way: `workspace.tar.gz` is /workspace, `notes.tar.gz` /notes, and
+//! `repo-notes.tar.gz` and `global-notes.tar.gz` the notes it shares (a snapshot from before one of
+//! them has none, and a resume then checks it out afresh). An
+//! archive holds the checkout's `.git` (config, HEAD, the index, every ref, the stash, the reflog,
+//! the worktrees' own, and the objects the bottle made itself -- the ones it borrows from the repo
+//! through alternates aren't copied), and of the checkout and each of its worktrees, wherever it
+//! is, only what git can't give back: files changed from the index, and untracked ones that aren't
+//! ignored, a repo of another's among them, whole. A worktree in the checkout is a root of its own,
+//! not untracked files of the checkout's. Ignored files (build outputs, node_modules) are left out:
+//! they can be huge, and rebuilding them is cheaper than carrying them. The files the index has as
+//! they are come back from the index (rebuild), as do the deleted ones, deleted again from a list
+//! each root's git directory keeps in the archive, `bottle-deleted`; a snapshot from before has no
+//! list, and every file in its archive, so it's rebuilt from nothing. The new bottle mounts the same
+//! repo at the same path, so the alternates file still points at the objects it borrows. A worktree
+//! outside the checkout is archived by its path, and comes back there.
+//!
+//! `claude.tar.gz` is ~/.claude, less what's only cache: the conversation, its subagents and
+//! memory, /rewind's file history, the prompt history, and settings.json, with the choices made in
+//! the thread (`/model` and the like). settings.json comes back whole, over the one the claude
+//! feature wrote into the new image, so a change to that feature's options since reaches a thread
+//! only when it's started afresh; the feature rarely changes, and threads don't live long. Leaving
+//! out by name means a new kind of Claude Code state is kept without anyone having to notice it.
+//!
+//! Restoring them gets back the exact checkouts and conversation; a pause loses only running
+//! processes. A restored checkout is then pointed at the new bottle's objects and remotes
+//! (repoint), which bottle says where they are: a snapshot from an older bottle had them elsewhere.
+//! Archives travel over `bottle-vm exec`, never a mount. The scripts are POSIX sh, and `tar` either
+//! GNU's or BSD's.
+//!
+//! An archive is the agent's, made in a bottle it controls, so on this machine it's only ever
+//! copied, and read through to check it's whole: never unpacked, and never run git in. A repo's own
+//! config can make git run commands (`core.fsmonitor`, a filter driver), so git run on the agent's
+//! `.git` here would be running the agent's commands outside the sandbox. What bottle needs to know
+//! about a paused thread's workspace -- what in it was never pushed -- it records in the bottle at
+//! pause, as `work.txt`.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use crate::shell::quote as q;
+
+pub const WORKSPACE_ARCHIVE: &str = "workspace.tar.gz";
+pub const NOTES_ARCHIVE: &str = "notes.tar.gz";
+pub const REPO_NOTES_ARCHIVE: &str = "repo-notes.tar.gz";
+pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";
+pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
+/// The workspace's branches and whether it had changes, as the bottle saw them at pause.
+pub const WORK: &str = "work.txt";
+
+/// ~/.claude's files that are only cache, and CLAUDE.md: a link to the ~/BOTTLE.md that every
+/// bottle writes afresh.
+const CLAUDE_LEFT_OUT: [&str; 7] = [
+    "CLAUDE.md",
+    "plugins",
+    "cache",
+    "telemetry",
+    "policy-limits*",
+    "remote-settings.json",
+    "backups",
+];
+
+/// Writes `workspace`'s archive to stdout. Tracked files since deleted are skipped, and so are
+/// untracked files bigger than `max` bytes, if it's given.
+pub fn workspace_out(workspace: &str, max: Option<u64>) -> String {
+    let max = max.map(|m| m.to_string()).unwrap_or_default();
+    format!("p={}\nm={max}\n{WORKSPACE_OUT}", q(workspace))
+}
+
+/// The checkout at $p's archive: its .git, and each root's files that git can't give back (see the
+/// module's doc), a worktree's in the checkout by their paths in it, and one's elsewhere by its own.
+/// tar is given no directory but .git and a repo of another's, so nothing ignored comes along. With
+/// $m, an untracked file bigger than $m bytes is left out, but a changed tracked one never is. A
+/// repo of another's is still taken whole.
+const WORKSPACE_OUT: &str = r#"t=$(mktemp -d) || exit 1
+trap 'rm -rf "$t"' EXIT
+cd "$p" || exit 1
+git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while IFS= read -r r; do
+  if [ "$r" != "$p" ] && [ -e "$r/.git" ]; then printf '%s\n' "$r"; fi
+done > "$t/roots"
+root() {
+  ( cd "$1" || exit 0
+    d=$(git rev-parse --absolute-git-dir) || exit 0
+    printf '%s\n' "$d" >> "$t/dirs"
+    git update-index -q --refresh >/dev/null 2>&1
+    git ls-files -z -d > "$d/bottle-deleted"
+    git ls-files -z -m | xargs -0 sh -c "$keep" sh "$1" "$2" "$t/roots" ""
+    git ls-files -z -o --exclude-standard | xargs -0 sh -c "$keep" sh "$1" "$2" "$t/roots" "$m" )
+}
+keep='r=$1 x=$2 roots=$3 m=$4; shift 4
+for f do
+  if [ -d "$f" ] && [ ! -L "$f" ] && grep -qxF -- "$r/${f%/}" "$roots"; then continue; fi
+  if [ -n "$m" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ -n "$(find "./$f" -prune -size +"$m"c)" ]; then continue; fi
+  if [ -e "$f" ] || [ -L "$f" ]; then printf "%s%s\0" "$x" "$f"; fi
+done'
+printf '.git\0' > "$t/list"
+root "$p" "" >> "$t/list"
+while IFS= read -r r; do
+  case $r in "$p"/*) x=${r#"$p"/}/ ;; *) x=$r/ ;; esac
+  printf '%s.git\0' "$x" >> "$t/list"
+  root "$r" "$x" >> "$t/list"
+done < "$t/roots"
+tar -czPf - --null -T "$t/list"
+s=$?
+while IFS= read -r d; do rm -f "$d/bottle-deleted"; done < "$t/dirs"
+exit $s"#;
+
+/// Replaces `workspace` with the archive on stdin: a worktree elsewhere goes back to its path.
+pub fn workspace_in(workspace: &str) -> String {
+    format!("cd {workspace} && find . -mindepth 1 -maxdepth 1 -exec rm -rf {{}} + && tar -xzPf -")
+}
+
+/// Gives back the files of the checkout at `workspace`, and of its worktrees, that its archive left
+/// to the index, once it's restored and repointed (the objects are the new bottle's), and deletes
+/// again the ones it had deleted. A root without its list is from before, and has every file.
+pub fn rebuild(workspace: &str) -> String {
+    format!("p={}\n{REBUILD}", q(workspace))
+}
+
+const REBUILD: &str = r#"cd "$p" 2>/dev/null && [ -e .git ] || exit 0
+rebuild() {
+  ( cd "$1" || exit 0
+    d=$(git rev-parse --absolute-git-dir) || exit 0
+    [ -f "$d/bottle-deleted" ] || exit 0
+    git checkout-index -a -q 2>/dev/null
+    xargs -0 rm -f -- < "$d/bottle-deleted"
+    rm -f "$d/bottle-deleted"
+    git update-index -q --refresh >/dev/null 2>&1
+    exit 0 )
+}
+rebuild "$p"
+git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r r; do
+  if [ "$r" != "$p" ] && [ -e "$r/.git" ]; then rebuild "$r"; fi
+done"#;
+
+/// Points the checkout at `path` at its bottle's objects and remotes' URLs, as bottle's status
+/// gives them. None: its objects were fetched, so they're all in the snapshot's .git.
+pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String>) -> String {
+    let alternates = format!("{}/.git/objects/info/alternates", q(path));
+    let mut lines = vec![
+        "set -e".to_string(),
+        match objects {
+            Some(objects) => format!("echo {} > {alternates}", q(objects)),
+            // A snapshot of the checkout when it was mounted lacks what it borrowed.
+            None => {
+                format!("borrowed=; if [ -e {alternates} ]; then rm {alternates}; borrowed=1; fi")
+            }
+        },
+    ];
+    for (name, url) in urls {
+        lines.push(format!(
+            "git -C {p} remote set-url {n} {u} 2>/dev/null || git -C {p} remote add {n} {u}",
+            p = q(path),
+            n = q(name),
+            u = q(url)
+        ));
+    }
+    // So it's fetched whole, as a clone would, from each remote: a fetch alone would take what's
+    // missing as there. Not from a remote with no refs (a lane nobody has pushed to), which
+    // ls-remote says by exiting 2: git asks it for a pack anyway, and over HTTP fails with
+    // "expected 'packfile'" (over file:// it hangs). Any other failure, the fetch says.
+    if objects.is_none() && !urls.is_empty() {
+        let fetches: Vec<String> = urls
+            .keys()
+            .map(|n| {
+                format!(
+                    "s=0; git -C {p} ls-remote -q --exit-code {n} >/dev/null || s=$?; \
+                     if [ $s != 2 ]; then git -C {p} fetch -q --refetch {n}; fi",
+                    p = q(path),
+                    n = q(n)
+                )
+            })
+            .collect();
+        lines.push(format!(
+            "if [ -n \"$borrowed\" ]; then {}; fi",
+            fetches.join("; ")
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn claude_out() -> String {
+    let excludes: Vec<String> = CLAUDE_LEFT_OUT
+        .iter()
+        .map(|n| format!("--exclude='./{n}'"))
+        .collect();
+    format!(
+        "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -czf - {} .",
+        excludes.join(" ")
+    )
+}
+
+pub const CLAUDE_IN: &str = "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -xzf -";
+
+/// Fail unless `path` is a whole gzipped tar: read to the end, every member.
+pub fn check(path: &Path) -> Result<(), String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    read_through(path)
+        .map_err(|e| format!("{name} came back incomplete ({e}); nothing was changed"))
+}
+
+fn read_through(path: &Path) -> std::io::Result<()> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(path)?));
+    let mut sink = [0u8; 64 * 1024];
+    let mut members = 0;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        while entry.read(&mut sink)? > 0 {}
+        members += 1;
+    }
+    // An empty or cut-short gzip stream reads as a tar with nothing in it: it's taken as broken.
+    if members == 0 {
+        return Err(std::io::Error::other("empty file"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn the_scripts_are_as_they_were() {
+        assert_eq!(
+            workspace_out("/workspace", None),
+            format!("p=/workspace\nm=\n{WORKSPACE_OUT}")
+        );
+        assert_eq!(
+            workspace_out("/workspace", Some(8)),
+            format!("p=/workspace\nm=8\n{WORKSPACE_OUT}")
+        );
+        assert_eq!(rebuild("/my work"), format!("p='/my work'\n{REBUILD}"));
+        assert_eq!(
+            claude_out(),
+            "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -czf - --exclude='./CLAUDE.md' --exclude='./plugins' --exclude='./cache' --exclude='./telemetry' --exclude='./policy-limits*' --exclude='./remote-settings.json' --exclude='./backups' ."
+        );
+        let urls = BTreeMap::from([(
+            "origin".to_string(),
+            "http://git.bottle.internal/workspace/origin".to_string(),
+        )]);
+        assert_eq!(
+            repoint("/workspace", Some("/mnt/objects/workspace"), &urls),
+            "set -e\necho /mnt/objects/workspace > /workspace/.git/objects/info/alternates\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
+        );
+        // Fetched, its objects are all its own; a snapshot from when it was mounted has them back.
+        assert!(repoint("/repo-notes", None, &BTreeMap::new()).starts_with(
+            "set -e\nborrowed=; if [ -e /repo-notes/.git/objects/info/alternates ]; then rm"
+        ));
+    }
+
+    /// The files of the archive of the checkout at `p`, untracked ones over `max` left out.
+    fn archived(p: &Path, max: Option<u64>) -> Vec<String> {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(workspace_out(&p.to_string_lossy(), max))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut tar = std::process::Command::new("tar")
+            .arg("-tzf")
+            .arg("-")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        tar.stdin.take().unwrap().write_all(&out.stdout).unwrap();
+        let listed = tar.wait_with_output().unwrap();
+        let mut files: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter(|l| !l.starts_with(".git"))
+            .map(String::from)
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn an_untracked_file_over_the_limit_is_left_out_but_a_changed_one_never_is() {
+        let _env = crate::tempdir::isolated();
+        let tmp = crate::tempdir::Dir::new();
+        let p = crate::tempdir::repo(&tmp.path().join("w"));
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&p)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        std::fs::write(p.join("tracked"), "small").unwrap();
+        git(&["add", "tracked"]);
+        git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@x",
+            "commit",
+            "-q",
+            "-m",
+            "t",
+        ]);
+        std::fs::write(p.join("tracked"), "x".repeat(200)).unwrap();
+        std::fs::write(p.join("small"), "x".repeat(100)).unwrap();
+        std::fs::write(p.join("big"), "x".repeat(101)).unwrap();
+        std::fs::create_dir(p.join("-dir")).unwrap();
+        std::fs::write(p.join("-dir/big"), "x".repeat(101)).unwrap();
+        assert_eq!(archived(&p, Some(100)), ["small", "tracked"]);
+        assert_eq!(archived(&p, None), ["-dir/big", "big", "small", "tracked"]);
+    }
+
+    /// The repoint of a fetched checkout, run on one whose snapshot was taken mounted.
+    #[test]
+    fn a_checkout_that_was_mounted_gets_back_what_it_borrowed() {
+        // Its commits, without the config of whoever runs it, which could sign them.
+        let _env = crate::tempdir::isolated();
+        let tmp = crate::tempdir::Dir::new();
+        let (host, notes) = (tmp.path().join("host"), tmp.path().join("notes"));
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "a")
+                .env("GIT_AUTHOR_EMAIL", "a@x")
+                .env("GIT_COMMITTER_NAME", "a")
+                .env("GIT_COMMITTER_EMAIL", "a@x")
+                .output()
+                .unwrap();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).to_string(),
+            )
+        };
+        crate::tempdir::repo(&host);
+        std::fs::create_dir(&notes).unwrap();
+        assert!(git(&notes, &["init", "-q", "-b", "main"]).0);
+        let alternates = notes.join(".git/objects/info/alternates");
+        std::fs::write(
+            &alternates,
+            host.join(".git/objects").to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        let url = format!("file://{}", host.display());
+        assert!(git(&notes, &["fetch", "-q", &url, "main"]).0);
+        assert!(git(&notes, &["update-ref", "refs/heads/main", "FETCH_HEAD"]).0);
+        assert!(git(&notes, &["commit", "-q", "--allow-empty", "-m", "a note"]).0);
+        // The snapshot's alternates name the old bottle's mount, which the new one hasn't.
+        std::fs::write(&alternates, "/mnt/objects/notes\n").unwrap();
+        assert!(!git(&notes, &["log", "-q"]).0);
+        // A lane nobody has pushed to: there's nothing to refetch from it.
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert!(git(&empty, &["init", "-q", "--bare"]).0);
+        let urls = BTreeMap::from([
+            ("host".to_string(), url),
+            ("user".to_string(), format!("file://{}", empty.display())),
+        ]);
+        let script = repoint(&notes.to_string_lossy(), None, &urls);
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "{script}");
+        assert!(!alternates.exists());
+        assert!(git(&notes, &["fsck", "--connectivity-only"]).0);
+        assert_eq!(git(&notes, &["log", "--format=%s"]).1.lines().count(), 2);
+    }
+
+    #[test]
+    fn a_whole_archive_passes_and_a_cut_one_doesnt() {
+        let tmp = crate::tempdir::Dir::new();
+        let whole = tmp.path().join("claude.tar.gz");
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            File::create(&whole).unwrap(),
+            Default::default(),
+        ));
+        let data = vec![7u8; 100_000];
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_cksum();
+        builder.append_data(&mut header, "big", &data[..]).unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        check(&whole).unwrap();
+        let bytes = std::fs::read(&whole).unwrap();
+        let cut = tmp.path().join("cut.tar.gz");
+        File::create(&cut)
+            .unwrap()
+            .write_all(&bytes[..bytes.len() / 2])
+            .unwrap();
+        assert!(
+            check(&cut)
+                .unwrap_err()
+                .starts_with("cut.tar.gz came back incomplete (")
+        );
+        let empty = tmp.path().join("claude.tar.gz.empty");
+        File::create(&empty).unwrap();
+        assert!(check(&empty).is_err());
+    }
+}

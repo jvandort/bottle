@@ -6,7 +6,7 @@
 //!
 //! There was a fourth, `reference-transaction`, which brought the working line along when a fetch
 //! moved its upstream while you read. It ran on every ref git moved, so it went: what moves a
-//! working line under review is `curate git` (whoever runs it: you, or folio following an agent's
+//! working line under review is `curate git` (whoever runs it: you, or bottle following an agent's
 //! push), and an older curate's is deleted where it's found (RETIRED).
 
 use std::fs;

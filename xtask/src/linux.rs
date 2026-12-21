@@ -62,7 +62,7 @@ pub(super) fn linux_clis(
     let mut env: Vec<(String, OsString)> = vec![];
     for ((triple, c), agent) in triples.iter().zip(cs).zip(&agents) {
         args.extend(["--target", triple]);
-        // Its agent; and what cc-rs builds (libkrun's x86_64 kernel decoders, a release's folio's
+        // Its agent; and what cc-rs builds (libkrun's x86_64 kernel decoders, a release's bottle's
         // ring) with musl's headers.
         let key = triple.replace('-', "_");
         env.extend([
@@ -75,7 +75,7 @@ pub(super) fn linux_clis(
     cargo(&args, &env)?;
     let programs: &[&str] = match profile {
         Profile::Dev => &["bottle-vm"],
-        Profile::Release => &["bottle-vm", "folio", "curate"],
+        Profile::Release => &["bottle-vm", "bottle", "curate"],
     };
     for (triple, out) in dists {
         for program in programs {
