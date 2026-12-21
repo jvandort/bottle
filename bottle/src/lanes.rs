@@ -283,6 +283,11 @@ fn hooks() -> Result<PathBuf, String> {
 }
 
 /// Make `name` a lane remote of the repo: fetch reads namespace `out`, push writes `in_`.
+///
+/// One remote, two namespaces. `uploadpack` and `receivepack` name the command git runs on the
+/// remote side, so pointing them at different namespaces means `git fetch` reads what the bottle
+/// wrote and `git push` writes what it reads. Every setting is written with --replace-all, so
+/// registering again repairs a remote that was edited.
 pub fn register_remote(repo: &Path, name: &str, out: &str, in_: &str) -> Result<(), String> {
     let hooks = hooks()?;
     let settings = [
