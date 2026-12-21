@@ -2,7 +2,7 @@
 //! from this machine's, and the memory its guest has freed given back.
 //!
 //! - **The clock**: a VM's starts from its RTC, which counts whole seconds, so it starts behind
-//!   (and a certificate this machine made a moment ago, bottled's for a bottle, isn't valid yet
+//!   (and a certificate this machine made a moment ago, a bottle's CA's, isn't valid yet
 //!   there), and drifts. Set with `date`, when the agent first answers, then at every round.
 //! - **Memory**: the guest gives back free memory only in whole 2 MiB blocks (free page
 //!   reporting, at libkrun's Replace granularity), and keeps every file it read cached. So the

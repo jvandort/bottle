@@ -5,17 +5,17 @@
 #   - the genie user, UID 1000, with passwordless sudo
 #   - /workspace, owned by genie: the checkout
 #   - git: setting up /workspace, pushing work back to the host, and
-#     `bottle delete`'s check for unpushed work
+#     `folio pause`'s check for unpushed work
 #   - sshd, for IDEs
 #   - ca-certificates, so the entrypoint can trust the machine's CA, which
 #     bottle-vm gives at /run/bottle/ca.crt, when the bottle starts;
 #     NODE_EXTRA_CA_CERTS points at the store's bundle, so Node tools (Claude
 #     Code among them) trust it too
-# bottle verifies it whenever a bottle starts (CONTRACT in folio/folio/bottle/bottles.py);
+# bottle verifies it whenever a bottle starts (CONTRACT in folio/src/bottles/machine.rs);
 # keep the two in sync.
 #
 # A feature like the others, installed first and on its own, on Debian 13 by
-# name (DEBIAN in folio/folio/bottle/images.py), so every bottle shares it. What a bottle
+# name (DEBIAN in folio/src/images.rs), so every bottle shares it. What a bottle
 # runs when it starts, bottle-entrypoint and sshd, is bottle's own (ENTRYPOINT
 # and CMD there).
 #

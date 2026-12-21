@@ -87,7 +87,7 @@ fn packing_tar() -> std::process::Command {
     tar
 }
 
-/// The mke2fs bottle runs: $BOTTLE_MKE2FS, else the one beside this program.
+/// The mke2fs bottle-vm runs: $BOTTLE_MKE2FS, else the one beside this program.
 fn mke2fs() -> std::io::Result<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("BOTTLE_MKE2FS") {
         return Ok(path.into());

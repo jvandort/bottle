@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Runs under tini on every bottle start (ENTRYPOINT in folio/folio/bottle/images.py). Keep it fast.
+# Runs under tini on every bottle start (ENTRYPOINT in folio/src/images.rs). Keep it fast.
 
 # sshd setup needs root; skip it when the container runs as another user (`run --user`).
 if [ "$(id -u)" = 0 ]; then
@@ -21,7 +21,7 @@ if [ "$(id -u)" = 0 ]; then
 
   # bottle sets some variables as the machine's env; SSH sessions only see
   # /etc/environment, so mirror there the ones BOTTLE_MIRROR_ENV names,
-  # currently the stand-in tokens a feature asked for (see folio/folio/bottle/auth.py).
+  # currently the stand-in tokens a feature asked for (see folio/src/bottles/mod.rs).
   # Rewritten on every start.
   for var in ${BOTTLE_MIRROR_ENV:-}; do
     sed -i "/^$var=/d" /etc/environment
@@ -30,5 +30,5 @@ if [ "$(id -u)" = 0 ]; then
   done
 fi
 
-# Run the command: sshd by default (CMD in folio/folio/bottle/images.py), or whatever was passed to `run`.
+# Run the command: sshd by default (CMD in folio/src/images.rs), or whatever was passed to `run`.
 exec "$@"

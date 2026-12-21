@@ -74,7 +74,7 @@ pub(super) fn sidecar_state(engine: &Engine, thread: &Thread) -> Result<(State, 
     Ok((state, granted))
 }
 
-/// Start the thread's sidecar with its bottle, if it has one that's stopped: bottle starts only the
+/// Start the thread's sidecar with its bottle, if it has one that's stopped: bottle-vm starts only the
 /// one asked.
 pub(super) fn start_sidecar(engine: &Engine, thread: &Thread) -> Result<(), String> {
     if thread.sidecar.is_none() {

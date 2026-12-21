@@ -1,7 +1,6 @@
 //! The HTTP cache, at the host side of a bottle's network: what a bottle downloads from a host the
 //! policy says to cache (policy.rs's Cached) is answered here, from the store where it can be (see
-//! store.rs), as bottled answered it (Gateway._serve_cached in folio/folio/bottle/egress.py, whose rules
-//! these are), and kept when it's fetched, for the next bottle.
+//! store.rs), and kept when it's fetched, for the next bottle.
 //!
 //! Over https, the bottle's TLS is terminated here, with a certificate for the host from the
 //! machine's caching CA (see ca.rs), which the bottle trusts; over plain http (an apt repository's,
@@ -81,7 +80,7 @@ pub struct Context {
 }
 
 impl Context {
-    /// The store bottled keeps, `ca`'s CA, and the system's trusted roots.
+    /// The store at bottle-vm's home, `ca`'s CA, and the system's trusted roots.
     pub fn new(ca: Option<String>) -> Context {
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);

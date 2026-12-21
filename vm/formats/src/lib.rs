@@ -1,6 +1,6 @@
 //! The JSON bottle-vm takes and gives, as Rust types: what a program that runs bottle-vm (folio)
 //! builds and reads, and what bottle-vm itself parses and prints, from one definition. Types only:
-//! what bottle does with them is bottle's own (bottle-net's policy.rs decides by a
+//! what bottle-vm does with them is its own (bottle-net's policy.rs decides by a
 //! Policy, bottle-disk builds a Recipe).
 //!
 //! What's empty (an empty list, no value) is left out of what's written: it reads back the same.

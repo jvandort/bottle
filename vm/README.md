@@ -107,8 +107,8 @@ Put `--` before the command if it takes options of its own; `-t` gives it a
 terminal.
 
 ```sh
-bottle exec foo -- claude -p 'fix the failing test'
-bottle exec foo -- cat /workspace/report.json | jq .failures
+bottle-vm exec foo -- claude -p 'fix the failing test'
+bottle-vm exec foo -- cat /workspace/report.json | jq .failures
 ```
 
 ### `bottle-vm cp SRC DST`
@@ -123,9 +123,9 @@ unpacked, here. Either way it's unpacked beside DST first, so a copy that
 fails leaves DST as it was.
 
 ```sh
-bottle cp foo:build/reports/tests .
-bottle cp ./fixtures foo:/workspace/src/test/
-bottle cp foo:build/libs/app.jar bar:
+bottle-vm cp foo:build/reports/tests .
+bottle-vm cp ./fixtures foo:/workspace/src/test/
+bottle-vm cp foo:build/libs/app.jar bar:
 ```
 
 ### `bottle-vm start MACHINE` / `bottle-vm stop MACHINE`
@@ -179,7 +179,7 @@ the directory to empty it sooner. bottle-vm logs each request to a cached host
 in the machine's `boot.log` (`~/.bottle/krun/machines/<machine>/boot.log`), and
 whether it was a `hit`, `stored`, or `passed` on.
 
-**apt's packages are kept too**, with nothing for a feature to name: bottle
+**apt's packages are kept too**, with nothing for a feature to name: bottle-vm
 knows Debian's repositories and those features declare, and keeps their
 packages (each repository's `.deb` files, whose names carry their versions;
 never its indexes), for every image built and every bottle, whatever the

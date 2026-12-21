@@ -28,7 +28,7 @@ pub struct Image {
     pub config: RunConfig,
 }
 
-/// What an image's config says of running it: the part bottle keeps.
+/// What an image's config says of running it: the part bottle-vm keeps.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct RunConfig {

@@ -10,12 +10,12 @@
 #
 # serve also gives the agent a tool, send, for a message to another bottle,
 # which arrives there as an event from this one: to answer an event, the agent
-# sends to its from, an address bottled issued for answering it. The message
+# sends to its from, an address folio serve issued for answering it. The message
 # is POSTed to folio serve at http://messages.bottle.internal/, which runs send in the
-# bottle it's for, and the tool's result is bottled's answer: delivered, or why
+# bottle it's for, and the tool's result is folio serve's answer: delivered, or why
 # not. A bottle with the message-any permission can also send to a bottle's
 # name, and one with list-bottles has a tool that lists them. Which tools serve
-# offers, it reads from BOTTLE_PERMISSIONS; what they may do, bottled decides.
+# offers, it reads from BOTTLE_PERMISSIONS; what they may do, folio serve decides.
 #
 # The two meet in the spool, where an event is a file that moves through three
 # directories, each move a rename, which exactly one side wins:
@@ -85,9 +85,9 @@ forward() {
   rm -f "$spool/sent/$1"
 }
 
-# Answers tools/call request $1 with bottled's answer: an error when it refused
+# Answers tools/call request $1 with folio serve's answer: an error when it refused
 # or couldn't be reached. list_bottles is answered even when it isn't offered:
-# bottled is what refuses it.
+# folio serve is what refuses it.
 call() {
   case "$(printf '%s' "$1" | jq -r '.params.name')" in
     send)

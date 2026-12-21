@@ -6,7 +6,7 @@
 //! it at /run/bottle/ca.crt, for the image to put in its trust store). Made when it's first asked
 //! for (certificate: as a machine starts, or a build step asks), kept in $BOTTLE_HOME/krun/ca/NAME/HASH/, HASH being of its hosts: other hosts
 //! make another CA, and the old one goes. Its key never leaves bottle-vm. A host's certificate is
-//! minted from it when a connection first needs one, with one leaf key per CA, as bottled does.
+//! minted from it when a connection first needs one, with one leaf key per CA.
 //!
 //! Certificates start an hour before they're made: a guest's clock a little behind the host's
 //! would otherwise find one not yet valid.

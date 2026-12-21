@@ -44,9 +44,9 @@ unset IFS
 # from the image would share.
 #
 # How it's authenticated: the token is a placeholder, and no secret (see
-# folio/folio/bottle/features.py, STANDIN). bottled terminates the TLS to the server with a
-# certificate from the egress CA, which the bottle trusts, and puts the access
-# key in place of this one on the way out (see folio/folio/bottle/egress.py), so the key
+# STANDIN in folio/src/auth.rs). bottle-vm terminates the TLS to the server with a
+# certificate from the machine's CA, which the bottle trusts, and folio serve puts the
+# access key in place of this one on the way out (see folio/src/serve/credentials), so the key
 # never enters a bottle.
 config="$_REMOTE_USER_HOME/.claude.json"
 [ -f "$config" ] || echo '{}' > "$config"

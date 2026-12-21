@@ -22,7 +22,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// The store bottled keeps too: $BOTTLE_HOME/cache/http.
+    /// The store at bottle-vm's home: $BOTTLE_HOME/cache/http.
     pub fn at_home() -> Store {
         let home = std::env::var_os("BOTTLE_HOME").map_or_else(
             || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle"),

@@ -9,7 +9,7 @@ set -eu
 
 # The channel: bottle-event serve takes events into Claude's session, and gives
 # it a tool to send messages to other bottles; bottle-event send is how an event
-# gets in, run in the bottle by bottled, or by `bottle-vm exec`. It needs jq,
+# gets in, run in the bottle by folio serve, or by `bottle-vm exec`. It needs jq,
 # inotify-tools and curl; flock is util-linux, already in the base image.
 install -m 0755 bottle-event /usr/local/bin/bottle-event
 
@@ -19,11 +19,11 @@ install -m 0755 bottle-statusline /usr/local/bin/bottle-statusline
 
 # How this feature is authenticated, since JSON has no room for a comment:
 #
-#   Claude Code talks to https://api.anthropic.com as it always does. bottled
-#   terminates that TLS with a certificate from the egress CA,
+#   Claude Code talks to https://api.anthropic.com as it always does. bottle-vm
+#   terminates that TLS with a certificate from the machine's CA,
 #   which the bottle trusts (NODE_EXTRA_CA_CERTS, set by the base image), and
-#   puts the subscription token in place of the stand-in Claude Code sends
-#   (see folio/folio/bottle/egress.py) -- on inference, and on the organization's managed
+#   folio serve puts the subscription token in place of the stand-in Claude Code
+#   sends (see folio/src/serve/credentials) -- on inference, and on the organization's managed
 #   settings and policy limits, which ignore ANTHROPIC_BASE_URL.
 #
 #   CLAUDE_CODE_OAUTH_TOKEN is the credential's inject.standin, so bottle puts
@@ -31,7 +31,7 @@ install -m 0755 bottle-statusline /usr/local/bin/bottle-statusline
 #   real one is `claude setup-token`'s, run anywhere, stored with `folio auth
 #   set claude`. The stand-in is what puts Claude
 #   Code in subscription-token mode, so it sends the Authorization header (and
-#   the OAuth beta header the API wants with such a token) that bottled then
+#   the OAuth beta header the API wants with such a token) that folio serve then
 #   replaces on the way out.
 
 # Settings for the bottle's user, so Claude starts working straight away:
