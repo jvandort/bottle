@@ -415,12 +415,45 @@ pub(super) fn archive(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let Some(thread) = thread_of(engine, matches, &repo, "archive", false)? else {
         return Ok(0);
     };
-    threads::archive(engine, &repo, &thread)?;
+    if !archive_asking(engine, &repo, &thread)? {
+        println!("Not archived.");
+        return Ok(1);
+    }
     println!(
         "Archived thread {name}. Bring it back with: folio unarchive {name}",
         name = thread.name
     );
     Ok(0)
+}
+
+/// Archive the thread, offering first, on a terminal, to pause one with a bottle (only a paused
+/// thread is archived): false if told no. Without a terminal, one with a bottle is refused, as
+/// archiving refuses it.
+pub(crate) fn archive_asking(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<bool, String> {
+    let name = &thread.name;
+    let state = threads::state_of(engine, repo, thread)?;
+    let mut thread = thread.clone();
+    if !thread.broker
+        && !matches!(state, State::Paused | State::Missing)
+        && std::io::stdin().is_terminal()
+    {
+        let typed = prompt::input(&format!(
+            "Thread {name} is {state}, and only a paused thread is archived. Pause it first, asking its agent \
+             to get ready? [y/N] "
+        ));
+        if !typed.is_some_and(|t| t.trim().eq_ignore_ascii_case("y")) {
+            return Ok(false);
+        }
+        crate::log::say!("threads", "Pausing thread {name}...");
+        threads::pause(engine, repo, &thread, true)?;
+        thread = threads::load(repo, name)?;
+    }
+    threads::archive(engine, repo, &thread)?;
+    Ok(true)
 }
 
 pub(super) fn unarchive(matches: &ArgMatches) -> Outcome {
@@ -491,8 +524,13 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
 
 pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let repo = current()?;
-    let Some(thread) = thread_of(engine, matches, &repo, "delete", false)? else {
-        return Ok(0);
+    // An archived thread too, by its name: deleting is the one thing done to it by name.
+    let thread = match arg(matches, "thread") {
+        Some(name) => threads::load_any(&repo, name)?,
+        None => match thread_of(engine, matches, &repo, "delete", false)? {
+            Some(thread) => thread,
+            None => return Ok(0),
+        },
     };
     if !flag(matches, "yes") {
         if !std::io::stdin().is_terminal() {
@@ -501,26 +539,36 @@ pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
                 thread.name
             ));
         }
-        let lost = threads::losses(engine, &repo, &thread)?;
-        if lost.is_empty() {
-            println!(
-                "Deleting {} loses nothing that isn't on your branches or origin's.",
-                thread.name
-            );
-        } else {
-            println!("Deleting {} loses:", thread.name);
-            for item in &lost {
-                println!("  {item}");
-            }
-        }
-        let typed = prompt::input(&format!("Type {} to delete it: ", thread.name))
-            .map(|t| t.trim().to_string());
-        if typed.as_deref() != Some(thread.name.as_str()) {
+        if !delete_asking(engine, &repo, &thread)? {
             println!("Not deleted.");
             return Ok(1);
         }
+    } else {
+        threads::delete(engine, &repo, &thread)?;
     }
-    threads::delete(engine, &repo, &thread)?;
     println!("Deleted thread {}", thread.name);
     Ok(0)
+}
+
+/// Delete the thread once you, told what that loses, type its name: false if you didn't.
+pub(crate) fn delete_asking(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
+    let lost = threads::losses(engine, repo, thread)?;
+    if lost.is_empty() {
+        println!(
+            "Deleting {} loses nothing that isn't on your branches or origin's.",
+            thread.name
+        );
+    } else {
+        println!("Deleting {} loses:", thread.name);
+        for item in &lost {
+            println!("  {item}");
+        }
+    }
+    let typed = prompt::input(&format!("Type {} to delete it: ", thread.name))
+        .map(|t| t.trim().to_string());
+    if typed.as_deref() != Some(thread.name.as_str()) {
+        return Ok(false);
+    }
+    threads::delete(engine, repo, thread)?;
+    Ok(true)
 }

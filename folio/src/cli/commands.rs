@@ -211,7 +211,7 @@ pub(super) fn command() -> Command {
                      and lane. It's left out of everything after: the menu but for its Archived section, and every command that takes a thread. Its bottle/THREAD remote goes, so a fetch \
                      of every remote leaves it alone, and comes back when it's unarchived. Its proposals to the \
                      shared notes stay. A new thread can't take its name. A thread with a bottle is paused \
-                     first: `folio pause THREAD`.",
+                     first, if you say so on a terminal, as `folio pause THREAD` does.",
                 )
                 .arg(thread_arg(true)),
         )
@@ -229,7 +229,8 @@ pub(super) fn command() -> Command {
                 .about("delete a thread")
                 .long_about(
                     "Delete a thread: its bottle, its lane and the bottle/THREAD remote, and what folio knows about \
-                     it. Says first what that would lose, and asks you to type the thread's name.",
+                     it. Says first what that would lose, and asks you to type the thread's name. An archived \
+                     thread is deleted too, by its name.",
                 )
                 .arg(thread_arg(true))
                 .arg(

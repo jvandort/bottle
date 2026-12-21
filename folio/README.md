@@ -169,7 +169,14 @@ move the shell it was started from, so `!` is only there when `shell.sh`'s
 function is, to do it once folio's gone. `a` on a thread, or anywhere in its view, leaves
 folio for the thread's Claude, as `folio claude` does (vim's `a` has no use in a
 list). `R` renames a thread, as `folio
-rename` does, so a paused one only. `c` on a thread's branch begins (or goes
+rename` does, so a paused one only. `D` deletes a thread, as `folio delete`
+does, once you've been told what that loses and typed its name. `A` archives
+it, as `folio archive` does, asking first whether to pause one that has a
+bottle. `P` pauses it, asking its agent to get ready as `folio pause` does, or
+resumes one that's paused or stopped, with Claude started in it but not
+attached to (`a` attaches). vim's `A` and `P` edit text, so they have no use in
+a list, and netrw's `P` opens a file in another window, which the menu has no
+use for. A row whose keys don't fit on the line under the menu has them on two. `c` on a thread's branch begins (or goes
 back to) curate's review of it in your repo, and leaves folio, as for a
 proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
@@ -252,12 +259,14 @@ runner's other bottles are untouched: once it's attached they're used as before.
 ## Archiving
 
 `folio archive THREAD` puts away a paused thread you think you're done with,
-and keeps all of it: its snapshot, its notes, and its lane. From then on it's
-out of reach. The thread picker and every command that takes a
-thread leave it out, and the menu lists it last, under Archived, in a table
+and keeps all of it: its snapshot, its notes, and its lane. One with a bottle
+is paused first, if you say so on a terminal, and refused without one. From
+then on it's out of reach. The thread picker and every command that takes a
+thread leave it out, but for `folio delete THREAD`, which deletes it as it
+would any thread. The menu lists it last, under Archived, in a table
 of the size of the snapshot it keeps, of what only it holds in git, and of its
-notes (as the threads' SNAPSHOT, GIT, and NOTES have them), and `x`
-still opens its notes. Its `bottle/<thread>` remote goes, so a fetch of every
+notes (as the threads' SNAPSHOT, GIT, and NOTES have them). There `x`
+still opens its notes, `D` deletes it, and `A` unarchives it. Its `bottle/<thread>` remote goes, so a fetch of every
 remote (curate's, say) leaves it alone, though its namespaces stay in your
 repo. Its proposals to the shared notes stay proposed, as a deleted thread's
 do. A new thread can't take its name, and is told there's an archived one.

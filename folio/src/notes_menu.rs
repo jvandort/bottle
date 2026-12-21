@@ -83,7 +83,9 @@ pub fn pending(items: &[Item]) -> Vec<Walk> {
     let mut walks: Vec<Walk> = Vec::new();
     for item in items {
         let sizes: Vec<&Size> = match item {
-            Item::Go { columns, .. } | Item::Open { columns, .. } => columns
+            Item::Go { columns, .. }
+            | Item::Open { columns, .. }
+            | Item::Archived { columns, .. } => columns
                 .iter()
                 .filter_map(|c| match c {
                     Cell::Size(s) => Some(s),
@@ -114,7 +116,9 @@ pub fn walked(items: &mut [Item], walk: &Walk, size: Option<u64>) {
     };
     for item in items {
         match item {
-            Item::Go { columns, .. } | Item::Open { columns, .. } => {
+            Item::Go { columns, .. }
+            | Item::Open { columns, .. }
+            | Item::Archived { columns, .. } => {
                 for cell in columns {
                     if let Cell::Size(s) = cell {
                         fill(s);
@@ -156,6 +160,14 @@ pub enum Item {
         columns: Vec<Cell>,
         /// What waits there, beside it: "no proposals".
         note: String,
+    },
+    /// An archived thread's row in its repo's table: `D` deletes it and `A` unarchives it, and its
+    /// notes, if it has any, are at `path`.
+    Archived {
+        repo: Repo,
+        name: String,
+        path: Option<PathBuf>,
+        columns: Vec<Cell>,
     },
     /// Another view: up a level, a repo's from the global, a thread's from its repo's. `note` says
     /// what waits there, and whether it's the repo you're in. A thread's has its notes at `path`.
@@ -209,6 +221,7 @@ impl Item {
             Item::Proposal(_)
                 | Item::Left(_)
                 | Item::Open { .. }
+                | Item::Archived { .. }
                 | Item::Go { .. }
                 | Item::Branch(_)
                 | Item::Remnant(_)
@@ -221,7 +234,12 @@ impl Item {
             Item::Heading(t) | Item::Part(t) | Item::Note(t) => t.clone(),
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
             Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
-            Item::Open { label, columns, .. } => format!("{label} {}", searched(columns)),
+            Item::Open { label, columns, .. }
+            | Item::Archived {
+                name: label,
+                columns,
+                ..
+            } => format!("{label} {}", searched(columns)),
             Item::Go {
                 label,
                 note,
@@ -250,7 +268,7 @@ impl Item {
             Item::Proposal(p) => Some(&p.store.path),
             Item::Left(left) => Some(&left.path),
             Item::Open { path, .. } => Some(path),
-            Item::Go { path, .. } => path.as_deref(),
+            Item::Go { path, .. } | Item::Archived { path, .. } => path.as_deref(),
             _ => None,
         }
     }
@@ -418,6 +436,15 @@ pub enum Action {
     Claude(Repo, String),
     /// A proposal deleted from its thread's lane, unaccepted.
     DeleteProposal(Proposal),
+    /// A thread deleted, archived or not, as `folio delete`: the repo, and the thread.
+    DeleteThread(Repo, String),
+    /// A thread archived, as `folio archive`, paused first if you agree.
+    Archive(Repo, String),
+    /// An archived thread brought back, as `folio unarchive`.
+    Unarchive(Repo, String),
+    /// A thread paused, as `folio pause`; one that's paused or stopped resumed instead, Claude
+    /// started in it, not attached to.
+    Pause(Repo, String),
 }
 
 /// What's in `view`. `current` is the repo `folio` was run in, if any.
@@ -609,7 +636,8 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         items.push(Item::Part("Left over".into()));
         items.extend(remnant_items(repo, &remnants, true));
     }
-    // Last, out of the way: there's nothing to go into, only their notes to read.
+    // Last, out of the way: there's nothing to go into, only their notes to read, and the thread
+    // to delete or unarchive.
     if !archived.is_empty() {
         // A table: the size of the snapshot it keeps, of what only it holds in git (still to
         // come), and of its notes.
@@ -631,16 +659,11 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 Cell::Size(notes_size(&path)),
                 Cell::Text(ago(when)),
             ];
-            items.push(if path.join(".git").exists() {
-                Item::Open {
-                    label: thread.name,
-                    path,
-                    columns,
-                    note: String::new(),
-                }
-            } else {
-                let cells: Vec<String> = columns.iter().map(Cell::shown).collect();
-                Item::Note(format!("{}  {}", thread.name, cells.join("  ")))
+            items.push(Item::Archived {
+                repo: repo.clone(),
+                name: thread.name,
+                path: path.join(".git").exists().then_some(path),
+                columns,
             });
         }
     }
@@ -964,6 +987,17 @@ pub fn listing(items: &[Item]) -> String {
                 if !note.is_empty() {
                     row.push(note.clone());
                 }
+                row
+            }
+            Item::Archived {
+                name,
+                path: at,
+                columns,
+                ..
+            } => {
+                let mut row = vec![name.clone()];
+                row.extend(columns.iter().map(Cell::shown));
+                row.push(at.as_deref().map(path).unwrap_or_default());
                 row
             }
             Item::Go {
@@ -1383,7 +1417,7 @@ impl Menu {
                     Action::Claude(repo.clone(), thread.clone())
                 });
             }
-            KeyCode::Enter | KeyCode::Char('d' | 'c' | 'x' | 'D' | 'R' | '!') => {
+            KeyCode::Enter | KeyCode::Char('d' | 'c' | 'x' | 'D' | 'R' | 'A' | 'P' | '!') => {
                 return match (key.code, self.selected()) {
                     (KeyCode::Char('d'), Some(Item::Proposal(p))) => Action::Diff(p.clone()),
                     (KeyCode::Char('c'), Some(Item::Proposal(p))) => Action::Review(p.clone()),
@@ -1392,6 +1426,38 @@ impl Menu {
                         .notes()
                         .map_or(Action::Nothing, |path| Action::Open(path.to_path_buf())),
                     (KeyCode::Char('D'), Some(Item::Left(left))) => Action::Delete(left.clone()),
+                    // A thread's row in its repo's view, and an archived one's: D deletes it, A
+                    // archives it or brings it back, and P pauses or resumes it.
+                    (
+                        KeyCode::Char('D'),
+                        Some(Item::Go {
+                            view: View::Thread(repo, thread),
+                            ..
+                        }),
+                    )
+                    | (
+                        KeyCode::Char('D'),
+                        Some(Item::Archived {
+                            repo, name: thread, ..
+                        }),
+                    ) => Action::DeleteThread(repo.clone(), thread.clone()),
+                    (
+                        KeyCode::Char('A'),
+                        Some(Item::Go {
+                            view: View::Thread(repo, thread),
+                            ..
+                        }),
+                    ) => Action::Archive(repo.clone(), thread.clone()),
+                    (KeyCode::Char('A'), Some(Item::Archived { repo, name, .. })) => {
+                        Action::Unarchive(repo.clone(), name.clone())
+                    }
+                    (
+                        KeyCode::Char('P'),
+                        Some(Item::Go {
+                            view: View::Thread(repo, thread),
+                            ..
+                        }),
+                    ) => Action::Pause(repo.clone(), thread.clone()),
                     (KeyCode::Char('D'), Some(Item::Proposal(p))) => {
                         Action::DeleteProposal(p.clone())
                     }
@@ -1424,10 +1490,104 @@ impl Menu {
         Action::Nothing
     }
 
+    /// The keys the chosen row takes, and what each does, for the line under the menu.
+    fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        let keys: &[(&str, &str)] = match self.selected() {
+            Some(Item::Proposal(_)) => &[
+                ("d", "diff, then accept"),
+                ("c", "review in curate"),
+                ("x", "open"),
+                ("!", "cd there"),
+                ("q", "quit"),
+            ],
+            Some(Item::Remnant(_)) => &[("D", "delete"), ("q", "quit")],
+            Some(Item::Left(_)) => &[
+                ("x", "open in Obsidian"),
+                ("!", "cd there"),
+                ("D", "delete"),
+                ("q", "quit"),
+            ],
+            Some(Item::Go { view, .. }) if self.up.as_ref() == Some(view) => {
+                &[("enter", "go up"), ("-", "go up"), ("q", "quit")]
+            }
+            Some(Item::Go {
+                path: Some(_),
+                columns,
+                ..
+            }) => {
+                return vec![
+                    ("enter", "go in"),
+                    ("a", "claude"),
+                    ("x", "Obsidian"),
+                    ("!", "cd there"),
+                    ("R", "rename"),
+                    ("D", "delete"),
+                    ("A", "archive"),
+                    if running(columns) {
+                        ("P", "pause")
+                    } else {
+                        ("P", "resume")
+                    },
+                    ("q", "quit"),
+                ];
+            }
+            Some(Item::Archived { path: Some(_), .. }) => &[
+                ("x", "Obsidian"),
+                ("!", "cd there"),
+                ("D", "delete"),
+                ("A", "unarchive"),
+                ("q", "quit"),
+            ],
+            Some(Item::Archived { .. }) => &[("D", "delete"), ("A", "unarchive"), ("q", "quit")],
+            Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
+            Some(Item::Branch(b)) if !b.agents() => {
+                &[("a", "claude"), ("-", "go up"), ("q", "quit")]
+            }
+            Some(Item::Branch(b)) if !b.out => &[
+                ("a", "claude"),
+                ("D", "delete"),
+                ("za", "versions"),
+                ("-", "go up"),
+                ("q", "quit"),
+            ],
+            Some(Item::Branch(b)) if b.versions.is_empty() => &[
+                ("a", "claude"),
+                ("c", "review in curate"),
+                ("D", "delete"),
+                ("-", "go up"),
+                ("q", "quit"),
+            ],
+            Some(Item::Branch(_)) => &[
+                ("a", "claude"),
+                ("c", "review in curate"),
+                ("D", "delete"),
+                ("za", "versions"),
+                ("-", "go up"),
+                ("q", "quit"),
+            ],
+            Some(_) => &[("x", "open in Obsidian"), ("!", "cd there"), ("q", "quit")],
+            None => &[("q", "quit")],
+        };
+        keys.to_vec()
+    }
+
     pub fn draw(&mut self, frame: &mut Frame) {
+        // The keys on as many lines as they take, up to two: a row's that won't fit on one
+        // wrapped, and on a terminal too narrow for two, the rest cut off.
+        let help_height = match &self.typing {
+            Some(_) => 1,
+            None => {
+                let keys = self.keys();
+                let keys = keys.iter().filter(|(key, _)| self.moves || *key != "!");
+                let widths: Vec<usize> = keys
+                    .map(|(key, what)| key.chars().count() + 1 + what.chars().count())
+                    .collect();
+                key_rows(&widths, frame.area().width as usize).len().min(2) as u16
+            }
+        };
         let [list, help, status] = Layout::vertical([
             Constraint::Fill(1),
-            Constraint::Length(1),
+            Constraint::Length(help_height.clamp(1, 2)),
             Constraint::Length(1),
         ])
         .areas(frame.area());
@@ -1468,9 +1628,13 @@ impl Menu {
                     tables.push(Vec::new());
                     Some(header.clone())
                 }
-                Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
-                    if !columns.is_empty() =>
-                {
+                Item::Go { label, columns, .. }
+                | Item::Open { label, columns, .. }
+                | Item::Archived {
+                    name: label,
+                    columns,
+                    ..
+                } if !columns.is_empty() => {
                     let cells = columns.iter().map(Cell::shown);
                     Some(std::iter::once(label.clone()).chain(cells).collect())
                 }
@@ -1578,9 +1742,13 @@ impl Menu {
                         Span::from(l.summary()).dim(),
                     ]),
 
-                    Item::Go { label, columns, .. } | Item::Open { label, columns, .. }
-                        if !columns.is_empty() =>
-                    {
+                    Item::Go { label, columns, .. }
+                    | Item::Open { label, columns, .. }
+                    | Item::Archived {
+                        name: label,
+                        columns,
+                        ..
+                    } if !columns.is_empty() => {
                         let shown = columns.iter().map(Cell::shown);
                         let row: Vec<String> =
                             std::iter::once(label.clone()).chain(shown).collect();
@@ -1597,6 +1765,7 @@ impl Menu {
                         Span::from(format!("  {note}")).dim(),
                     ]),
                     Item::Open { label, .. } => Line::from(label.clone()),
+                    Item::Archived { name, .. } => Line::from(name.clone()),
                     Item::Go {
                         view, label, note, ..
                     } => {
@@ -1672,75 +1841,20 @@ impl Menu {
             .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
         frame.render_stateful_widget(menu, list, &mut self.state);
-        let keys: &[(&str, &str)] = match self.selected() {
-            Some(Item::Proposal(_)) => &[
-                ("d", "diff, then accept"),
-                ("c", "review in curate"),
-                ("x", "open"),
-                ("!", "cd there"),
-                ("q", "quit"),
-            ],
-            Some(Item::Remnant(_)) => &[("D", "delete"), ("q", "quit")],
-            Some(Item::Left(_)) => &[
-                ("x", "open in Obsidian"),
-                ("!", "cd there"),
-                ("D", "delete"),
-                ("q", "quit"),
-            ],
-            Some(Item::Go { view, .. }) if self.up.as_ref() == Some(view) => {
-                &[("enter", "go up"), ("-", "go up"), ("q", "quit")]
-            }
-            Some(Item::Go { path: Some(_), .. }) => &[
-                ("enter", "go in"),
-                ("a", "claude"),
-                ("x", "Obsidian"),
-                ("!", "cd there"),
-                ("R", "rename"),
-                ("q", "quit"),
-            ],
-            Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
-            Some(Item::Branch(b)) if !b.agents() => {
-                &[("a", "claude"), ("-", "go up"), ("q", "quit")]
-            }
-            Some(Item::Branch(b)) if !b.out => &[
-                ("a", "claude"),
-                ("D", "delete"),
-                ("za", "versions"),
-                ("-", "go up"),
-                ("q", "quit"),
-            ],
-            Some(Item::Branch(b)) if b.versions.is_empty() => &[
-                ("a", "claude"),
-                ("c", "review in curate"),
-                ("D", "delete"),
-                ("-", "go up"),
-                ("q", "quit"),
-            ],
-            Some(Item::Branch(_)) => &[
-                ("a", "claude"),
-                ("c", "review in curate"),
-                ("D", "delete"),
-                ("za", "versions"),
-                ("-", "go up"),
-                ("q", "quit"),
-            ],
-            Some(_) => &[("x", "open in Obsidian"), ("!", "cd there"), ("q", "quit")],
-            None => &[("q", "quit")],
-        };
-        let mut spans = vec![Span::from(" ")];
+        let mut spans: Vec<Vec<Span>> = Vec::new();
+        let keys = self.keys();
         let keys = keys.iter().filter(|(key, _)| self.moves || *key != "!");
-        for (n, (key, what)) in keys.enumerate() {
-            if n > 0 {
-                spans.push(Span::from("  ·  ").dark_gray());
-            }
-            spans.push(Span::from(*key).bold().fg(Color::Cyan));
-            spans.push(Span::from(format!(" {what}")).dim());
+        for (key, what) in keys {
+            spans.push(vec![
+                Span::from(*key).bold().fg(Color::Cyan),
+                Span::from(format!(" {what}")).dim(),
+            ]);
         }
-        let help_line = match &self.typing {
-            Some(typed) => Line::from(format!("/{typed}")),
-            None => Line::from(spans),
+        let help_lines = match &self.typing {
+            Some(typed) => vec![Line::from(format!("/{typed}"))],
+            None => key_lines(spans, frame.area().width as usize),
         };
-        frame.render_widget(Paragraph::new(help_line), help);
+        frame.render_widget(Paragraph::new(help_lines), help);
         frame.render_widget(
             Paragraph::new(Line::from(format!(" {}", self.status))),
             status,
@@ -1766,6 +1880,59 @@ fn enter() -> io::Result<Screen> {
 fn leave() {
     let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
     let _ = terminal::disable_raw_mode();
+}
+
+/// Whether a thread's row says it's running, in its STATE column.
+fn running(columns: &[Cell]) -> bool {
+    columns
+        .iter()
+        .any(|c| matches!(c, Cell::Text(t) if t == "running"))
+}
+
+/// Between the keys under the menu.
+const KEY_GAP: &str = "  ·  ";
+
+/// The keys, each `widths` wide, split into rows that fit `width` after the leading space: the
+/// indices of each row's. One that fits on no row still gets one of its own.
+fn key_rows(widths: &[usize], width: usize) -> Vec<Vec<usize>> {
+    let gap = KEY_GAP.chars().count();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0;
+    for (n, w) in widths.iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if used + gap + w <= width => {
+                row.push(n);
+                used += gap + w;
+            }
+            _ => {
+                rows.push(vec![n]);
+                used = 1 + w;
+            }
+        }
+    }
+    rows
+}
+
+/// The keys' spans, one group a key, as the lines under the menu: as many as they take.
+fn key_lines(keys: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> {
+    let widths: Vec<usize> = keys
+        .iter()
+        .map(|k| k.iter().map(|s| s.content.chars().count()).sum())
+        .collect();
+    let mut keys: Vec<Option<Vec<Span>>> = keys.into_iter().map(Some).collect();
+    key_rows(&widths, width)
+        .into_iter()
+        .map(|row| {
+            let mut spans = vec![Span::from(" ")];
+            for (i, n) in row.into_iter().enumerate() {
+                if i > 0 {
+                    spans.push(Span::from(KEY_GAP).dark_gray());
+                }
+                spans.extend(keys[n].take().unwrap_or_default());
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// Run `f` on the terminal as it is outside the menu, then back to the menu.
@@ -2017,6 +2184,54 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
     }
 }
 
+/// Delete the thread, archived or not, once you, told what that loses, type its name.
+fn delete_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
+    println!();
+    let deleted =
+        threads::load_any(repo, thread).and_then(|t| crate::cli::delete_asking(engine, repo, &t));
+    match deleted {
+        Ok(true) => format!("Deleted {thread}"),
+        Ok(false) => format!("Kept {thread}"),
+        Err(e) => shown(e),
+    }
+}
+
+/// Archive the thread, pausing it first if it has a bottle and you agree.
+fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
+    println!();
+    let archived =
+        threads::load(repo, thread).and_then(|t| crate::cli::archive_asking(engine, repo, &t));
+    match archived {
+        Ok(true) => format!("Archived {thread}"),
+        Ok(false) => format!("Kept {thread} as it was"),
+        Err(e) => shown(e),
+    }
+}
+
+fn unarchive_thread(repo: &Repo, thread: &str) -> String {
+    match threads::unarchive(repo, thread) {
+        Ok(_) => format!("Unarchived {thread}"),
+        Err(e) => shown(e),
+    }
+}
+
+/// Pause the thread, asking its agent to get ready, as `folio pause` does; resume one that's
+/// paused or stopped, Claude started in it but not attached to (`a` attaches).
+fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
+    println!();
+    let done = threads::load(repo, thread).and_then(|t| {
+        let state = threads::state_of(engine, repo, &t)?;
+        if state == crate::bottles::State::Running {
+            crate::log::say!("threads", "Pausing thread {thread}...");
+            threads::pause(engine, repo, &t, true).map(|()| format!("Paused {thread}"))
+        } else {
+            crate::log::say!("threads", "Resuming thread {thread}...");
+            threads::bring_up(engine, repo, &t).map(|()| format!("Resumed {thread}"))
+        }
+    });
+    done.unwrap_or_else(shown)
+}
+
 /// The file shell.sh's function reads, once folio's gone, for where to move your shell to.
 const CD_FILE: &str = "FOLIO_CD_FILE";
 
@@ -2198,6 +2413,21 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 }
                 Action::Rename(repo, thread) => {
                     outside(&mut screen, || rename(engine, &repo, &thread)).map_err(failed)?
+                }
+                Action::DeleteThread(repo, thread) => {
+                    outside(&mut screen, || delete_thread(engine, &repo, &thread))
+                        .map_err(failed)?
+                }
+                Action::Archive(repo, thread) => {
+                    outside(&mut screen, || archive_thread(engine, &repo, &thread))
+                        .map_err(failed)?
+                }
+                Action::Unarchive(repo, thread) => {
+                    outside(&mut screen, || unarchive_thread(&repo, &thread)).map_err(failed)?
+                }
+                Action::Pause(repo, thread) => {
+                    outside(&mut screen, || pause_or_resume(engine, &repo, &thread))
+                        .map_err(failed)?
                 }
                 Action::ReviewBranch(branch) => {
                     let View::Thread(repo, thread) = &view else {
@@ -2681,7 +2911,7 @@ mod tests {
             thread("memory", "running", "just now"),
             thread("gpu", "paused", "3d ago"),
         ]);
-        let rows = drawn(&mut m, 40, 8);
+        let rows = drawn(&mut m, 40, 9);
         // First, no blank line above it.
         assert_eq!(rows[1], "│  THREAD  STATE    ACTIVE             │");
         assert_eq!(rows[2], "│▸ memory  running  just now           │");
@@ -3177,12 +3407,14 @@ mod tests {
             m.press(key(KeyCode::Char('a'))),
             Action::Claude(repo.clone(), "memory".into())
         );
-        // Said on the row, in an 80-column terminal, with every other key it has.
+        // Said on the row, in an 80-column terminal, with every other key it has, on two lines.
         m.moves = true;
+        let rows = drawn(&mut m, 80, 8);
         assert_eq!(
-            drawn(&mut m, 80, 8)[6],
-            " enter go in  ·  a claude  ·  x Obsidian  ·  ! cd there  ·  R rename  ·  q quit"
+            rows[5],
+            " enter go in  ·  a claude  ·  x Obsidian  ·  ! cd there  ·  R rename"
         );
+        assert_eq!(rows[6], " D delete  ·  A archive  ·  P resume  ·  q quit");
         // Anywhere else in a view that's no thread's, nothing.
         m.press(key(KeyCode::Char('G')));
         assert_eq!(m.press(key(KeyCode::Char('a'))), Action::Nothing);
@@ -3202,6 +3434,88 @@ mod tests {
             m.press(key(KeyCode::Char('a'))),
             Action::Claude(repo, "fix-it".into())
         );
+    }
+
+    #[test]
+    fn a_threads_row_is_deleted_archived_and_paused_and_an_archived_one_deleted_or_brought_back() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let thread = |name: &str, state: &str| Item::Go {
+            view: View::Thread(repo.clone(), name.into()),
+            label: name.into(),
+            note: String::new(),
+            path: Some(format!("/notes/{name}").into()),
+            columns: vec![Cell::Text("just now".into()), Cell::Text(state.into())],
+        };
+        let archived = |name: &str, notes: bool| Item::Archived {
+            repo: repo.clone(),
+            name: name.into(),
+            path: notes.then(|| format!("/notes/{name}").into()),
+            columns: vec![Cell::Text("3d ago".into())],
+        };
+        let mut m = Menu::new(vec![
+            Item::Go {
+                view: View::Global,
+                label: "global".into(),
+                note: String::new(),
+                path: None,
+                columns: Vec::new(),
+            },
+            thread("memory", "running"),
+            thread("gpu", "paused"),
+            archived("old", true),
+            archived("older", false),
+        ]);
+        // Chosen first: the first thread, past the way up.
+        let on = |m: &mut Menu, k: char| m.press(key(KeyCode::Char(k)));
+        let (bottle, name) = (|| repo.clone(), |n: &str| n.to_string());
+        assert_eq!(
+            on(&mut m, 'D'),
+            Action::DeleteThread(bottle(), name("memory"))
+        );
+        assert_eq!(on(&mut m, 'A'), Action::Archive(bottle(), name("memory")));
+        assert_eq!(on(&mut m, 'P'), Action::Pause(bottle(), name("memory")));
+        // Running, P pauses it; paused, it resumes it.
+        assert!(drawn(&mut m, 120, 8)[6].contains("P pause"));
+        m.press(key(KeyCode::Char('j')));
+        assert!(drawn(&mut m, 120, 8)[6].contains("P resume"));
+        // An archived one's: D deletes it, A brings it back, and there's no P.
+        m.press(key(KeyCode::Char('j')));
+        assert_eq!(on(&mut m, 'D'), Action::DeleteThread(bottle(), name("old")));
+        assert_eq!(on(&mut m, 'A'), Action::Unarchive(bottle(), name("old")));
+        assert_eq!(on(&mut m, 'P'), Action::Nothing);
+        assert_eq!(on(&mut m, 'x'), Action::Open("/notes/old".into()));
+        assert_eq!(
+            drawn(&mut m, 80, 8)[6],
+            " x Obsidian  ·  D delete  ·  A unarchive  ·  q quit"
+        );
+        // Without notes, only those.
+        m.press(key(KeyCode::Char('j')));
+        assert_eq!(
+            on(&mut m, 'D'),
+            Action::DeleteThread(bottle(), name("older"))
+        );
+        assert_eq!(on(&mut m, 'x'), Action::Nothing);
+        assert_eq!(
+            drawn(&mut m, 80, 8)[6],
+            " D delete  ·  A unarchive  ·  q quit"
+        );
+        // Not on the way up, which is no thread.
+        m.press(key(KeyCode::Char('g')));
+        m.press(key(KeyCode::Char('g')));
+        for k in ['D', 'A', 'P'] {
+            assert_eq!(on(&mut m, k), Action::Nothing);
+        }
+    }
+
+    #[test]
+    fn keys_that_dont_fit_go_on_the_next_row() {
+        // A leading space, then each key with a gap of 5 before it.
+        assert_eq!(key_rows(&[10, 10, 10], 80), [vec![0, 1, 2]]);
+        assert_eq!(key_rows(&[10, 10, 10], 26), [vec![0, 1], vec![2]]);
+        assert_eq!(key_rows(&[10, 10, 10], 25), [vec![0], vec![1], vec![2]]);
+        // One wider than the line still has a row.
+        assert_eq!(key_rows(&[30, 5], 20), [vec![0], vec![1]]);
+        assert!(key_rows(&[], 80).is_empty());
     }
 
     #[test]

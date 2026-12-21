@@ -753,6 +753,42 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
 }
 
 #[test]
+fn p_pauses_a_thread_and_resumes_it_a_archives_it_and_back_and_d_deletes_it() {
+    let f = started();
+    // Running: the thread is the last row. P pauses it.
+    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Paused", b"q")]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(f.table("THREAD")[0]["STATE"], "paused");
+    // Paused, P resumes it, Claude started but not attached to.
+    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Resumed", b"q")]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(f.machine("fix-it")["state"], "running");
+    // A on a running one asks to pause it first.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[(b"THREAD", b"GA"), (b"[y/N] ", b"y\r"), (b"Archived", b"q")],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(f.threads().is_empty());
+    // On its archived row, A brings it back.
+    let (code, out) = f.on_terminal(&[], &[(b"ARCHIVED", b"GA"), (b"Unarchived", b"q")]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(f.threads(), ["fix-it"]);
+    // D deletes it, once its name's typed.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"THREAD", b"GD"),
+            (b"Type fix-it to delete it: ", b"fix-it\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(f.threads().is_empty());
+    assert!(f.table("ARCHIVED").is_empty());
+}
+
+#[test]
 fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     let f = started();
     let lane = |b: &str| format!("refs/namespaces/fix-it-out/refs/heads/{b}");

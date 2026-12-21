@@ -82,7 +82,7 @@ pub fn states(
     Ok(result)
 }
 
-pub(super) fn state_of(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<State, String> {
+pub fn state_of(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<State, String> {
     Ok(
         states(engine, repo, std::slice::from_ref(thread))?[&thread.name]
             .status

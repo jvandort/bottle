@@ -103,6 +103,17 @@ pub fn copy(
     )
 }
 
+/// Bring the thread to running, Claude started in its session, without attaching: what attaching
+/// does first, for a paused or stopped thread to go on in the background.
+pub fn bring_up(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+    if !thread.broker {
+        lanes::register(&repo.path, &thread.name)?;
+    }
+    ensure_running(engine, repo, thread)?;
+    ensure_session(engine, thread, super::CLAUDE)?;
+    engine.touch(&thread.bottle)
+}
+
 /// Attach this terminal to one of the thread's sessions, bringing the thread to running first.
 pub fn attach(
     engine: &Engine,

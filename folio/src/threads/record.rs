@@ -151,31 +151,43 @@ pub(super) fn read(slot: &Path) -> Result<Thread, String> {
 }
 
 pub fn load(repo: &Repo, name: &str) -> Result<Thread, String> {
-    let slot = if is_name(name) {
-        store::current_slot(&directory(repo, name))
-    } else {
-        None
-    };
-    let Some(slot) = slot else {
-        let known: Vec<String> = all(repo)?.into_iter().map(|t| t.name).collect();
-        return Err(format!(
-            "no thread named {} in {} (threads: {})",
-            crate::quoted(name),
-            repo.path.display(),
-            if known.is_empty() {
-                "none".to_string()
-            } else {
-                known.join(", ")
-            }
-        ));
-    };
-    let thread = read(&slot)?;
+    let thread = load_any(repo, name)?;
     if thread.archived.is_some() {
         return Err(format!(
             "thread {name} is archived; `folio unarchive {name}` brings it back"
         ));
     }
     Ok(thread)
+}
+
+/// The thread of the name, archived or not, for what's done to an archived thread too (deleting
+/// it); an error naming the repo's threads, and its archived ones, if there's none.
+pub fn load_any(repo: &Repo, name: &str) -> Result<Thread, String> {
+    let slot = if is_name(name) {
+        store::current_slot(&directory(repo, name))
+    } else {
+        None
+    };
+    let Some(slot) = slot else {
+        let names =
+            |threads: Vec<Thread>| -> Vec<String> { threads.into_iter().map(|t| t.name).collect() };
+        let known = names(all(repo)?);
+        let archived = names(archived(repo)?);
+        let mut listed = if known.is_empty() {
+            "none".to_string()
+        } else {
+            known.join(", ")
+        };
+        if !archived.is_empty() {
+            listed.push_str(&format!("; archived: {}", archived.join(", ")));
+        }
+        return Err(format!(
+            "no thread named {} in {} (threads: {listed})",
+            crate::quoted(name),
+            repo.path.display(),
+        ));
+    };
+    read(&slot)
 }
 
 /// The repo's threads, by name: not the archived ones.

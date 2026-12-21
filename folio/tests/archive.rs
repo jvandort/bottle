@@ -71,6 +71,62 @@ fn a_thread_with_a_bottle_is_paused_first() {
 }
 
 #[test]
+fn on_a_terminal_one_with_a_bottle_is_paused_first_if_you_say_so() {
+    let f = archiving();
+    let asked: &[u8] = b"Pause it first, asking its agent to get ready? [y/N] ";
+    let (code, out) = f.on_terminal(&["archive", "fix-it"], &[(asked, b"n\r")]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("Not archived."), "{out}");
+    assert_eq!(f.machine("fix-it")["state"], "running");
+    assert_eq!(f.threads(), ["fix-it"]);
+    let (code, out) = f.on_terminal(&["archive", "fix-it"], &[(asked, b"y\r")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Archived thread fix-it"), "{out}");
+    assert!(f.threads().is_empty());
+    assert_eq!(f.table("ARCHIVED")[0]["ARCHIVED"], "fix-it");
+}
+
+#[test]
+fn deleting_it_by_name_deletes_it() {
+    let f = archived();
+    // On a terminal, told what it loses, and its name typed.
+    let (code, out) = f.on_terminal(
+        &["delete", "fix-it"],
+        &[(b"Type fix-it to delete it: ", b"fix-it\r")],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Deleting fix-it loses nothing"), "{out}");
+    assert!(out.contains("Deleted thread fix-it"), "{out}");
+    assert!(refs(&f, "refs/namespaces/fix-it-out/").is_empty());
+    assert!(f.table("ARCHIVED").is_empty());
+    // Its name's free again.
+    f.ok(&["new", "fix-it"]);
+}
+
+#[test]
+fn deleting_it_with_yes_deletes_it() {
+    let f = archived();
+    assert!(
+        f.ok(&["delete", "fix-it", "--yes"])
+            .contains("Deleted thread fix-it")
+    );
+    assert!(f.table("ARCHIVED").is_empty());
+}
+
+#[test]
+fn a_name_no_thread_has_lists_the_archived_ones_too() {
+    let f = archived();
+    f.ok(&["new", "other"]);
+    let out = f.folio(&["delete", "fix-iy", "--yes"]);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr.contains("(threads: other; archived: fix-it)"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
 fn its_remote_goes_and_its_lane_stays() {
     let f = archived();
     assert_eq!(git_in(&f.repo, &["remote"]), "");
@@ -92,7 +148,6 @@ fn nothing_reaches_it_by_name() {
         &["shell", "fix-it"],
         &["pause", "fix-it"],
         &["rename", "fix-it", "sort-it"],
-        &["delete", "fix-it", "--yes"],
         &["archive", "fix-it"],
         &["configure", "fix-it"],
     ] {
