@@ -195,10 +195,16 @@ impl From<Remote> for String {
 /// running other code than the bottle asking is restarted.
 pub fn code() -> String {
     use sha2::{Digest, Sha256};
-    let exe = std::env::current_exe()
-        .and_then(std::fs::read)
-        .unwrap_or_default();
-    Sha256::digest(&exe)
+    // A piece at a time: whole, a debug build is 100 MB, and many starting at once, as tests do, can
+    // keep a VM's kernel busy finding the memory for longer than a start is waited for.
+    let mut hash = Sha256::new();
+    if let Ok(mut exe) = std::env::current_exe().and_then(std::fs::File::open) {
+        let mut piece = vec![0; 64 << 10];
+        while let Ok(n @ 1..) = std::io::Read::read(&mut exe, &mut piece) {
+            hash.update(&piece[..n]);
+        }
+    }
+    hash.finalize()
         .iter()
         .take(8)
         .map(|b| format!("{b:02x}"))
