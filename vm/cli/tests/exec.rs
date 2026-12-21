@@ -335,6 +335,33 @@ fn gives_the_command_this_terminal_raw_and_sized_and_sets_it_back() {
 }
 
 #[test]
+fn what_the_command_leaves_on_in_this_terminal_is_turned_off() {
+    let agent = Agent::start();
+    let (master, slave) = terminal(30, 100);
+    // As Claude does, and is cut off from the terminal with it all still on.
+    let left = r"printf '\033[?1049h\033[>1u\033[?2004h\033[?25lleft'";
+    let mut command = agent.exec(&["-t", "sh", "-c", left]);
+    command
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap());
+    in_terminal(&mut command);
+    let mut child = command.spawn().unwrap();
+    drop(command);
+    let (mut master, mut seen) = (File::from(master), Vec::new());
+    read_until(&mut master, &mut seen, "left");
+    for off in ["\x1b[?1047l", "\x1b[<99u", "\x1b[?2004l", "\x1b[?25h"] {
+        read_until(&mut master, &mut seen, off);
+    }
+    assert!(child.wait().unwrap().success());
+    // Not into a pipe: that's the command's output, whole.
+    let mut command = agent.exec(&["-t", "printf", "all"]);
+    command.stdin(slave);
+    in_terminal(&mut command);
+    assert_eq!(text(&command.output().unwrap().stdout), "all");
+}
+
+#[test]
 fn ctrl_c_typed_interrupts_the_command() {
     let agent = Agent::start();
     let (master, slave) = terminal(30, 100);

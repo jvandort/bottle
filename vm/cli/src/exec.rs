@@ -5,10 +5,10 @@
 //!     bottle-vm exec --socket SOCKET [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
 //!
 //! With -t the command gets a terminal, as big as this one; this terminal, if stdin is one, is
-//! raw while it runs, and set back after. SIGINT, SIGTERM and SIGHUP sent here are passed on to
+//! raw while it runs, and set back after, with what the command turned on in it (MODES_OFF). SIGINT, SIGTERM and SIGHUP sent here are passed on to
 //! the command.
 
-use std::io;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{Sender, channel};
@@ -29,6 +29,18 @@ const DEFAULT_SIZE: WinSize = WinSize { rows: 24, cols: 80 };
 
 /// The signals passed on to the command; SIGWINCH is this terminal's size changing.
 const FORWARDED: [i32; 3] = [SIGINT, SIGTERM, SIGHUP];
+
+/// Turns off what a program in the bottle can have turned on in this terminal and left so: it's cut
+/// off from it, its session still running, when another terminal takes that over, and a VM that
+/// stops says nothing more. The shell here would get keys it can't read, as `9;5u` for Ctrl-Tab.
+///
+/// First the alternate screen, by 1047 and not 1049, which would move the cursor to wherever it
+/// was last saved, even for a program that had put everything back itself. Then kitty's keyboard
+/// protocol, each level of it the program pushed, of the screen that's left, and xterm's
+/// modifyOtherKeys; the mouse, focus, and bracketed paste; and the cursor shown, colors off.
+const MODES_OFF: &str = "\x1b[?1047l\x1b[<99u\x1b[>4m\
+                         \x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\
+                         \x1b[?25h\x1b[m";
 
 struct Args {
     socket: PathBuf,
@@ -150,6 +162,11 @@ impl RawMode {
 
 impl Drop for RawMode {
     fn drop(&mut self) {
+        let mut out = io::stdout();
+        if out.is_terminal() {
+            let _ = out.write_all(MODES_OFF.as_bytes());
+            let _ = out.flush();
+        }
         let _ = tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
     }
 }
