@@ -782,9 +782,19 @@ fn p_pauses_a_thread_and_resumes_it_a_archives_it_and_back_and_d_deletes_it() {
     );
     assert_eq!(code, 0, "{out}");
     assert!(f.threads().is_empty());
-    // On its archived row, A brings it back.
-    let (code, out) = f.on_terminal(&[], &[(b"ARCHIVED", b"GA"), (b"Unarchived", b"q")]);
+    // On its archived row, A brings it back, and on its own again, paused, archives it unasked.
+    // The menu stays up for both, left only as it's quit.
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"ARCHIVED", b"GA"),
+            (b"Unarchived", b"GA"),
+            (b"Archived", b"GA"),
+            (b"Unarchived", b"q"),
+        ],
+    );
     assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("\x1b[?1049l").count(), 1, "{out}");
     assert_eq!(f.threads(), ["fix-it"]);
     // D deletes it, once its name's typed.
     let (code, out) = f.on_terminal(

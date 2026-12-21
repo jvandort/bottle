@@ -2238,11 +2238,15 @@ fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
     }
 }
 
-fn unarchive_thread(repo: &Repo, thread: &str) -> String {
-    match threads::unarchive(repo, thread) {
-        Ok(_) => format!("Unarchived {thread}"),
-        Err(e) => shown(e),
+/// Archive the thread if it's paused, as there's nothing to ask then: false if there is. The menu
+/// stays up meanwhile, or what the terminal had before it would flash by.
+fn archive_paused(engine: &Engine, repo: &Repo, thread: &str) -> Result<bool, String> {
+    let thread = threads::load(repo, thread)?;
+    if threads::state_of(engine, repo, &thread)? != crate::bottles::State::Paused {
+        return Ok(false);
     }
+    threads::archive(engine, repo, &thread)?;
+    Ok(true)
 }
 
 /// Pause the thread, asking its agent to get ready, as `bottle pause` does; resume one that's
@@ -2448,13 +2452,16 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     outside(&mut screen, || delete_thread(engine, &repo, &thread))
                         .map_err(failed)?
                 }
-                Action::Archive(repo, thread) => {
-                    outside(&mut screen, || archive_thread(engine, &repo, &thread))
-                        .map_err(failed)?
-                }
-                Action::Unarchive(repo, thread) => {
-                    outside(&mut screen, || unarchive_thread(&repo, &thread)).map_err(failed)?
-                }
+                Action::Archive(repo, thread) => match archive_paused(engine, &repo, &thread) {
+                    Ok(true) => format!("Archived {thread}"),
+                    Ok(false) => outside(&mut screen, || archive_thread(engine, &repo, &thread))
+                        .map_err(failed)?,
+                    Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
+                },
+                Action::Unarchive(repo, thread) => match threads::unarchive(&repo, &thread) {
+                    Ok(_) => format!("Unarchived {thread}"),
+                    Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
+                },
                 Action::Pause(repo, thread) => {
                     outside(&mut screen, || pause_or_resume(engine, &repo, &thread))
                         .map_err(failed)?
