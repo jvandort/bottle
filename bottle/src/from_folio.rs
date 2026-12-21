@@ -2,6 +2,9 @@
 //! home moves that home's contents into ~/.bottle, beside bottle-vm's store (~/.bottle/vm, which
 //! bottle-vm moves itself), and puts right what named the old home or the old name outside it:
 //!
+//! - **Repos named by a path in the home**: the broker's identity is `<home>/repos/broker`, and a
+//!   repo's directory is keyed by its path. Its record names the new home, and its directory is
+//!   renamed for that path's key.
 //! - **The hooks** in hooks/ run the program that wrote them, by its path, which was folio's.
 //!   They're written again, to run this one.
 //! - **Lane remotes**, in your repos and in the notes repos in the home, run git's receive-pack with
@@ -50,6 +53,7 @@ pub fn ensure() -> Result<(), String> {
         new.display()
     );
     move_home(&old, &new)?;
+    rekey_owned(&old, &new)?;
     rewrite_hooks(&new.join("hooks"))?;
     let mut repos: Vec<PathBuf> = crate::repos::known().into_iter().map(|r| r.path).collect();
     repos.extend(repos_in(&new, 4));
@@ -174,6 +178,46 @@ fn merge(old: &Path, new: &Path) -> Result<(), String> {
         } else {
             fs::rename(&from, &to).map_err(|e| failed(&from, e))?;
         }
+    }
+    Ok(())
+}
+
+/// Each repo in `new` that folio named by a path in its own home (the broker's identity, say)
+/// named by that path in `new` instead, its record saying so and its directory renamed for the
+/// key that path gives. One whose directory's already renamed only has its record rewritten.
+fn rekey_owned(old: &Path, new: &Path) -> Result<(), String> {
+    let failed = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
+    for entry in fs::read_dir(new).map_err(|e| failed(new, e))? {
+        let dir = entry.map_err(|e| failed(new, e))?.path();
+        let record = dir.join("repo.json");
+        let Some(mut data) = crate::store::read_json(&record)? else {
+            continue;
+        };
+        let (Some(name), Some(path)) = (
+            data.get("name").and_then(|v| v.as_str()),
+            data.get("path").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        let Ok(rest) = Path::new(path).strip_prefix(old) else {
+            continue;
+        };
+        let path = new.join(rest);
+        let to = new.join(crate::repos::Repo::new(name, &path).key());
+        if to != dir {
+            if fs::symlink_metadata(&to).is_ok() {
+                return Err(format!(
+                    "{} is {name}'s, named by {}, but {} is there already: move or delete one, \
+                     then run bottle again",
+                    dir.display(),
+                    path.display(),
+                    to.display()
+                ));
+            }
+            fs::rename(&dir, &to).map_err(|e| failed(&dir, e))?;
+        }
+        data["path"] = path.to_string_lossy().into_owned().into();
+        crate::store::write_json(&to.join("repo.json"), &data)?;
     }
     Ok(())
 }
@@ -330,6 +374,54 @@ mod tests {
             git(&repo, &["config", "remote.origin.receivepack"]),
             "git receive-pack"
         );
+    }
+
+    #[test]
+    fn a_repo_named_in_the_old_home_is_named_in_the_new_one_and_its_directory_renamed() {
+        use crate::repos::Repo;
+        let tmp = tempdir::Dir::new();
+        let (old, new) = (tmp.path().join(".folio"), tmp.path().join(".bottle"));
+        let folios = Repo::new("broker", old.join("repos/broker"));
+        let bottles = Repo::new("broker", new.join("repos/broker"));
+        let yours = Repo::new("stax", "/somewhere/stax");
+        let record = |repo: &Repo, dir: &Path| {
+            fs::create_dir_all(dir.join("broker/notes")).unwrap();
+            let data = serde_json::json!({"name": repo.name, "path": repo.path, "runner": "local"});
+            crate::store::write_json(&dir.join("repo.json"), &data).unwrap();
+        };
+        record(&folios, &new.join(folios.key()));
+        record(&yours, &new.join(yours.key()));
+
+        rekey_owned(&old, &new).unwrap();
+
+        assert!(!new.join(folios.key()).exists());
+        assert!(new.join(bottles.key()).join("broker/notes").is_dir());
+        let data = crate::store::read_json(&new.join(bottles.key()).join("repo.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(data["path"], bottles.path.to_str().unwrap());
+        assert_eq!(data["runner"], "local");
+        let stax = crate::store::read_json(&new.join(yours.key()).join("repo.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stax["path"], "/somewhere/stax");
+
+        // Cut short after the rename, before the record: the next run rewrites it.
+        record(&folios, &new.join(bottles.key()));
+        rekey_owned(&old, &new).unwrap();
+        let data = crate::store::read_json(&new.join(bottles.key()).join("repo.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(data["path"], bottles.path.to_str().unwrap());
+
+        // Both there: refused, nothing moved.
+        record(&folios, &new.join(folios.key()));
+        assert!(
+            rekey_owned(&old, &new)
+                .unwrap_err()
+                .contains("is there already")
+        );
+        assert!(new.join(folios.key()).exists());
     }
 
     #[test]
