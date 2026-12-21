@@ -990,6 +990,68 @@ pub fn real_bottle_vm() -> Option<PathBuf> {
     Some(given("XTASK_VM_BOTTLE_VM"))
 }
 
+/// The screen `out` leaves, as on_terminal's 24 by 80 terminal shows it: a row each. ratatui
+/// redraws only the cells that changed, so a text already partly on screen is written in pieces,
+/// and only the screen has it whole. Moves (CSI row;col H), clears (CSI 2J, CSI K) and text are
+/// followed, and the rest (colours, modes) left out.
+pub fn screen(out: &str) -> Vec<String> {
+    const ROWS: usize = 24;
+    const COLS: usize = 80;
+    let mut grid = vec![vec![' '; COLS]; ROWS];
+    let (mut row, mut col) = (0usize, 0usize);
+    let mut chars = out.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => {
+                if chars.peek() != Some(&'[') {
+                    chars.next();
+                    continue;
+                }
+                chars.next();
+                let mut params = String::new();
+                let mut command = ' ';
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        command = c;
+                        break;
+                    }
+                    params.push(c);
+                }
+                let numbers: Vec<usize> = params
+                    .trim_start_matches('?')
+                    .split(';')
+                    .map(|n| n.parse().unwrap_or(0))
+                    .collect();
+                let at = |i: usize| numbers.get(i).copied().filter(|&n| n > 0).unwrap_or(1);
+                match command {
+                    'H' | 'f' => (row, col) = (at(0) - 1, at(1) - 1),
+                    'J' if numbers.first() == Some(&2) => {
+                        grid = vec![vec![' '; COLS]; ROWS];
+                    }
+                    'K' if row < ROWS => {
+                        for cell in grid[row].iter_mut().skip(col) {
+                            *cell = ' ';
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            '\r' => col = 0,
+            '\n' => row += 1,
+            c if c.is_control() => {}
+            c => {
+                if row < ROWS && col < COLS {
+                    grid[row][col] = c;
+                }
+                col += 1;
+            }
+        }
+    }
+    grid.into_iter()
+        .map(|r| r.into_iter().collect::<String>().trim_end().to_string())
+        .collect()
+}
+
 /// A terminal of `rows` by `cols`, as a person would run bottle in: its master side, for the test,
 /// and the side the command gets.
 pub fn terminal(rows: u16, cols: u16) -> (OwnedFd, OwnedFd) {

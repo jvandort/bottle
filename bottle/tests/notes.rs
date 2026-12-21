@@ -726,8 +726,14 @@ fn a_threads_view_has_its_branches_newest_first_and_their_versions_folded() {
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{out}");
     assert!(!out.contains("No feature"), "{out}");
     assert!(out.contains("agent deleted it"), "{out}");
-    // genie/gone, the first row, unfolded: its version, what it was.
-    assert!(out.contains(&gone[..12]), "{out}");
+    // genie/gone, the first row, unfolded: its version, what it was. On the screen, as the row
+    // around it may have been drawn already, and only what changed is written.
+    let screen = harness::screen(&out);
+    assert!(
+        screen.iter().any(|row| row.contains(&gone[..12])),
+        "{}",
+        screen.join("\n")
+    );
 }
 
 #[test]
