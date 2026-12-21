@@ -11,10 +11,11 @@
 //! not untracked files of the checkout's. Ignored files (build outputs, node_modules) are left out:
 //! they can be huge, and rebuilding them is cheaper than carrying them. The files the index has as
 //! they are come back from the index (rebuild), as do the deleted ones, deleted again from a list
-//! each root's git directory keeps in the archive, `bottle-deleted`; a snapshot from before has no
-//! list, and every file in its archive, so it's rebuilt from nothing. The new bottle mounts the same
-//! repo at the same path, so the alternates file still points at the objects it borrows. A worktree
-//! outside the checkout is archived by its path, and comes back there.
+//! each root's git directory keeps in the archive, `bottle-deleted` (`folio-deleted` in one folio
+//! took, before bottle was renamed from it); a snapshot from before has no list, and every file in
+//! its archive, so it's rebuilt from nothing. The new bottle mounts the same repo at the same path,
+//! so the alternates file still points at the objects it borrows. A worktree outside the checkout
+//! is archived by its path, and comes back there.
 //!
 //! `claude.tar.gz` is ~/.claude, less what's only cache: the conversation, its subagents and
 //! memory, /rewind's file history, the prompt history, and settings.json, with the choices made in
@@ -124,10 +125,12 @@ const REBUILD: &str = r#"cd "$p" 2>/dev/null && [ -e .git ] || exit 0
 rebuild() {
   ( cd "$1" || exit 0
     d=$(git rev-parse --absolute-git-dir) || exit 0
-    [ -f "$d/bottle-deleted" ] || exit 0
+    l=$d/bottle-deleted
+    [ -f "$l" ] || l=$d/folio-deleted
+    [ -f "$l" ] || exit 0
     git checkout-index -a -q 2>/dev/null
-    xargs -0 rm -f -- < "$d/bottle-deleted"
-    rm -f "$d/bottle-deleted"
+    xargs -0 rm -f -- < "$l"
+    rm -f "$l"
     git update-index -q --refresh >/dev/null 2>&1
     exit 0 )
 }
@@ -316,6 +319,57 @@ mod tests {
         std::fs::write(p.join("-dir/big"), "x".repeat(101)).unwrap();
         assert_eq!(archived(&p, Some(100)), ["small", "tracked"]);
         assert_eq!(archived(&p, None), ["-dir/big", "big", "small", "tracked"]);
+    }
+
+    /// A checkout a folio snapshot restored, as bottle was called then: its .git, with the list of
+    /// what it had deleted under folio's name, and none of the files the index gives back.
+    #[test]
+    fn a_folio_snapshot_is_rebuilt_from_its_list() {
+        let _env = crate::tempdir::isolated();
+        let tmp = crate::tempdir::Dir::new();
+        let p = crate::tempdir::repo(&tmp.path().join("w"));
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&p)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        for f in ["kept", "deleted"] {
+            std::fs::write(p.join(f), f).unwrap();
+        }
+        git(&["add", "kept", "deleted"]);
+        git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@x",
+            "commit",
+            "-q",
+            "-m",
+            "t",
+        ]);
+        std::fs::remove_file(p.join("kept")).unwrap();
+        std::fs::remove_file(p.join("deleted")).unwrap();
+        std::fs::write(p.join(".git/folio-deleted"), "deleted\0").unwrap();
+
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(rebuild(&p.to_string_lossy()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        assert_eq!(std::fs::read_to_string(p.join("kept")).unwrap(), "kept");
+        assert!(!p.join("deleted").exists());
+        assert!(!p.join(".git/folio-deleted").exists());
     }
 
     /// The repoint of a fetched checkout, run on one whose snapshot was taken mounted.
