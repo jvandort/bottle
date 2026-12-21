@@ -32,3 +32,14 @@ by a bottle.
 When you're not working on a thread, `bottle pause <thread>` snapshots its files,
 branches, notes, and agent context and deletes its bottle. `bottle claude <thread>`
 resumes it in a new VM.
+
+## Coming from folio
+
+bottle was called folio. Before you update, pause every thread with folio
+(`folio pause <thread>`, the broker too) and stop `folio serve`. The first
+`bottle` command then moves `~/.folio` into `~/.bottle`, copies your credentials
+to the Keychain service `bottle`, and points your repos' lane remotes at the new
+home. bottle-vm moves its own store into `~/.bottle/vm` the same way, on this
+machine and on each runner. Both refuse, and say why, while anything could still
+be using the old place. Open a new shell after updating, since `shell.sh` now
+defines `bottle` rather than `folio`.

@@ -96,7 +96,7 @@ fn vault_id(path: &Path) -> Option<String> {
         .map(|(id, _)| id)
 }
 
-fn running() -> bool {
+pub fn running() -> bool {
     quiet(&command("pgrep"), &["-x", "Obsidian"])
 }
 
@@ -111,6 +111,34 @@ fn quit() -> bool {
         std::thread::sleep(Duration::from_millis(200));
     }
     true
+}
+
+/// Obsidian's list of vaults, with each vault under `old` made the same path under `new`, keeping
+/// its ID. Nothing's written if none is (or there's no list).
+pub fn rehome(old: &Path, new: &Path) -> Result<(), String> {
+    let config_path = config();
+    let Ok(text) = std::fs::read_to_string(&config_path) else {
+        return Ok(());
+    };
+    let failed = |e: String| format!("{}: {e}", config_path.display());
+    let mut config: Value = serde_json::from_str(&text).map_err(|e| failed(e.to_string()))?;
+    let olds = [old.to_path_buf(), resolve(old)];
+    let mut changed = false;
+    if let Some(vaults) = config["vaults"].as_object_mut() {
+        for vault in vaults.values_mut() {
+            let at = PathBuf::from(vault["path"].as_str().unwrap_or_default());
+            if let Some(rest) = olds.iter().find_map(|o| at.strip_prefix(o).ok()) {
+                vault["path"] = json!(new.join(rest).display().to_string());
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let staging = config_path.with_file_name(".obsidian.json.bottle");
+    std::fs::write(&staging, config.to_string()).map_err(|e| failed(e.to_string()))?;
+    std::fs::rename(&staging, &config_path).map_err(|e| failed(e.to_string()))
 }
 
 /// Add the vault at `path` to obsidian.json, keeping everything else in it; its new ID.

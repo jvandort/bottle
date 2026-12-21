@@ -24,6 +24,7 @@ mod control;
 mod daemon;
 mod engine;
 mod features;
+mod from_folio;
 mod git;
 mod hook;
 mod images;

@@ -190,6 +190,22 @@ fn put(name: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Each declared credential stored under the Keychain service `old` (folio's) copied to this
+/// home's, unless it has one already. `old` keeps its own.
+pub fn copy_service(old: &str) -> Result<(), String> {
+    let new = service();
+    for name in declared()?.keys() {
+        if found(&new, name).is_some() {
+            continue;
+        }
+        if let Some(value) = found(old, name) {
+            stored(&new, name, &value)?;
+            crate::log::log!("auth", "credential {name} copied from the Keychain's {old}");
+        }
+    }
+    Ok(())
+}
+
 /// Remove the credential. False if it wasn't stored.
 fn delete(name: &str) -> bool {
     removed(&service(), name)
@@ -476,6 +492,19 @@ mod tests {
             status[0],
             ("claude".to_string(), "claude".to_string(), false)
         );
+    }
+
+    #[cfg(feature = "integration")]
+    #[test]
+    fn folios_credentials_are_copied_and_bottles_own_kept() {
+        let _keychain = Keychain::new();
+        stored("folio", "claude", "tok-old").unwrap();
+        stored("folio", "github", "gh-old").unwrap();
+        put("github", "gh-new").unwrap();
+        copy_service("folio").unwrap();
+        assert_eq!(get("claude").as_deref(), Some("tok-old"));
+        assert_eq!(get("github").as_deref(), Some("gh-new"));
+        assert_eq!(found("folio", "claude").as_deref(), Some("tok-old"));
     }
 
     #[test]

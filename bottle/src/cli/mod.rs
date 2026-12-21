@@ -46,6 +46,12 @@ pub fn main(args: Vec<String>) -> ExitCode {
         crate::timing::start();
     }
     let began = std::time::Instant::now();
+    // What folio kept, moved to bottle's home, before bottle reads any of it.
+    if let Err(e) = crate::from_folio::ensure() {
+        crate::log::write("command", &format!("failed moving folio's home: {e}"));
+        eprintln!("bottle: error: {e}");
+        return ExitCode::from(crate::FAILED);
+    }
     // What bottle keeps, in the format it reads, before it reads any.
     if let Err(e) = crate::timing::span("bottle's home", crate::migrate::ensure) {
         crate::log::write("command", &format!("failed converting bottle's home: {e}"));

@@ -1,0 +1,371 @@
+//! bottle was called folio, and kept its home in ~/.folio. The first bottle to run with the default
+//! home moves that home's contents into ~/.bottle, beside bottle-vm's store (~/.bottle/vm, which
+//! bottle-vm moves itself), and puts right what named the old home or the old name outside it:
+//!
+//! - **The hooks** in hooks/ run the program that wrote them, by its path, which was folio's.
+//!   They're written again, to run this one.
+//! - **Lane remotes**, in your repos and in the notes repos in the home, run git's receive-pack with
+//!   core.hooksPath in the home and the lane in `folio.remote` and `folio.out`. They're rewritten
+//!   with the new home and `bottle.remote` and `bottle.out`.
+//! - **Obsidian's list of vaults** names the notes vaults in the home by their paths. Those under
+//!   the old home are made the new one's, keeping their IDs.
+//! - **The Keychain**: each credential a feature declares is copied from the service "folio" to
+//!   "bottle". The old items stay.
+//!
+//! It moves nothing while something could be using the old home: folio serve, a machine bottle-vm
+//! has (a thread's bottle mounts directories there; pause every thread first), or Obsidian, which
+//! may write its list of vaults over while it runs. Each step is safe to run again, and ~/.folio is
+//! removed last, so one cut short is finished by the next run.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Where folio kept its home.
+const OLD: &str = ".folio";
+/// The Keychain service folio kept credentials under.
+const OLD_SERVICE: &str = "folio";
+
+/// Moves folio's home into bottle's, if there's one to move and bottle's home is the default.
+pub fn ensure() -> Result<(), String> {
+    if std::env::var_os("BOTTLE_HOME").is_some() {
+        return Ok(());
+    }
+    let old = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(OLD);
+    let is_dir = fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir());
+    if !is_dir {
+        return Ok(());
+    }
+    let new = crate::home();
+    blocked(&old)?;
+    let lock = lock(&new)?;
+    // Another bottle may have finished it while this one waited.
+    if !old.exists() {
+        return Ok(());
+    }
+    eprintln!(
+        "bottle: moving folio's home, {}, to {}",
+        old.display(),
+        new.display()
+    );
+    move_home(&old, &new)?;
+    rewrite_hooks(&new.join("hooks"))?;
+    let mut repos: Vec<PathBuf> = crate::repos::known().into_iter().map(|r| r.path).collect();
+    repos.extend(repos_in(&new, 4));
+    for repo in &repos {
+        if repo.exists() {
+            rewrite_lanes(repo, &old, &new)?;
+        }
+    }
+    crate::obsidian::rehome(&old, &new)?;
+    crate::auth::copy_service(OLD_SERVICE)?;
+    fs::remove_dir(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+    drop(lock);
+    Ok(())
+}
+
+/// Why folio's home can't move now, if something may be using it.
+fn blocked(old: &Path) -> Result<(), String> {
+    if std::os::unix::net::UnixStream::connect(old.join("serve.sock")).is_ok() {
+        return Err(format!(
+            "folio's home, {}, moves to bottle's, which it can't while folio serve runs. Stop it with \
+             the folio that started it (`folio serve stop`), then run bottle again",
+            old.display()
+        ));
+    }
+    let machines = crate::bottle_vm::states(&crate::bottle_vm::Cli::Local)?;
+    if !machines.is_empty() {
+        let names: Vec<&str> = machines.keys().map(String::as_str).collect();
+        return Err(format!(
+            "folio's home, {}, moves to bottle's, which it can't while bottle-vm has machines that may \
+             use it: {}. Pause every thread with the folio that made them first, or delete the \
+             machines with `bottle-vm delete NAME`",
+            old.display(),
+            names.join(", ")
+        ));
+    }
+    if crate::obsidian::running() {
+        return Err(format!(
+            "folio's home, {}, moves to bottle's, which it can't while Obsidian runs: it may write its \
+             list of vaults over. Quit Obsidian, then run bottle again",
+            old.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The lock for moving into `new`, held while it's kept.
+fn lock(new: &Path) -> Result<fs::File, String> {
+    let failed = |e: io::Error| format!("{}: {e}", new.display());
+    crate::store::private_dir(new).map_err(failed)?;
+    let lock = fs::File::create(new.join(".from-folio.lock")).map_err(failed)?;
+    lock.lock().map_err(failed)?;
+    Ok(lock)
+}
+
+/// Everything in `old` moved into `new`. A directory both have is merged; a file both have is an
+/// error.
+fn move_home(old: &Path, new: &Path) -> Result<(), String> {
+    let failed = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
+    let entries = fs::read_dir(old).map_err(|e| failed(old, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| failed(old, e))?;
+        let (from, to) = (entry.path(), new.join(entry.file_name()));
+        match fs::symlink_metadata(&to) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::rename(&from, &to).map_err(|e| failed(&from, e))?;
+            }
+            Err(e) => return Err(failed(&to, e)),
+            Ok(there) if there.is_dir() && entry.file_type().is_ok_and(|t| t.is_dir()) => {
+                move_home(&from, &to)?;
+                fs::remove_dir(&from).map_err(|e| failed(&from, e))?;
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "both {} and {} exist: move or delete one, then run bottle again",
+                    from.display(),
+                    to.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Each hook script under `dir` written again, to run this program.
+fn rewrite_hooks(dir: &Path) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            rewrite_hooks(&path)?;
+            continue;
+        }
+        let Ok(script) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(command) = script.lines().find_map(|l| {
+            l.strip_prefix("exec '")?
+                .split_once("' hook ")
+                .map(|(_, c)| c)
+        }) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        crate::hook::write(dir, &[(&name, command)])
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The git repos at most `depth` directories below `dir`, not following links, and not inside
+/// bottle-vm's store or the mirrors.
+fn repos_in(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if dir.join(".git").exists() {
+        found.push(dir.to_path_buf());
+        return found;
+    }
+    if depth == 0 {
+        return found;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) && name != "vm" && name != "git" {
+            found.extend(repos_in(&entry.path(), depth - 1));
+        }
+    }
+    found
+}
+
+/// The lane remotes of the repo at `repo` made to name `new`'s hooks and bottle's config.
+fn rewrite_lanes(repo: &Path, old: &Path, new: &Path) -> Result<(), String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "config",
+            "--local",
+            "-z",
+            "--get-regexp",
+            r"^remote\..*\.receivepack$",
+        ])
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    // 1: none.
+    if !out.status.success() {
+        return Ok(());
+    }
+    let listed = String::from_utf8_lossy(&out.stdout).into_owned();
+    for item in listed.split('\0').filter(|i| !i.is_empty()) {
+        let Some((key, value)) = item.split_once('\n') else {
+            continue;
+        };
+        let rewritten = rehomed(value, old, new);
+        if rewritten == value {
+            continue;
+        }
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["config", "--local", "--replace-all", key, &rewritten])
+            .status()
+            .map_err(|e| format!("git: {e}"))?;
+        if !status.success() {
+            return Err(format!("{}: couldn't set {key}", repo.display()));
+        }
+    }
+    Ok(())
+}
+
+/// A lane remote's receive-pack command, made to name `new` where it named `old`, and bottle's
+/// config where it named folio's.
+fn rehomed(command: &str, old: &Path, new: &Path) -> String {
+    command
+        .replace(&old.display().to_string(), &new.display().to_string())
+        .replace("-c folio.remote=", "-c bottle.remote=")
+        .replace("-c folio.out=", "-c bottle.out=")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tempdir;
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_lane_remote_is_rehomed_and_another_left_alone() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let (old, new, repo) = (
+            tmp.path().join(".folio"),
+            tmp.path().join(".bottle"),
+            tmp.path().join("repo"),
+        );
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        let lane = format!(
+            "git -c core.hooksPath={}/hooks/lane -c folio.remote=bottle/t -c folio.out=t-out \
+             -c receive.denyCurrentBranch=ignore --namespace=t-in receive-pack",
+            old.display()
+        );
+        git(&repo, &["config", "remote.bottle/t.receivepack", &lane]);
+        git(
+            &repo,
+            &["config", "remote.origin.receivepack", "git receive-pack"],
+        );
+
+        rewrite_lanes(&repo, &old, &new).unwrap();
+
+        assert_eq!(
+            git(&repo, &["config", "remote.bottle/t.receivepack"]),
+            format!(
+                "git -c core.hooksPath={}/hooks/lane -c bottle.remote=bottle/t -c bottle.out=t-out \
+                 -c receive.denyCurrentBranch=ignore --namespace=t-in receive-pack",
+                new.display()
+            )
+        );
+        assert_eq!(
+            git(&repo, &["config", "remote.origin.receivepack"]),
+            "git receive-pack"
+        );
+    }
+
+    #[test]
+    fn the_home_is_merged_in_and_a_clash_refused() {
+        let tmp = tempdir::Dir::new();
+        let (old, new) = (tmp.path().join(".folio"), tmp.path().join(".bottle"));
+        fs::create_dir_all(old.join("logs")).unwrap();
+        fs::write(old.join("logs/folio.log"), "old").unwrap();
+        fs::write(old.join("runners.json"), "{}").unwrap();
+        fs::create_dir_all(old.join("r-1/notes/.git")).unwrap();
+        // What bottle-vm and this run's log put there first.
+        fs::create_dir_all(new.join("vm/stages")).unwrap();
+        fs::create_dir_all(new.join("logs")).unwrap();
+        fs::write(new.join("logs/bottle.log"), "new").unwrap();
+
+        move_home(&old, &new).unwrap();
+
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_to_string(new.join("logs/folio.log")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(new.join("logs/bottle.log")).unwrap(),
+            "new"
+        );
+        assert!(new.join("runners.json").exists());
+        assert!(new.join("vm/stages").exists());
+        assert_eq!(repos_in(&new, 4), [new.join("r-1/notes")]);
+
+        fs::write(old.join("runners.json"), "{}").unwrap();
+        let refused = move_home(&old, &new).unwrap_err();
+        assert!(refused.contains("both"), "{refused}");
+    }
+
+    #[test]
+    fn obsidians_vaults_in_the_old_home_are_the_new_ones() {
+        let env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let config = tmp.path().join("obsidian.json");
+        tempdir::set(&env, "BOTTLE_OBSIDIAN_CONFIG", config.to_str().unwrap());
+        let (old, new) = (tmp.path().join(".folio"), tmp.path().join(".bottle"));
+        let vaults = serde_json::json!({"vaults": {
+            "aaaa": {"path": old.join("r-1/t/notes").display().to_string(), "ts": 1, "open": true},
+            "bbbb": {"path": "/elsewhere/vault", "ts": 2},
+        }, "other": "kept"});
+        fs::write(&config, vaults.to_string()).unwrap();
+
+        crate::obsidian::rehome(&old, &new).unwrap();
+
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            after["vaults"]["aaaa"],
+            serde_json::json!({"path": new.join("r-1/t/notes").display().to_string(), "ts": 1, "open": true})
+        );
+        assert_eq!(after["vaults"]["bbbb"]["path"], "/elsewhere/vault");
+        assert_eq!(after["other"], "kept");
+    }
+
+    #[test]
+    fn hooks_are_written_again_to_run_this_program() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let lane = tmp.path().join("hooks/lane");
+        fs::create_dir_all(&lane).unwrap();
+        fs::write(
+            lane.join("pre-receive"),
+            "#!/bin/sh\n# folio's (serve/hook.rs).\nexec '/old/folio' hook lane-pre-receive\n",
+        )
+        .unwrap();
+        fs::write(lane.join("notes.txt"), "not a hook\n").unwrap();
+
+        rewrite_hooks(&tmp.path().join("hooks")).unwrap();
+
+        let script = fs::read_to_string(lane.join("pre-receive")).unwrap();
+        assert!(!script.contains("/old/folio"), "{script}");
+        assert!(script.ends_with(" hook lane-pre-receive\n"), "{script}");
+        assert_eq!(
+            fs::read_to_string(lane.join("notes.txt")).unwrap(),
+            "not a hook\n"
+        );
+    }
+}
