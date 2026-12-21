@@ -572,7 +572,10 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         .collect();
     names.extend(archived.iter().map(|t| t.name.clone()));
     let lanes = refs.as_ref().map(|r| r.lanes()).unwrap_or_default();
-    let remnants = remnants?.left_over(&names, &lanes);
+    let remnants = remnants?;
+    // Other repos' threads that work in this one keep theirs too.
+    names.extend(threads::of_other_repos(repo, remnants.threads()));
+    let remnants = remnants.left_over(&names, &lanes);
     // Each thread's notes' size, to come: a few milliseconds each, which add up.
     let notes_size = |path: &Path| Size::Pending(Walk::Dir(path.to_path_buf()));
     let waiting = waiting?.len();
@@ -915,7 +918,8 @@ fn remnant_items(repo: &Repo, remnants: &crate::remnants::Remnants, left: bool) 
         let note = match (left, of) {
             (true, Some(of)) => format!(
                 "your branch of {}'s {}, a thread no more",
-                of.thread, of.branch
+                review::thread_of(&of.thread),
+                of.branch
             ),
             (_, Some(of)) if of.branch != local.name => {
                 format!("your branch of {}, gone", of.branch)
@@ -935,7 +939,7 @@ fn remnant_items(repo: &Repo, remnants: &crate::remnants::Remnants, left: bool) 
             note += ", its branch gone";
         }
         if let (true, Some(of)) = (left, &review.of) {
-            note += &format!(", of {}'s, a thread no more", of.thread);
+            note += &format!(", of {}'s, a thread no more", review::thread_of(&of.thread));
         }
         items.push(Item::Remnant(Remnant {
             label: review.working.clone(),

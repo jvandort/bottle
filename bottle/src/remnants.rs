@@ -3,20 +3,22 @@
 //! a thread's view can show what's its and the repo's what no thread there is has.
 //!
 //! A branch of yours is a thread's branch's if it tracks it (`branch.<name>.remote` its remote,
-//! bottle/<thread>, and `.merge` the branch), which outlasts the branch and even the remote, or if
+//! bottle/<thread>, or bottle/<repo key>/<thread> for one of another repo's that works in this one
+//! too, and `.merge` the branch), which outlasts the branch and even the remote, or if
 //! curate named it for it, `<branch>@bottle/<thread>`. Otherwise only its name can say, and only
 //! of a thread that has a branch of that name. A review is its working line's, which it keeps
 //! the name of after the branch is gone. A clean line, `curate/<working>`, that no review has is
 //! a dropped review's, which curate kept for commits nothing else has.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
 use crate::git::git;
 use crate::lanes::REMOTE_PREFIX;
 
-/// A thread's branch: the thread's name and the branch's.
+/// A thread's branch: the thread's name and the branch's. Another repo's thread is `<repo
+/// key>/<thread>`, as its remote here has it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Of {
     pub thread: String,
@@ -120,7 +122,7 @@ impl Remnants {
         let mut reviews = read_reviews(repo);
         let clean: Vec<&str> = reviews.iter().map(|r| r.clean.as_str()).collect();
         let mut remnants = Remnants::default();
-        let mut there = std::collections::BTreeSet::new();
+        let mut there = BTreeSet::new();
         for (commit, name) in heads.lines().filter_map(|l| l.split_once(' ')) {
             there.insert(name.to_string());
             let local = Local {
@@ -193,8 +195,18 @@ impl Remnants {
         }
     }
 
-    /// What's left of threads that aren't, the repo's `threads` (archived ones among them, which
-    /// keep theirs), and whose lanes have `lanes`: your branches that track a thread that's gone,
+    /// Every thread one of these is of, by what it tracks or curate's name for it, there or not.
+    pub fn threads(&self) -> BTreeSet<&str> {
+        let locals = self.locals.iter().chain(&self.dropped).map(|l| &l.of);
+        locals
+            .chain(self.reviews.iter().map(|r| &r.of))
+            .flatten()
+            .map(|of| of.thread.as_str())
+            .collect()
+    }
+
+    /// What's left of threads that aren't `threads`: the repo's, archived ones among them, which
+    /// keep theirs, and other repos' that work in it (threads::of_other_repos). None of those, and whose lanes have `lanes`: your branches that track a thread that's gone,
     /// reviews whose working line is gone or a gone thread's, and dropped reviews' clean lines
     /// that no thread has.
     pub fn left_over(&self, threads: &[String], lanes: &BTreeMap<String, Vec<String>>) -> Remnants {

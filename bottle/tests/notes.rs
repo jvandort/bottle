@@ -1197,6 +1197,70 @@ fn d_on_a_threads_branch_drops_its_review_and_whats_left_of_a_thread_is_the_repo
 }
 
 #[test]
+fn what_you_have_of_another_repos_thread_isnt_left_over_while_there_is_one() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let tool = f.give_another_repo("fix-it");
+    f.ok(&["shell", "fix-it"]);
+    f.ok(&["pause", "fix-it"]);
+    let live = format!("bottle/{}/fix-it", f.key());
+    // In the other repo: a branch that tracks its lane there and one curate would name for it, and
+    // the same of a thread there isn't.
+    for (branch, remote) in [
+        ("mine", live.clone()),
+        ("old", format!("bottle/{}/gone", f.key())),
+    ] {
+        git_in(&tool, &["branch", branch]);
+        git_in(
+            &tool,
+            &["config", &format!("branch.{branch}.remote"), &remote],
+        );
+        git_in(
+            &tool,
+            &[
+                "config",
+                &format!("branch.{branch}.merge"),
+                "refs/heads/genie/x",
+            ],
+        );
+    }
+    let named = format!("genie/x@{live}");
+    git_in(&tool, &["branch", &named]);
+    let left = || {
+        let listed = f.ok_in(&tool, &[]);
+        let from = listed.lines().skip_while(|l| *l != "Left over").skip(1);
+        from.map(String::from).collect::<Vec<_>>()
+    };
+    let name = f.key().rsplit_once('-').unwrap().0.to_string();
+    let row = |branch: &str, thread: &str| {
+        format!("{branch}\t0B\tyour branch of {name}/{thread}'s genie/x, a thread no more")
+    };
+    assert_eq!(left(), [row("old", "gone")]);
+    // Archived, or its remote there lost, it's still a thread.
+    f.ok(&["archive", "fix-it"]);
+    git_in(&tool, &["remote", "remove", &live]);
+    assert_eq!(left(), [row("old", "gone")]);
+    // With its repo's record lost, what's there is all there is to say so.
+    f.ok(&["unarchive", "fix-it"]);
+    f.ok(&["shell", "fix-it"]);
+    f.ok(&["pause", "fix-it"]);
+    let record = f.home.join(f.key()).join("repo.json");
+    let aside = record.with_extension("aside");
+    fs::rename(&record, &aside).unwrap();
+    assert_eq!(
+        left(),
+        [format!(
+            "old\t0B\tyour branch of {}/gone's genie/x, a thread no more",
+            f.key()
+        )]
+    );
+    fs::rename(&aside, &record).unwrap();
+    // Deleted, it's gone, and what you have of it is left over.
+    f.ok(&["delete", "--yes", "fix-it"]);
+    assert_eq!(left(), [row(&named, "fix-it"), row("old", "gone")]);
+}
+
+#[test]
 fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
     let f = started();
     let lane = "refs/namespaces/fix-it-out/refs/heads/genie/fix-it";
