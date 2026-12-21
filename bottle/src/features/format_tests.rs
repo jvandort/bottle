@@ -1419,7 +1419,14 @@ fn a_recipe() {
             &json!(format!("{}/jvm", images::MOUNT))
         )
     );
-    assert_eq!(jvm["run"], json!(["/bin/sh", "./install.sh"]));
+    // Run trusting the builds' caching CA, which it's given.
+    let run = jvm["run"].as_array().unwrap();
+    assert_eq!(run[..2], [json!("/bin/sh"), json!("-c")]);
+    assert_eq!(
+        run[run.len() - 2..],
+        [json!("/bin/sh"), json!("./install.sh")]
+    );
+    assert_eq!(jvm["env"][images::BUILD_CA], "");
     assert_eq!(jvm["env"]["_REMOTE_USER"], "genie");
     assert_eq!(jvm["env"]["VERSION"], "21");
     assert_eq!(editor, &json!({"env": {"EDITOR": "vim"}}));

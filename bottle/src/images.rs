@@ -37,6 +37,23 @@ pub const REPOSITORY: &str = "localhost/bottle";
 pub const MOUNT: &str = "/run/bottle-build";
 /// A step with this in its environment gets the certificate of the caching CA builds share.
 pub const BUILD_CA: &str = "BOTTLE_BUILD_CA";
+/// What runs a feature's install.sh (its arguments) with the builds' caching CA in the system
+/// store, as a bottle's entrypoint.sh puts its machine's there, so what it downloads from a host
+/// a feature caches is answered from the cache; taken out again however it ends, so it's in no
+/// image. The CA's name constraint keeps it to those hosts. update-ca-certificates says what it
+/// did only when it fails: its rehash warns of the bundle on every run.
+const TRUSTING_BUILD_CA: &str = r#"set -eu
+trusted=/usr/local/share/ca-certificates/bottle-build-cache.crt
+update() {
+  said=$(update-ca-certificates "$@" 2>&1) || { printf '%s\n' "$said" >&2; return 1; }
+}
+if [ -n "${BOTTLE_BUILD_CA:-}" ] && [ -x /usr/sbin/update-ca-certificates ]; then
+  printf '%s\n' "$BOTTLE_BUILD_CA" > "$trusted"
+  update
+  trap 'rm -f "$trusted"; update --fresh' EXIT
+fi
+"$@"
+"#;
 /// The label an image with features records them in: the ones bottle ships.
 pub const FEATURES_LABEL: &str = "bottle.features";
 /// The label an image with a repo's feature records the repo's key in.
@@ -224,8 +241,13 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
         // A feature needn't have one, when what it declares is all it needs.
         let script = f.path.join("install.sh");
         if script.exists() {
+            env.insert(BUILD_CA.into(), "".into());
+            let mut run: Vec<String> = ["/bin/sh", "-c", TRUSTING_BUILD_CA, "sh"]
+                .map(String::from)
+                .to_vec();
+            run.extend(interpreter(&script)?);
             steps.push(Step::Run {
-                run: interpreter(&script)?,
+                run,
                 env,
                 cwd: Some(format!("{MOUNT}/{}", f.id)),
             });
@@ -449,15 +471,16 @@ pub fn cached_for(features: &[Feature]) -> Vec<Cached> {
     cached
 }
 
-/// What a build keeps of what it downloads: every apt repository, Debian's and every feature's, so
-/// every build's policy is the same, and so is the caching CA bottle-vm answers its https ones
-/// with.
+/// What a build keeps of what it downloads: what a bottle with every feature would, the hosts they
+/// name and every apt repository, Debian's and theirs, so every build's policy is the same, and so
+/// is the caching CA bottle-vm answers its https ones with. apt trusts it for its repositories'
+/// hosts (install_script), and an install.sh for the rest (TRUSTING_BUILD_CA).
 pub fn build_cached() -> Result<Vec<Cached>> {
-    let mut repositories = debian();
-    for id in std::iter::once(BASE.to_string()).chain(features::available()) {
-        repositories.extend(features::load(&id)?.apt.repositories);
-    }
-    Ok(apt_cached(&repositories))
+    let all = std::iter::once(BASE.to_string())
+        .chain(features::available())
+        .map(|id| features::load(&id))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(cached_for(&all))
 }
 
 #[cfg(test)]
@@ -484,14 +507,15 @@ mod tests {
             (&debian.ports[..], debian.immutable),
             (&[HTTP_PORT][..], true)
         );
-        // Maven's hosts are the jvm feature's to cache in a bottle; in a build only apt trusts the
-        // builds' CA.
+        // Maven's hosts are the jvm feature's to cache in a bottle, and in every build, whose
+        // install.sh steps trust the builds' CA.
         let hosts = |cached: Vec<Cached>| cached.into_iter().map(|c| c.host).collect::<Vec<_>>();
         let jvm = features::resolve(&["jvm".to_string()]).unwrap();
         assert!(hosts(cached_for(&jvm)).contains(&"repo.maven.apache.org".to_string()));
         let built = hosts(build_cached().unwrap());
         assert!(
-            !built.contains(&"repo.maven.apache.org".to_string())
+            built.contains(&"repo.maven.apache.org".to_string())
+                && built.contains(&"static.rust-lang.org".to_string())
                 && built.contains(&"deb.debian.org".to_string())
         );
     }
@@ -505,7 +529,18 @@ mod tests {
         assert!(steps[0]["run"][2].as_str().unwrap().contains(
             "install -y --no-install-recommends ca-certificates git openssh-server sudo tini"
         ));
-        assert_eq!(steps[1]["run"], json!(["/bin/sh", "./install.sh"]));
+        assert_eq!(
+            steps[1]["run"],
+            json!([
+                "/bin/sh",
+                "-c",
+                TRUSTING_BUILD_CA,
+                "sh",
+                "/bin/sh",
+                "./install.sh"
+            ])
+        );
+        assert_eq!(steps[1]["env"][BUILD_CA], "");
         assert_eq!(steps[2]["env"]["LANG"], "C.UTF-8");
     }
 
