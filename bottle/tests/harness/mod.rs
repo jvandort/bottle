@@ -350,6 +350,7 @@ impl Bottle {
         drop(slave);
         let mut terminal = fs::File::from(master);
         let (mut out, mut steps) = (Vec::new(), steps.to_vec());
+        let mut seen = 0;
         let deadline = Instant::now() + Duration::from_secs(20);
         // Until it's gone, and what it wrote with it: what it started (bottle serve) may keep the
         // terminal open.
@@ -368,14 +369,17 @@ impl Bottle {
                     Ok(n) => out.extend_from_slice(&chunk[..n]),
                 }
             }
+            // Each step waits for what it names in what came after the step before it typed, so a
+            // prompt asked twice is answered twice, each time once it's there.
             while let Some((wait_for, typed)) = steps.first() {
-                if !out.windows(wait_for.len()).any(|w| w == *wait_for) {
+                if !out[seen..].windows(wait_for.len()).any(|w| w == *wait_for) {
                     break;
                 }
                 for key in typed.iter() {
                     terminal.write_all(&[*key]).unwrap();
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                seen = out.len();
                 steps.remove(0);
             }
         }

@@ -735,10 +735,11 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
             (b"THREAD", b"GR"),
             (b"Rename fix-it to", b"fixed\r"),
             (b"Press Enter", b"\r"),
-            (b"pause it first", b"q"),
+            (b"THREAD", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
+    assert!(out.contains("pause it first"), "{out}");
     f.ok(&["pause", "fix-it"]);
     let (code, out) = f.on_terminal(
         &[],
