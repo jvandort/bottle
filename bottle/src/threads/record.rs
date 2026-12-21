@@ -86,9 +86,22 @@ pub struct Thread {
     pub settings: Settings,
     /// Its sidecar, if it has one: a runner of its own, always.
     pub sidecar: Option<Settings>,
+    /// The repos it works in beside its own, each since a bottle of it was made with it. Its own to
+    /// say, not the repo's settings: a repo taken out of those is still one the thread has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<WorkRepo>,
     /// Set while it's archived (see archive.rs): out of reach by name, until it's unarchived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<Archived>,
+}
+
+/// A repo a thread works in beside its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkRepo {
+    /// Where its bottle has it checked out: `/repos/app`.
+    pub path: String,
+    /// Where it is on this machine.
+    pub repo: PathBuf,
 }
 
 /// What archiving a thread put away, to give back when it's unarchived.
@@ -319,6 +332,10 @@ mod tests {
                 memory: Some("32G".into()),
                 ..Settings::default()
             }),
+            repos: vec![WorkRepo {
+                path: "/repos/app".into(),
+                repo: "/src/app".into(),
+            }],
             archived: Some(Archived {
                 when: 2.5,
                 tracking: vec![("mine".into(), "refs/heads/genie/t-1".into())],
@@ -328,6 +345,17 @@ mod tests {
             serde_json::from_str::<Thread>(&store::json(&thread)).unwrap(),
             thread
         );
+    }
+
+    #[test]
+    fn a_record_from_before_a_thread_had_repos_has_none_and_one_with_none_says_nothing() {
+        let old = json!({
+            "name": "t", "bottle": "r-t", "created": 1.5, "base": null, "broker": false,
+            "settings": {}, "sidecar": null,
+        });
+        let thread: Thread = serde_json::from_value(old.clone()).unwrap();
+        assert!(thread.repos.is_empty());
+        assert_eq!(serde_json::to_value(&thread).unwrap(), old);
     }
 
     #[test]

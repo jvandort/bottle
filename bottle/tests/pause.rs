@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use harness::{
-    Bottle, CLAUDE_ARCHIVE, NOTES_ARCHIVE, SNAPSHOT, WORKSPACE_ARCHIVE, argv, current_slot,
+    Bottle, CLAUDE_ARCHIVE, NOTES_ARCHIVE, SNAPSHOT, WORKSPACE_ARCHIVE, argv, current_slot, git_in,
     read_json, workspace_out, write_json,
 };
 use serde_json::json;
@@ -290,6 +290,64 @@ fn the_next_snapshot_drops_an_archive_of_a_checkout_the_thread_no_longer_has() {
     f.ok(&["shell", "fix-it"]);
     f.ok(&["pause", "fix-it"]);
     assert_eq!(names(&slot(&f)), names_of(&SNAPSHOT, "thread.json"));
+}
+
+#[test]
+fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_its_own() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let tool = f.tmp.join("tool");
+    f.git(&["init", "-q", "-b", "main", tool.to_str().unwrap()]);
+    fs::write(tool.join("tool.txt"), "v1\n").unwrap();
+    git_in(&tool, &["add", "."]);
+    f.git(&["-C", tool.to_str().unwrap(), "commit", "-q", "-m", "a tool"]);
+    // Nothing gives a thread another repo yet, so its record is told of one.
+    let record = slot(&f).join("thread.json");
+    let mut thread = read_json(&record).unwrap();
+    thread["repos"] = json!([{"path": "/repos/tool", "repo": tool}]);
+    write_json(&record, &thread);
+    // A bottle made of it has it, and your repo there has a remote for the thread's lane.
+    f.ok(&["shell", "fix-it"]);
+    let checkout = f.there("fix-it").join("repos/tool");
+    assert_eq!(
+        fs::read_to_string(checkout.join("tool.txt")).unwrap(),
+        "v1\n"
+    );
+    let remote = |thread: &str| format!("bottle/{}/{thread}", f.key());
+    assert_eq!(git_in(&tool, &["remote"]).trim(), remote("fix-it"));
+    // A snapshot keeps what's only there, and a resume brings it back.
+    fs::write(checkout.join("new.txt"), "never committed\n").unwrap();
+    f.ok(&["pause", "fix-it"]);
+    assert!(slot(&f).join("repos-tool.tar.gz").exists());
+    assert_eq!(
+        read_json(&slot(&f).join("thread.json")).unwrap()["repos"],
+        thread["repos"]
+    );
+    f.ok(&["shell", "fix-it"]);
+    assert_eq!(
+        fs::read_to_string(checkout.join("new.txt")).unwrap(),
+        "never committed\n"
+    );
+    // Its lane there moves with the thread's name, and goes with the thread.
+    f.ok(&["pause", "fix-it"]);
+    let out = format!("refs/namespaces/{}-fix-it-out/refs/heads/genie/x", f.key());
+    git_in(&tool, &["update-ref", &out, "main"]);
+    f.ok(&["rename", "fix-it", "fixed"]);
+    assert_eq!(git_in(&tool, &["remote"]).trim(), remote("fixed"));
+    let lanes = git_in(
+        &tool,
+        &["for-each-ref", "--format=%(refname)", "refs/namespaces/"],
+    );
+    assert_eq!(
+        lanes.trim(),
+        format!("refs/namespaces/{}-fixed-out/refs/heads/genie/x", f.key())
+    );
+    f.ok(&["delete", "--yes", "fixed"]);
+    assert_eq!(git_in(&tool, &["remote"]).trim(), "");
+    assert_eq!(
+        git_in(&tool, &["for-each-ref", "refs/namespaces/"]).trim(),
+        ""
+    );
 }
 
 #[test]

@@ -204,7 +204,7 @@ from here, give them the command that copies it to their current directory,
 "#;
 
 /// What a snapshot keeps, for a bottle with these mounts (snapshots.rs keeps each), and how it's asked for.
-pub fn durable(paths: &[&str]) -> String {
+pub fn durable<P: std::fmt::Display>(paths: &[P]) -> String {
     let kept: Vec<String> = paths.iter().map(|p| format!("`{p}`")).collect();
     DURABLE.replace("{kept}", &kept.join(", "))
 }
@@ -230,7 +230,12 @@ pub fn sidecar_itself(thread: &str, repo: &str) -> String {
         .replace("{repo}", repo)
 }
 
-pub fn advice(thread: &str, repo: &str, paths: &[&str], sidecar: &str) -> String {
+pub fn advice<P: std::fmt::Display>(
+    thread: &str,
+    repo: &str,
+    paths: &[P],
+    sidecar: &str,
+) -> String {
     (ADVICE.to_string() + NOTES + SHARED)
         .replace("{thread}", thread)
         .replace("{repo}", repo)

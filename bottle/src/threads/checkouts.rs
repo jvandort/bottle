@@ -15,7 +15,7 @@ use super::{Thread, WORKSPACE, notes_dir};
 /// One repo the thread's bottle checks out.
 pub(super) struct Checkout {
     /// Where it's checked out in the bottle.
-    pub path: &'static str,
+    pub path: String,
     /// Its archive's name in a snapshot (snapshots::archive_name).
     pub archive: String,
     of: Of,
@@ -23,7 +23,7 @@ pub(super) struct Checkout {
 
 /// What a checkout is of, which says how its mount is made.
 enum Of {
-    /// The thread's repo, from `base` (None: the repo's default), served the thread's lane in it.
+    /// A repo it works in, from `base` (None: the repo's default), served the thread's lane in it.
     Work {
         repo: PathBuf,
         base: Option<String>,
@@ -36,10 +36,11 @@ enum Of {
 }
 
 /// The thread's checkouts, in the order its bottle has them: its repo's, which its sessions start
-/// in, its notes, and the notes it shares. The broker's: its notes alone.
+/// in, the other repos' it works in, its notes, and the notes it shares. The broker's: its notes
+/// alone.
 pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     let notes = |first: String| Checkout {
-        path: notes::MOUNT,
+        path: notes::MOUNT.into(),
         archive: snapshots::archive_name(notes::MOUNT),
         of: Of::Notes {
             path: notes_dir(repo, &thread.name),
@@ -49,21 +50,32 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     if thread.broker {
         return vec![notes("The broker's notes".into())];
     }
-    let mut all = vec![
-        Checkout {
-            path: WORKSPACE,
-            archive: snapshots::archive_name(WORKSPACE),
-            of: Of::Work {
-                repo: repo.path.clone(),
-                base: thread.base.clone(),
-                lane: Lane::of(&thread.name),
-            },
+    let mut all = vec![Checkout {
+        path: WORKSPACE.into(),
+        archive: snapshots::archive_name(WORKSPACE),
+        of: Of::Work {
+            repo: repo.path.clone(),
+            base: thread.base.clone(),
+            lane: Lane::of(&thread.name),
         },
-        notes(format!("Notes of thread {}", thread.name)),
-    ];
+    }];
+    for other in &thread.repos {
+        all.push(Checkout {
+            path: other.path.clone(),
+            archive: snapshots::archive_name(&other.path),
+            of: Of::Work {
+                repo: other.repo.clone(),
+                // The thread's base is a branch of its own repo.
+                base: None,
+                // By its repo's key too: the other repo may have a thread of the same name.
+                lane: Lane::of_repos(&repo.key(), &thread.name),
+            },
+        });
+    }
+    all.push(notes(format!("Notes of thread {}", thread.name)));
     for shared in notes::shared(repo, &thread.name) {
         all.push(Checkout {
-            path: shared.mount,
+            path: shared.mount.into(),
             archive: snapshots::archive_name(shared.mount),
             of: Of::Shared(shared),
         });
@@ -72,16 +84,13 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
 }
 
 /// The paths of `checkouts`, in order.
-pub(super) fn paths(checkouts: &[Checkout]) -> Vec<&'static str> {
-    checkouts.iter().map(|c| c.path).collect()
+pub(super) fn paths(checkouts: &[Checkout]) -> Vec<String> {
+    checkouts.iter().map(|c| c.path.clone()).collect()
 }
 
 /// The mounts the thread's bottle is made with, its stores of notes made first if they aren't
 /// there, and their paths.
-pub(super) fn mounts(
-    repo: &Repo,
-    thread: &Thread,
-) -> Result<(Vec<Mount>, Vec<&'static str>), String> {
+pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<String>), String> {
     let all = checkouts(repo, thread);
     let kept = paths(&all);
     let mounts = all
@@ -126,7 +135,7 @@ impl Checkout {
     pub fn mount(self) -> Result<Mount, String> {
         Ok(match self.of {
             Of::Work { repo, base, lane } => Mount {
-                path: self.path.into(),
+                path: self.path,
                 repo,
                 checkout: base,
                 remotes: [
@@ -143,7 +152,7 @@ impl Checkout {
             // bottle already, and a snapshot keeps them; mounted, it would cost a VM one of the
             // few devices it can have on x86_64.
             Of::Notes { path, first } => Mount {
-                path: self.path.into(),
+                path: self.path,
                 repo: notes::ensure(&path, &first)?,
                 checkout: None,
                 remotes: notes::remotes(),
@@ -151,7 +160,7 @@ impl Checkout {
                 tracks: Some(notes::PUSHED_TO.into()),
             },
             Of::Shared(shared) => Mount {
-                path: self.path.into(),
+                path: self.path,
                 repo: shared.ensure()?,
                 checkout: None,
                 remotes: shared.remotes(),
@@ -169,6 +178,7 @@ impl Checkout {
 mod tests {
     use super::*;
     use crate::threads::Settings;
+    use crate::threads::record::WorkRepo;
 
     fn thread(broker: bool) -> Thread {
         Thread {
@@ -179,6 +189,7 @@ mod tests {
             broker,
             settings: Settings::default(),
             sidecar: None,
+            repos: Vec::new(),
             archived: None,
         }
     }
@@ -221,6 +232,42 @@ mod tests {
         );
         assert!(!work.fetched);
         assert_eq!(work.tracks, None);
+    }
+
+    #[test]
+    fn a_thread_checks_out_the_other_repos_it_has_after_its_own_each_with_a_lane_there() {
+        let repo = Repo::new("app", "/src/app");
+        let thread = Thread {
+            repos: vec![WorkRepo {
+                path: "/repos/tool".into(),
+                repo: "/src/tool".into(),
+            }],
+            ..thread(false)
+        };
+        let mut all = checkouts(&repo, &thread);
+        assert_eq!(
+            paths(&all),
+            [
+                "/workspace",
+                "/repos/tool",
+                "/notes",
+                "/repo-notes",
+                "/global-notes"
+            ]
+        );
+        assert_eq!(archive_at(&all, "/repos/tool"), Some("repos-tool.tar.gz"));
+        let lane = Lane::of_repos(&repo.key(), "fix-it");
+        let tool = all.remove(1).mount().unwrap();
+        assert_eq!(tool.repo, PathBuf::from("/src/tool"));
+        assert_eq!(tool.checkout, None);
+        assert_eq!(tool.remotes[2..], lane.bottle_remotes());
+        assert_eq!(
+            lanes(&repo, &thread),
+            [
+                (PathBuf::from("/src/app"), Lane::of("fix-it")),
+                (PathBuf::from("/src/tool"), lane)
+            ]
+        );
     }
 
     #[test]

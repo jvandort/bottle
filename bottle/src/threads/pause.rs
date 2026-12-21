@@ -333,7 +333,7 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
     make_bottle(engine, repo, thread)?;
     let restored = (|| -> Result<(), String> {
         for checkout in checkouts(repo, thread) {
-            let (path, archive) = (checkout.path, slot.join(&checkout.archive));
+            let (path, archive) = (&checkout.path, slot.join(&checkout.archive));
             // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of
             // it to restore: it's checked out afresh.
             if archive.exists() {

@@ -36,9 +36,6 @@ pub(super) fn bottle_mounts(
         .collect();
     Ok(if had.is_empty() {
         paths(&checkouts(repo, thread))
-            .into_iter()
-            .map(String::from)
-            .collect()
     } else {
         had
     })
@@ -93,6 +90,7 @@ pub fn create(
             ..Settings::default()
         },
         sidecar: None,
+        repos: Vec::new(),
         archived: None,
     };
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
