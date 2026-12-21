@@ -111,13 +111,13 @@ pub fn create(
 pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     if thread.broker {
         repo.remember()?;
-        let (mounts_, kept) = mounts(repo, thread)?;
+        let (mounts_, checkouts) = mounts(repo, thread)?;
         return engine.create(&Order {
             owner: &directory(repo, &thread.name),
             name: &thread.bottle,
             spec: &engine::validate_spec(&broker::spec())?,
             mounts: &mounts_,
-            context: &(broker::CONTEXT.to_string() + &durable(&kept)),
+            context: &(broker::CONTEXT.to_string() + &durable(&checkouts)),
             runner: None,
             sidecar: None,
         });
@@ -137,7 +137,7 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
     } else {
         repos_spec
     };
-    let (repos_, kept) = mounts(repo, thread)?;
+    let (repos_, checkouts) = mounts(repo, thread)?;
     let mut told = String::new();
     let mut sidecar_bottle = None;
     match &thread.sidecar {
@@ -180,7 +180,7 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
             name: &thread.bottle,
             spec: &labelled,
             mounts: &repos_,
-            context: &advice(&thread.name, &repo.name, &kept, &told),
+            context: &advice(&thread.name, &repo.name, &checkouts, &told),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
         })

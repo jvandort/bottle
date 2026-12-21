@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use crate::advice::{self, Told};
 use crate::engine::Mount;
 use crate::lanes::Lane;
 use crate::repos::Repo;
@@ -18,6 +19,9 @@ pub(super) struct Checkout {
     pub path: String,
     /// Its archive's name in a snapshot (snapshots::archive_name).
     pub archive: String,
+    /// What its agent is told it is, and pushes there (advice.rs).
+    what: String,
+    push: &'static str,
     of: Of,
 }
 
@@ -42,6 +46,8 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     let notes = |first: String| Checkout {
         path: notes::MOUNT.into(),
         archive: snapshots::archive_name(notes::MOUNT),
+        what: "your personal notes".into(),
+        push: advice::MAIN,
         of: Of::Notes {
             path: notes_dir(repo, &thread.name),
             first,
@@ -53,6 +59,8 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
     let mut all = vec![Checkout {
         path: WORKSPACE.into(),
         archive: snapshots::archive_name(WORKSPACE),
+        what: "the work".into(),
+        push: advice::BRANCHES,
         of: Of::Work {
             repo: repo.path.clone(),
             base: thread.base.clone(),
@@ -63,6 +71,8 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
         all.push(Checkout {
             path: other.path.clone(),
             archive: snapshots::archive_name(&other.path),
+            what: "more of the work, in another repo".into(),
+            push: advice::BRANCHES,
             of: Of::Work {
                 repo: other.repo.clone(),
                 // The thread's base is a branch of its own repo.
@@ -77,6 +87,8 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
         all.push(Checkout {
             path: shared.mount.into(),
             archive: snapshots::archive_name(shared.mount),
+            what: format!("notes for every agent in {}", shared.readers),
+            push: advice::BRANCHES,
             of: Of::Shared(shared),
         });
     }
@@ -88,16 +100,28 @@ pub(super) fn paths(checkouts: &[Checkout]) -> Vec<String> {
     checkouts.iter().map(|c| c.path.clone()).collect()
 }
 
+/// `checkouts` as the agent is told of them, in order.
+fn told(checkouts: &[Checkout]) -> Vec<Told> {
+    checkouts
+        .iter()
+        .map(|c| Told {
+            path: c.path.clone(),
+            what: c.what.clone(),
+            push: c.push,
+        })
+        .collect()
+}
+
 /// The mounts the thread's bottle is made with, its stores of notes made first if they aren't
-/// there, and their paths.
-pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<String>), String> {
+/// there, and what its agent is told of each.
+pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<Told>), String> {
     let all = checkouts(repo, thread);
-    let kept = paths(&all);
+    let told = told(&all);
     let mounts = all
         .into_iter()
         .map(Checkout::mount)
         .collect::<Result<_, _>>()?;
-    Ok((mounts, kept))
+    Ok((mounts, told))
 }
 
 /// A repo the thread works in, with its lane there, and where a snapshot has what it's to lose.
@@ -227,8 +251,10 @@ impl Checkout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::specs::Spec;
     use crate::threads::Settings;
     use crate::threads::record::WorkRepo;
+    use serde_json::json;
 
     fn thread(broker: bool) -> Thread {
         Thread {
@@ -263,6 +289,41 @@ mod tests {
         );
         assert_eq!(archive_at(&all, "/repo-notes"), Some("repo-notes.tar.gz"));
         assert_eq!(archive_at(&all, "/elsewhere"), None);
+    }
+
+    /// Word for word, as advice.rs's other fixture is.
+    #[test]
+    fn a_threads_agent_is_told_of_its_checkouts_as_it_was() {
+        let spec = Spec::of(json!({"features": ["tools", "jvm:version=21"], "memory": "8G"}));
+        let sidecar = advice::sidecar("box", &spec);
+        let repo = Repo::new("project", "/src/project");
+        let says = |thread: &Thread| {
+            let told = told(&checkouts(&repo, thread));
+            advice::advice(&thread.name, &repo.name, &told, &sidecar)
+        };
+        let was = include_str!("../../tests/fixtures/advice.txt");
+        assert_eq!(says(&thread(false)), was);
+        // Another repo is a row more, and one more that a snapshot keeps.
+        let two = Thread {
+            repos: vec![WorkRepo {
+                path: "/repos/tool".into(),
+                repo: "/src/tool".into(),
+            }],
+            ..thread(false)
+        };
+        let row = "| `/workspace` | the work | `genie/<feature>` branches |\n";
+        let with = was
+            .replace(
+                row,
+                &format!(
+                    "{row}| `/repos/tool` | more of the work, in another repo | `genie/<feature>` branches |\n"
+                ),
+            )
+            .replace(
+                "(`/workspace`, `/notes`",
+                "(`/workspace`, `/repos/tool`, `/notes`",
+            );
+        assert_eq!(says(&two), with);
     }
 
     #[test]

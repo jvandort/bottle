@@ -22,10 +22,7 @@ checked out repo is an exchange with the user, and its remotes each have a role:
 
 | Repo | What it is | What you push |
 | --- | --- | --- |
-| `/workspace` | the work | `genie/<feature>` branches |
-| `/notes` | your personal notes | `main` |
-| `/repo-notes` | notes for every agent in `{repo}` | `genie/<feature>` branches |
-| `/global-notes` | notes for every agent in any repo | `genie/<feature>` branches |
+{checkouts}
 
 Files can also be shared between you and the user without git. When it helps,
 ask the user to run `bottle cp {thread}:<path> <destination>` or
@@ -203,9 +200,23 @@ from here, give them the command that copies it to their current directory,
 `bottle sidecar cp {thread}:<path> .`
 "#;
 
-/// What a snapshot keeps, for a bottle with these mounts (snapshots.rs keeps each), and how it's asked for.
-pub fn durable<P: std::fmt::Display>(paths: &[P]) -> String {
-    let kept: Vec<String> = paths.iter().map(|p| format!("`{p}`")).collect();
+/// What an agent pushes to a repo it proposes changes in, and to its own notes.
+pub const BRANCHES: &str = "`genie/<feature>` branches";
+pub const MAIN: &str = "`main`";
+
+/// A repo checked out in the bottle, as its agent is told of it: a row of the table of them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub path: String,
+    /// What it is, in Markdown.
+    pub what: String,
+    /// What the agent pushes there: BRANCHES or MAIN.
+    pub push: &'static str,
+}
+
+/// What a snapshot keeps, for a bottle with these checkouts (snapshots.rs keeps each), and how it's asked for.
+pub fn durable(checkouts: &[Told]) -> String {
+    let kept: Vec<String> = checkouts.iter().map(|c| format!("`{}`", c.path)).collect();
     DURABLE.replace("{kept}", &kept.join(", "))
 }
 
@@ -230,16 +241,17 @@ pub fn sidecar_itself(thread: &str, repo: &str) -> String {
         .replace("{repo}", repo)
 }
 
-pub fn advice<P: std::fmt::Display>(
-    thread: &str,
-    repo: &str,
-    paths: &[P],
-    sidecar: &str,
-) -> String {
+/// What the agent of `thread` of `repo` is told, its bottle having `checkouts`.
+pub fn advice(thread: &str, repo: &str, checkouts: &[Told], sidecar: &str) -> String {
+    let rows: Vec<String> = checkouts
+        .iter()
+        .map(|c| format!("| `{}` | {} | {} |", c.path, c.what, c.push))
+        .collect();
     (ADVICE.to_string() + NOTES + SHARED)
         .replace("{thread}", thread)
         .replace("{repo}", repo)
-        + &durable(paths)
+        .replace("{checkouts}", &rows.join("\n"))
+        + &durable(checkouts)
         + sidecar
 }
 
@@ -249,22 +261,18 @@ mod tests {
     use serde_json::json;
 
     /// As bottle says it, word for word: tests/fixtures/advice*.txt are what an agent is told,
-    /// kept as files, so a change to the wording shows in review.
+    /// kept as files, so a change to the wording shows in review. A thread's is checked with its
+    /// checkouts (threads/checkouts.rs).
     #[test]
     fn as_it_was() {
-        let spec = Spec::of(json!({"features": ["tools", "jvm:version=21"], "memory": "8G"}));
-        assert_eq!(
-            advice(
-                "fix-it",
-                "project",
-                &["/workspace", "/notes", "/repo-notes", "/global-notes"],
-                &sidecar("box", &spec)
-            ),
-            include_str!("../tests/fixtures/advice.txt")
-        );
+        let notes = Told {
+            path: "/notes".into(),
+            what: "your personal notes".into(),
+            push: MAIN,
+        };
         let spec = Spec::of(json!({"features": [], "memory": "2G"}));
         assert_eq!(
-            sidecar_itself("fix-it", "project") + &durable(&["/notes"]) + &sidecar("box", &spec),
+            sidecar_itself("fix-it", "project") + &durable(&[notes]) + &sidecar("box", &spec),
             include_str!("../tests/fixtures/advice-sidecar.txt")
         );
     }

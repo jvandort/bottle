@@ -141,6 +141,8 @@ fn init(path: &Path, first: &str, files: &[(&str, &str)]) -> Result<(), String> 
 pub struct Shared {
     pub mount: &'static str,
     pub path: PathBuf,
+    /// Which agents it's for, in Markdown: those in `app`, or in any repo.
+    pub readers: String,
     lane: Lane,
     first: &'static str,
 }
@@ -153,12 +155,14 @@ pub fn shared(repo: &Repo, thread: &str) -> [Shared; 2] {
         Shared {
             mount: REPO_MOUNT,
             path: repo.directory().join(REPO_STORE),
+            readers: format!("`{}`", repo.name),
             lane: Lane::of(thread),
             first: "The repo's notes",
         },
         Shared {
             mount: GLOBAL_MOUNT,
             path: global_path(),
+            readers: "any repo".into(),
             lane: Lane::of_repos(&repo.key(), thread),
             first: "The global notes",
         },
