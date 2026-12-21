@@ -35,6 +35,7 @@ use ratatui::{Frame, Terminal};
 
 use crate::cli::output::ago;
 use crate::engine::Engine;
+use crate::lanes::{Lane, Place};
 use crate::repos::{self, Repo};
 use crate::review::{self, Proposal};
 use crate::sizes::{Size, Walk};
@@ -208,6 +209,8 @@ pub enum Leftover {
 /// size of what deleting it frees.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Remnant {
+    /// The repo it's in.
+    pub repo: PathBuf,
     pub what: Leftover,
     pub label: String,
     pub note: String,
@@ -277,6 +280,8 @@ impl Item {
 /// A branch in a thread's lanes: its name, and when and what its last commit was.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Branch {
+    /// The lane it's in, and its repo: the thread's own, or another the thread works in.
+    pub place: Place,
     pub name: String,
     pub subject: String,
     /// In seconds since the epoch.
@@ -302,7 +307,15 @@ impl Branch {
     fn agents(&self) -> bool {
         self.out || !self.versions.is_empty()
     }
+
+    /// Which it is: its name may be another's too, in another repo's lane.
+    fn key(&self) -> BranchKey {
+        (self.place.clone(), self.name.clone())
+    }
 }
+
+/// A branch by its lane and its name.
+type BranchKey = (Place, String);
 
 /// What a branch of the agent's was before a push that rewrote or deleted it (lanes.rs).
 #[derive(Debug, Clone, PartialEq)]
@@ -320,6 +333,10 @@ impl Branch {
     #[cfg(test)]
     fn named(name: &str, subject: &str) -> Branch {
         Branch {
+            place: Place {
+                repo: "/r".into(),
+                lane: Lane::of("t"),
+            },
             name: name.into(),
             subject: subject.into(),
             when: None,
@@ -427,11 +444,11 @@ pub enum Action {
     /// A thread renamed, as `bottle rename`: the repo, and the thread.
     Rename(Repo, String),
     /// A branch deleted from the thread's lane, the thread being the view's.
-    DeleteBranch(String),
+    DeleteBranch(Place, String),
     /// Something of a thread's beside its lanes deleted, in the view's repo.
-    DeleteRemnant(Leftover),
+    DeleteRemnant(PathBuf, Leftover),
     /// A branch of the view's thread reviewed in curate, in its repo.
-    ReviewBranch(String),
+    ReviewBranch(Place, String),
     /// Claude attached to, in a thread, as `bottle claude`: the repo, and the thread.
     Claude(Repo, String),
     /// A proposal deleted from its thread's lane, unaccepted.
@@ -614,7 +631,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 })
                 .collect();
             let git = refs.as_ref().map_or(Size::Known(None), |r| {
-                Size::Pending(r.walk(&repo.path, &thread))
+                Size::Pending(r.walk(&repo.path, &Lane::of(&thread)))
             });
             let at = snapshot.map_or(columns.len(), |n| n + 1);
             columns.splice(at..at, [Cell::Size(git), Cell::Size(notes_size(&notes))]);
@@ -637,7 +654,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     }
     if !remnants.is_empty() {
         items.push(Item::Part("Left over".into()));
-        items.extend(remnant_items(repo, &remnants, true));
+        items.extend(remnant_items(&repo.path, &remnants, true));
     }
     // Last, out of the way: there's nothing to go into, only their notes to read, and the thread
     // to delete or unarchive.
@@ -654,7 +671,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
             let path = threads::notes_dir(repo, &thread.name);
             let git = refs.as_ref().map_or(Size::Known(None), |r| {
-                Size::Pending(r.walk(&repo.path, &thread.name))
+                Size::Pending(r.walk(&repo.path, &Lane::of(&thread.name)))
             });
             let columns = vec![
                 Cell::Size(Size::Known(threads::snapshot_size(repo, &thread))),
@@ -673,18 +690,17 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-/// The branch `name` of the thread's lanes, at `out` in the agent's and `in_` in yours, as the
+/// The branch `name` of the lane at `place`, at `out` in the agent's and `in_` in yours, as the
 /// thread view shows it.
 fn lane_branch(
-    repo: &Repo,
-    thread: &str,
+    place: &Place,
     name: &str,
     (out, in_): (Option<&String>, Option<&String>),
     versions: Vec<Version>,
     local: &std::collections::BTreeMap<String, Vec<(String, String)>>,
     of: &crate::remnants::Remnants,
 ) -> Branch {
-    let path = Some(repo.path.as_path());
+    let path = Some(place.repo.as_path());
     // The agent's, yours, or, the agent having deleted it, what it was last.
     let last = versions.last().map(|v| &v.commit);
     let head = out.or(in_).or(last).expect("in a lane, or a version");
@@ -733,7 +749,6 @@ fn lane_branch(
     }
     // And yours of it that aren't at either, by how they are from the agent's (yours if it
     // hasn't one): what D leaves, if they're further on.
-    let path = Some(repo.path.as_path());
     for mine in of
         .locals
         .iter()
@@ -759,8 +774,7 @@ fn lane_branch(
     // What D deletes, its size what that frees.
     let numbered: Vec<(u64, String)> = versions.iter().map(|v| (v.n, v.commit.clone())).collect();
     let plan = threads::Plan::new(
-        repo,
-        thread,
+        place,
         name,
         out.map(String::as_str),
         in_.map(String::as_str),
@@ -768,6 +782,7 @@ fn lane_branch(
         of,
     );
     Branch {
+        place: place.clone(),
         name: name.to_string(),
         subject: subject.to_string(),
         when: when.parse().ok(),
@@ -775,7 +790,7 @@ fn lane_branch(
         lanes,
         local: at,
         review: plan.review.is_some(),
-        size: Size::Pending(plan.walk(repo, thread)),
+        size: Size::Pending(plan.walk(place)),
         versions,
     }
 }
@@ -784,12 +799,23 @@ fn lane_branch(
 /// those the agent deleted that it kept versions of, newest first, each with its versions to
 /// unfold.
 fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
-    use crate::lanes::{self, IN, OUT};
     let view = View::Thread(repo.clone(), thread.to_string());
     let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
-    let out = lanes::branches(&repo.path, thread, OUT, false)?;
-    let in_ = lanes::branches(&repo.path, thread, IN, false)?;
-    let versions = lanes::versions(&repo.path, thread)?;
+    items.extend(lane_items(&Place {
+        repo: repo.path.clone(),
+        lane: Lane::of(thread),
+    })?);
+    Ok(items)
+}
+
+/// What a thread's view has of its lane at `place`: its branches, and what's its beside them.
+fn lane_items(place: &Place) -> Result<Vec<Item>, String> {
+    use crate::lanes::{IN, OUT};
+    let (repo, lane) = (place.repo.as_path(), &place.lane);
+    let mut items = Vec::new();
+    let out = lane.branches(repo, OUT, false)?;
+    let in_ = lane.branches(repo, IN, false)?;
+    let versions = lane.versions(repo)?;
     let names: std::collections::BTreeSet<&String> = out
         .keys()
         .chain(in_.keys())
@@ -802,7 +828,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
     if !commits.is_empty() {
         let mut args = vec!["show", "-s", "--format=%H %ct %s"];
         args.extend(commits.iter().map(|c| c.as_str()));
-        for line in git::git(&args, Some(&repo.path))?.lines() {
+        for line in git::git(&args, Some(repo))?.lines() {
             let mut words = line.splitn(3, ' ');
             if let (Some(commit), Some(when)) = (words.next(), words.next()) {
                 let subject = words.next().unwrap_or_default().to_string();
@@ -812,7 +838,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
     }
     // Yours of its branches, and curate's reviews of them, its own whichever lane has them.
     let listed: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    let of = crate::remnants::Remnants::read(&repo.path)?.of_thread(thread, &listed);
+    let of = crate::remnants::Remnants::read(repo)?.of_thread(lane.name(), &listed);
     if names.is_empty() {
         items.push(Item::Note("No branches in its lanes yet.".into()));
     }
@@ -824,7 +850,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
             "--format=%(objectname) %(refname:lstrip=2) %(upstream)",
             "refs/heads",
         ],
-        Some(&repo.path),
+        Some(repo),
     )?;
     for line in heads.lines() {
         let mut words = line.splitn(3, ' ');
@@ -858,8 +884,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
                         }
                     })
                     .collect();
-                scope
-                    .spawn(move || lane_branch(repo, thread, name, (out, in_), versions, local, of))
+                scope.spawn(move || lane_branch(place, name, (out, in_), versions, local, of))
             })
             .collect();
         running
@@ -904,10 +929,10 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
 
 /// A row each for `remnants`, with what it is and its size to come: in a thread's view, or the
 /// repo's (`left`, of threads that aren't).
-fn remnant_items(repo: &Repo, remnants: &crate::remnants::Remnants, left: bool) -> Vec<Item> {
+fn remnant_items(repo: &Path, remnants: &crate::remnants::Remnants, left: bool) -> Vec<Item> {
     let walk = |refs: Vec<String>| {
         Size::Pending(Walk::Git {
-            repo: repo.path.clone(),
+            repo: repo.to_path_buf(),
             revs: refs.clone(),
             excluded: refs,
         })
@@ -927,6 +952,7 @@ fn remnant_items(repo: &Repo, remnants: &crate::remnants::Remnants, left: bool) 
             _ => "your branch of it, gone from its lanes".into(),
         };
         items.push(Item::Remnant(Remnant {
+            repo: repo.to_path_buf(),
             label: local.name.clone(),
             note,
             size: walk(vec![format!("refs/heads/{}", local.name)]),
@@ -942,6 +968,7 @@ fn remnant_items(repo: &Repo, remnants: &crate::remnants::Remnants, left: bool) 
             note += &format!(", of {}'s, a thread no more", review::thread_of(&of.thread));
         }
         items.push(Item::Remnant(Remnant {
+            repo: repo.to_path_buf(),
             label: review.working.clone(),
             note,
             size: walk(vec![review.clean.clone(), review.approvals.clone()]),
@@ -950,6 +977,7 @@ fn remnant_items(repo: &Repo, remnants: &crate::remnants::Remnants, left: bool) 
     }
     for dropped in &remnants.dropped {
         items.push(Item::Remnant(Remnant {
+            repo: repo.to_path_buf(),
             label: dropped.name.clone(),
             note: "the clean line of a review dropped, kept for its commits".into(),
             size: walk(vec![format!("refs/heads/{}", dropped.name)]),
@@ -1071,7 +1099,7 @@ pub struct Menu {
     /// A `z` typed, waiting for the second of vim's fold commands.
     z: bool,
     /// The branches whose versions are shown, as vim's open folds.
-    unfolded: std::collections::BTreeSet<String>,
+    unfolded: std::collections::BTreeSet<BranchKey>,
     /// A search being typed, after `/`.
     typing: Option<String>,
     /// The last search, which `n` and `N` look for again.
@@ -1132,8 +1160,8 @@ impl Menu {
         let at = self.state.selected().unwrap_or(0);
         self.items = items;
         // What was unfolded stays so, for what's still there.
-        for name in self.unfolded.clone() {
-            self.fold(&name, false);
+        for branch in self.unfolded.clone() {
+            self.fold(&branch, false);
         }
         let choosable: Vec<usize> = self.choosable().collect();
         let near = choosable
@@ -1145,25 +1173,25 @@ impl Menu {
     }
 
     /// The branches with versions to show.
-    fn with_versions(&self) -> Vec<String> {
+    fn with_versions(&self) -> Vec<BranchKey> {
         self.items
             .iter()
             .filter_map(|i| match i {
-                Item::Branch(b) if !b.versions.is_empty() => Some(b.name.clone()),
+                Item::Branch(b) if !b.versions.is_empty() => Some(b.key()),
                 _ => None,
             })
             .collect()
     }
 
-    /// Branch `name`'s versions shown under it, newest first, or, `close`, not. The row chosen
+    /// `branch`'s versions shown under it, newest first, or, `close`, not. The row chosen
     /// stays chosen.
-    fn fold(&mut self, name: &str, close: bool) {
+    fn fold(&mut self, branch: &BranchKey, close: bool) {
         let Some(at) = self
             .items
             .iter()
-            .position(|i| matches!(i, Item::Branch(b) if b.name == name))
+            .position(|i| matches!(i, Item::Branch(b) if b.key() == *branch))
         else {
-            self.unfolded.remove(name);
+            self.unfolded.remove(branch);
             return;
         };
         let chosen = self.state.selected();
@@ -1174,7 +1202,7 @@ impl Menu {
         self.items.drain(at + 1..at + 1 + shown);
         let mut moved = -(shown as isize);
         if close {
-            self.unfolded.remove(name);
+            self.unfolded.remove(branch);
         } else {
             let Item::Branch(b) = &self.items[at] else {
                 unreachable!()
@@ -1188,7 +1216,7 @@ impl Menu {
                 .collect();
             moved += rows.len() as isize;
             self.items.splice(at + 1..at + 1, rows);
-            self.unfolded.insert(name.to_string());
+            self.unfolded.insert(branch.clone());
         }
         if let Some(chosen) = chosen
             && chosen > at
@@ -1354,24 +1382,24 @@ impl Menu {
         // every branch's and zM closes them all.
         if std::mem::take(&mut self.z) {
             let on = match self.selected() {
-                Some(Item::Branch(b)) if !b.versions.is_empty() => Some(b.name.clone()),
+                Some(Item::Branch(b)) if !b.versions.is_empty() => Some(b.key()),
                 _ => None,
             };
             match (key.code, on) {
-                (KeyCode::Char('a'), Some(name)) => {
-                    let open = self.unfolded.contains(&name);
-                    self.fold(&name, open);
+                (KeyCode::Char('a'), Some(branch)) => {
+                    let open = self.unfolded.contains(&branch);
+                    self.fold(&branch, open);
                 }
-                (KeyCode::Char('o'), Some(name)) => self.fold(&name, false),
-                (KeyCode::Char('c'), Some(name)) => self.fold(&name, true),
+                (KeyCode::Char('o'), Some(branch)) => self.fold(&branch, false),
+                (KeyCode::Char('c'), Some(branch)) => self.fold(&branch, true),
                 (KeyCode::Char('R'), _) => {
-                    for name in self.with_versions() {
-                        self.fold(&name, false);
+                    for branch in self.with_versions() {
+                        self.fold(&branch, false);
                     }
                 }
                 (KeyCode::Char('M'), _) => {
-                    for name in self.with_versions() {
-                        self.fold(&name, true);
+                    for branch in self.with_versions() {
+                        self.fold(&branch, true);
                     }
                 }
                 _ => {}
@@ -1466,14 +1494,14 @@ impl Menu {
                         Action::DeleteProposal(p.clone())
                     }
                     (KeyCode::Char('D'), Some(Item::Remnant(r))) => {
-                        Action::DeleteRemnant(r.what.clone())
+                        Action::DeleteRemnant(r.repo.clone(), r.what.clone())
                     }
                     // Only the agent's: yours are yours to review and delete.
                     (KeyCode::Char('D'), Some(Item::Branch(b))) if b.agents() => {
-                        Action::DeleteBranch(b.name.clone())
+                        Action::DeleteBranch(b.place.clone(), b.name.clone())
                     }
                     (KeyCode::Char('c'), Some(Item::Branch(b))) if b.out => {
-                        Action::ReviewBranch(b.name.clone())
+                        Action::ReviewBranch(b.place.clone(), b.name.clone())
                     }
                     (
                         KeyCode::Char('R'),
@@ -1803,7 +1831,7 @@ impl Menu {
                             spans.push(Span::from("  review").yellow());
                         }
                         if !b.versions.is_empty() {
-                            let open = self.unfolded.contains(&b.name);
+                            let open = self.unfolded.contains(&b.key());
                             let mark = if open { "▾" } else { "▸" };
                             spans.push(
                                 Span::from(format!("  {mark} {}", versions(b.versions.len())))
@@ -2012,11 +2040,11 @@ fn review_proposal(p: &Proposal) -> Result<(String, PathBuf), String> {
     ))
 }
 
-/// Begin (or go back to) curate's review of a thread's branch in its repo, for you to carry on
-/// with once bottle's gone: where.
-fn review_branch(repo: &Repo, thread: &str, branch: &str) -> Result<(String, PathBuf), String> {
-    review::begin_branch_review(repo, thread, branch)?;
-    Ok((format!("{branch} from {thread}"), repo.path.clone()))
+/// Begin (or go back to) curate's review of a thread's branch, at `place`, in the repo it's in, for
+/// you to carry on with once bottle's gone: where.
+fn review_branch(place: &Place, thread: &str, branch: &str) -> Result<(String, PathBuf), String> {
+    review::begin_branch_review(place, branch)?;
+    Ok((format!("{branch} from {thread}"), place.repo.clone()))
 }
 
 /// The notes at `path` made, if they're a shared store no thread has made yet. Any other notes
@@ -2028,20 +2056,20 @@ fn made(path: &Path) -> Result<(), String> {
     crate::notes::ensure_store(path)
 }
 
-/// Delete a thread's branch, once you've said so: y if all of it is in main already, its name
-/// typed if not.
-fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> String {
-    let unmerged = match threads::unmerged(repo, thread, branch) {
+/// Delete a thread's branch, at `place`, once you've said so: y if all of it is in main already,
+/// its name typed if not.
+fn delete_branch(place: &Place, thread: &str, branch: &str) -> String {
+    let unmerged = match threads::unmerged(place, branch) {
         Ok(unmerged) => unmerged,
         Err(e) => return shown(e),
     };
-    let plan = match threads::Plan::read(repo, thread, branch) {
+    let plan = match threads::Plan::read(place, branch) {
         Ok(plan) => plan,
         Err(e) => return shown(e),
     };
     // Its review's clean line, if it has commits nothing else does: lost with it.
     let review_loses = match &plan.review {
-        Some(r) => crate::remnants::only_on(&repo.path, &r.clean, &[&r.approvals]).unwrap_or(0),
+        Some(r) => crate::remnants::only_on(&place.repo, &r.clean, &[&r.approvals]).unwrap_or(0),
         None => 0,
     };
     let mut with = Vec::new();
@@ -2095,7 +2123,7 @@ fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> String {
         )),
         _ => false,
     };
-    match threads::delete_branch(repo, thread, &plan, your_lane) {
+    match threads::delete_branch(place, &plan, your_lane) {
         Ok(deleted) => {
             let mut also = Vec::new();
             if deleted.your_lane {
@@ -2117,8 +2145,8 @@ fn delete_branch(repo: &Repo, thread: &str, branch: &str) -> String {
 }
 
 /// Delete a thread's remnant, asked first, its name typed if it has commits nothing else does.
-fn delete_remnant(repo: &Repo, what: &Leftover) -> String {
-    let path = Some(repo.path.as_path());
+fn delete_remnant(repo: &Path, what: &Leftover) -> String {
+    let path = Some(repo);
     let (name, refname, also) = match what {
         Leftover::Branch(l) | Leftover::Dropped(l) => {
             (l.name.clone(), format!("refs/heads/{}", l.name), None)
@@ -2131,9 +2159,7 @@ fn delete_remnant(repo: &Repo, what: &Leftover) -> String {
     };
     let there = git::succeeds(&["rev-parse", "-q", "--verify", &refname], path);
     let lost = match there {
-        true => {
-            crate::remnants::only_on(&repo.path, &refname, &also.into_iter().collect::<Vec<_>>())
-        }
+        true => crate::remnants::only_on(repo, &refname, &also.into_iter().collect::<Vec<_>>()),
         false => Ok(0),
     };
     let lost = match lost {
@@ -2433,26 +2459,24 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     outside(&mut screen, || pause_or_resume(engine, &repo, &thread))
                         .map_err(failed)?
                 }
-                Action::ReviewBranch(branch) => {
-                    let View::Thread(repo, thread) = &view else {
+                Action::ReviewBranch(place, branch) => {
+                    let View::Thread(_, thread) = &view else {
                         continue;
                     };
-                    let (repo, thread) = (repo.clone(), thread.clone());
+                    let thread = thread.clone();
                     return Ok(Some(Then::Review(Box::new(move || {
-                        review_branch(&repo, &thread, &branch)
+                        review_branch(&place, &thread, &branch)
                     }))));
                 }
-                Action::DeleteBranch(branch) => {
-                    let View::Thread(repo, thread) = &view else {
+                Action::DeleteBranch(place, branch) => {
+                    let View::Thread(_, thread) = &view else {
                         continue;
                     };
-                    outside(&mut screen, || delete_branch(repo, thread, &branch)).map_err(failed)?
+                    outside(&mut screen, || delete_branch(&place, thread, &branch))
+                        .map_err(failed)?
                 }
-                Action::DeleteRemnant(what) => {
-                    let (View::Repo(repo) | View::Thread(repo, _)) = &view else {
-                        continue;
-                    };
-                    outside(&mut screen, || delete_remnant(repo, &what)).map_err(failed)?
+                Action::DeleteRemnant(repo, what) => {
+                    outside(&mut screen, || delete_remnant(&repo, &what)).map_err(failed)?
                 }
                 Action::Go(to) => {
                     let from = std::mem::replace(&mut view, to);
@@ -2876,7 +2900,13 @@ mod tests {
         assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
         assert_eq!(
             m.press(key(KeyCode::Char('D'))),
-            Action::DeleteBranch("genie/memory-1".into())
+            Action::DeleteBranch(
+                Place {
+                    repo: "/r".into(),
+                    lane: Lane::of("t")
+                },
+                "genie/memory-1".into()
+            )
         );
         assert_eq!(
             m.press(key(KeyCode::Char('-'))),
@@ -3192,6 +3222,85 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_of_another_repos_thread_is_read_folded_and_deleted_as_its_own() {
+        use crate::tempdir::{self, git as g};
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let path = tempdir::repo(&tmp.path().join("tool"));
+        let p = path.to_str().unwrap();
+        let git = |args: &[&str]| g(&[&["-C", p], args].concat());
+        let at = |lane: Lane| Place {
+            repo: path.clone(),
+            lane,
+        };
+        // The repo's own thread t and another repo's of the name have a branch of one name, each
+        // with a version, and a branch of yours that tracks it.
+        let (own, other) = (at(Lane::of("t")), at(Lane::of_repos("app-1234", "t")));
+        for (place, mine) in [(&own, "mine"), (&other, "theirs")] {
+            git(&["commit", "-q", "--allow-empty", "-m", mine]);
+            let head = git(&["rev-parse", "HEAD"]);
+            let ns = place.lane.out();
+            git(&["update-ref", &place.lane.head("out", "genie/x"), &head]);
+            let version = format!("refs/namespaces/{ns}/refs/versions/genie/x/1");
+            git(&["update-ref", &version, &format!("{head}~1")]);
+            git(&["branch", mine, &head]);
+            git(&[
+                "config",
+                &format!("branch.{mine}.remote"),
+                place.lane.remote(),
+            ]);
+            git(&[
+                "config",
+                &format!("branch.{mine}.merge"),
+                "refs/heads/genie/x",
+            ]);
+        }
+        // main moves on, so it's at neither.
+        git(&["commit", "-q", "--allow-empty", "-m", "later"]);
+        let branch = |place: &Place| {
+            let mut found = lane_items(place).unwrap();
+            assert_eq!(found.len(), 1, "{found:?}");
+            let Item::Branch(b) = found.remove(0) else {
+                panic!("a branch")
+            };
+            b
+        };
+        let (a, b) = (branch(&own), branch(&other));
+        assert_eq!(
+            (&a.subject[..], &a.local[..]),
+            ("mine", &["mine".into()][..])
+        );
+        assert_eq!(
+            (&b.subject[..], &b.local[..]),
+            ("theirs", &["theirs".into()][..])
+        );
+        // Side by side, each is itself: unfolding or deleting one is not the other.
+        let mut menu = Menu::new(vec![Item::Branch(a), Item::Branch(b)]);
+        menu.state.select(Some(1));
+        menu.press(key(KeyCode::Char('z')));
+        menu.press(key(KeyCode::Char('a')));
+        assert!(matches!(
+            menu.items[..],
+            [Item::Branch(_), Item::Branch(_), Item::Version(_)]
+        ));
+        let Action::DeleteBranch(place, name) = menu.press(key(KeyCode::Char('D'))) else {
+            panic!("D deletes it")
+        };
+        assert_eq!((&place, &name[..]), (&other, "genie/x"));
+        let plan = threads::Plan::read(&place, &name).unwrap();
+        assert_eq!(plan.locals, ["theirs"]);
+        threads::delete_branch(&place, &plan, false).unwrap();
+        assert!(
+            lane_items(&other)
+                .unwrap()
+                .iter()
+                .all(|i| matches!(i, Item::Note(_)))
+        );
+        assert_eq!(branch(&own).local, ["mine"]);
+        assert_eq!(git(&["branch", "--list", "theirs"]), "");
+    }
+
+    #[test]
     fn a_threads_view_has_everything_of_its_in_the_repo() {
         use crate::tempdir::{self, git as g};
         let _env = tempdir::isolated();
@@ -3251,10 +3360,14 @@ mod tests {
         };
         assert_eq!(branch("genie/t-1").local, ["genie/t-1", "mine moved on 1"]);
         assert!(!branch("genie/t-1").review);
-        let plan = threads::Plan::read(&repo, "t", "genie/t-2").unwrap();
+        let place = Place {
+            repo: repo.path.clone(),
+            lane: Lane::of("t"),
+        };
+        let plan = threads::Plan::read(&place, "genie/t-2").unwrap();
         assert_eq!(plan.your_lane, threads::YourLane::Goes);
         // Yours of genie/t-1 at its head goes with it; the one moved on stays.
-        let plan = threads::Plan::read(&repo, "t", "genie/t-1").unwrap();
+        let plan = threads::Plan::read(&place, "genie/t-1").unwrap();
         assert_eq!(plan.locals, ["genie/t-1"]);
         let beside: Vec<(String, String)> = items
             .iter()

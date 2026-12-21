@@ -172,7 +172,10 @@ mod tests {
             .into();
         let refs = crate::lanes::Refs::read(&repo).unwrap();
         let threads = refs.threads();
-        let walks: Vec<Walk> = threads.iter().map(|t| refs.walk(&repo, t)).collect();
+        let walks: Vec<Walk> = threads
+            .iter()
+            .map(|t| refs.walk(&repo, &crate::lanes::Lane::of(t)))
+            .collect();
         let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
         let most = walks.len().min(cpus.max(8));
         let mut levels = vec![1, 2];

@@ -37,31 +37,6 @@ pub fn versions_prefix(namespace: &str, branch: &str) -> String {
     format!("refs/namespaces/{namespace}/refs/versions/{branch}/")
 }
 
-/// The versions of the agent's branches of `thread` in `repo`: each branch's, by number, oldest
-/// first, with its commit.
-pub fn versions(repo: &Path, thread: &str) -> Result<BTreeMap<String, Vec<(u64, String)>>, String> {
-    let lane = format!("refs/namespaces/{}/refs/versions/", namespace(thread, OUT));
-    let out = git(
-        &["for-each-ref", "--format=%(objectname) %(refname)", &lane],
-        Some(repo),
-    )?;
-    let mut found: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
-    for (commit, name) in out.lines().filter_map(|l| l.split_once(' ')) {
-        let Some((branch, n)) = name.strip_prefix(&lane).and_then(|r| r.rsplit_once('/')) else {
-            continue;
-        };
-        let Ok(n) = n.parse() else { continue };
-        found
-            .entry(branch.into())
-            .or_default()
-            .push((n, commit.into()));
-    }
-    for versions in found.values_mut() {
-        versions.sort();
-    }
-    Ok(found)
-}
-
 pub fn remote_name(thread: &str) -> String {
     format!("{REMOTE_PREFIX}{thread}")
 }
@@ -69,7 +44,7 @@ pub fn remote_name(thread: &str) -> String {
 /// A lane in a repo: its two namespaces, `<prefix>-out` and `<prefix>-in`, and your remote for
 /// them. A thread's lane in its own repo is by its name (`fix-it`, `bottle/fix-it`); in a store
 /// every repo's threads share, by its repo's key too (`<key>-fix-it`, `bottle/<key>/fix-it`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Lane {
     prefix: String,
     remote: String,
@@ -105,6 +80,35 @@ impl Lane {
     /// Your remote for it.
     pub fn remote(&self) -> &str {
         &self.remote
+    }
+
+    /// Whose it is, as what tracks its remote says (remnants::Of): `fix-it`, or `<key>/fix-it`.
+    pub fn name(&self) -> &str {
+        self.remote
+            .strip_prefix(REMOTE_PREFIX)
+            .unwrap_or(&self.remote)
+    }
+
+    /// The ref of its branch `branch`, in the `direction` lane (OUT or IN).
+    pub fn head(&self, direction: &str, branch: &str) -> String {
+        format!(
+            "refs/namespaces/{}/refs/heads/{branch}",
+            namespace(&self.prefix, direction)
+        )
+    }
+
+    /// Your fetched copy of its branch `branch`: refs/remotes/bottle/fix-it/<branch>.
+    pub fn fetched(&self, branch: &str) -> String {
+        format!("refs/remotes/{}/{branch}", self.remote)
+    }
+
+    /// Whether your branch `local` (its short name), tracking `upstream` (a full refname, or
+    /// empty), is your own of its branch `branch`: tracking your fetched copy of it, or of its
+    /// name and tracking nothing else (your release, tracking origin's, isn't, whatever a lane
+    /// has). One at its head goes with it, as `D` deletes it (remnants.rs has the same rule), and
+    /// isn't counted as keeping what it holds. Not main, say, that's only where it is.
+    pub fn yours_of(&self, branch: &str, local: &str, upstream: &str) -> bool {
+        upstream == self.fetched(branch) || (local == branch && upstream.is_empty())
     }
 
     /// What a bottle is served of it, as host.Remote specs: `agent`, the out lane, which it
@@ -203,6 +207,32 @@ impl Lane {
             .collect())
     }
 
+    /// The versions of the agent's branches in `repo`: each branch's, by number, oldest first, with
+    /// its commit.
+    pub fn versions(&self, repo: &Path) -> Result<BTreeMap<String, Vec<(u64, String)>>, String> {
+        let lane = format!("refs/namespaces/{}/refs/versions/", self.out());
+        let out = git(
+            &["for-each-ref", "--format=%(objectname) %(refname)", &lane],
+            Some(repo),
+        )?;
+        let mut found: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+        for (commit, name) in out.lines().filter_map(|l| l.split_once(' ')) {
+            let Some((branch, n)) = name.strip_prefix(&lane).and_then(|r| r.rsplit_once('/'))
+            else {
+                continue;
+            };
+            let Ok(n) = n.parse() else { continue };
+            found
+                .entry(branch.into())
+                .or_default()
+                .push((n, commit.into()));
+        }
+        for versions in found.values_mut() {
+            versions.sort();
+        }
+        Ok(found)
+    }
+
     /// Its out lane's branches in `repo` with commits that aren't on your branches or origin's.
     /// Reachability, not existence: the lane's objects are in the repo either way, and go at its
     /// next gc once the lane is deleted.
@@ -264,6 +294,13 @@ impl Lane {
     }
 }
 
+/// A lane, and the repo it's in: where a thread's branches are, in its own repo or another's.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    pub repo: PathBuf,
+    pub lane: Lane,
+}
+
 /// The lane remote's hooks: in bottle's home, scripts that run this program (`hook
 /// lane-pre-receive`), written once a process (bottle may have moved since), and again if they've
 /// gone.
@@ -321,27 +358,7 @@ pub fn register_remote(repo: &Path, name: &str, out: &str, in_: &str) -> Result<
     Ok(())
 }
 
-/// The thread's lane's branches (Lane::branches).
-pub fn branches(
-    repo: &Path,
-    thread: &str,
-    direction: &str,
-    full: bool,
-) -> Result<BTreeMap<String, String>, String> {
-    Lane::of(thread).branches(repo, direction, full)
-}
-
-/// Whether your branch `local` (its short name), tracking `upstream` (a full refname, or
-/// empty), is your own of the thread's branch `branch`: tracking your fetched copy of it, or of
-/// its name and tracking nothing else (your release, tracking origin's, isn't, whatever a lane
-/// has). One at its head goes with it, as `D` deletes it (remnants.rs has the same rule), and
-/// isn't counted as keeping what it holds. Not main, say, that's only where it is.
-pub fn yours_of(thread: &str, branch: &str, local: &str, upstream: &str) -> bool {
-    let fetched = format!("refs/remotes/{}/{branch}", remote_name(thread));
-    upstream == fetched || (local == branch && upstream.is_empty())
-}
-
-/// The repo's branches and every lane's refs, read once for all the threads they're asked of:
+/// The repo's branches and every lane's refs, read once for all the lanes they're asked of:
 /// (commit, refname, upstream, empty if none).
 pub struct Refs(Vec<(String, String, String)>);
 
@@ -367,11 +384,11 @@ impl Refs {
         ))
     }
 
-    /// The walk for the disk size of what only the thread holds: what its lanes have and no
+    /// The walk for the disk size of what only `lane` holds: what its two namespaces have and no
     /// other ref of the repo does, your fetched copies of them and your own branches of them at
     /// their heads (yours_of) aside. What deleting it, and those, would free, at the next gc.
-    pub fn walk(&self, repo: &Path, thread: &str) -> crate::sizes::Walk {
-        let lanes = [OUT, IN].map(|lane| format!("refs/namespaces/{}/", namespace(thread, lane)));
+    pub fn walk(&self, repo: &Path, lane: &Lane) -> crate::sizes::Walk {
+        let lanes = [lane.out(), lane.in_()].map(|ns| format!("refs/namespaces/{ns}/"));
         // Its branches' heads: (commit, branch).
         let heads: Vec<(&str, &str)> = self
             .0
@@ -382,7 +399,7 @@ impl Refs {
             })
             .collect();
         let mut excluded: Vec<String> = lanes.iter().map(|l| format!("{l}*")).collect();
-        excluded.push(format!("refs/remotes/{}/*", remote_name(thread)));
+        excluded.push(lane.fetched("*"));
         excluded.extend(
             self.0
                 .iter()
@@ -390,9 +407,9 @@ impl Refs {
                     let Some(local) = r.strip_prefix("refs/heads/") else {
                         return false;
                     };
-                    heads.iter().any(|(head, branch)| {
-                        head == c && yours_of(thread, branch, local, upstream)
-                    })
+                    heads
+                        .iter()
+                        .any(|(head, branch)| head == c && lane.yours_of(branch, local, upstream))
                 })
                 .map(|(_, r, _)| r.clone()),
         );
@@ -444,7 +461,7 @@ impl Refs {
 /// The thread's own size, as Refs::walk has it, reading the refs for it alone.
 #[cfg(test)]
 pub fn own_size(repo: &Path, thread: &str) -> Option<u64> {
-    Refs::read(repo).ok()?.walk(repo, thread).size()
+    Refs::read(repo).ok()?.walk(repo, &Lane::of(thread)).size()
 }
 
 #[cfg(test)]
@@ -513,7 +530,7 @@ mod tests {
         }
 
         fn lane(&self) -> BTreeMap<String, String> {
-            branches(&self.repo, "t", OUT, false).unwrap()
+            Lane::of("t").branches(&self.repo, OUT, false).unwrap()
         }
     }
 
@@ -567,7 +584,7 @@ mod tests {
         let lane = Fixture::new();
         lane.git(&["push", "-q", "bottle/t", "main:refs/heads/handed"]);
         assert_eq!(
-            branches(&lane.repo, "t", IN, false).unwrap(),
+            Lane::of("t").branches(&lane.repo, IN, false).unwrap(),
             map(&[("handed", &lane.head)])
         );
         assert_eq!(lane.lane(), map(&[]));
@@ -673,7 +690,7 @@ mod tests {
         ]);
         Lane::of("t").forget(&lane.repo).unwrap();
         assert_eq!(
-            branches(&lane.repo, "t-2", OUT, false).unwrap(),
+            Lane::of("t-2").branches(&lane.repo, OUT, false).unwrap(),
             map(&[("x", &lane.head)])
         );
         assert_eq!(lane.git(&["remote"]), "bottle/t-2");
@@ -688,11 +705,11 @@ mod tests {
         lane.git(&["push", "-q", "bottle/t", "main:refs/heads/handed"]);
         Lane::of("t").rename(&lane.repo, &Lane::of("u")).unwrap();
         assert_eq!(
-            branches(&lane.repo, "u", OUT, false).unwrap(),
+            Lane::of("u").branches(&lane.repo, OUT, false).unwrap(),
             map(&[("genie/t-1", &work)])
         );
         assert_eq!(
-            branches(&lane.repo, "u", IN, false).unwrap(),
+            Lane::of("u").branches(&lane.repo, IN, false).unwrap(),
             map(&[("handed", &lane.head)])
         );
         assert_eq!(lane.lane(), map(&[]));
@@ -770,7 +787,8 @@ mod tests {
         );
         assert_eq!(lane.lane(), map(&[]));
         assert!(
-            branches(&lane.repo, "t", IN, false)
+            Lane::of("t")
+                .branches(&lane.repo, IN, false)
                 .unwrap()
                 .contains_key("main")
         );

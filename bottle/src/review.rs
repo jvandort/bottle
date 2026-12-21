@@ -232,15 +232,16 @@ pub fn begin_review(p: &Proposal) -> Result<(), String> {
     run(&p.store.path, &curate(), &["review", &tracking])
 }
 
-/// Start (or go back to) curate's review of `thread`'s branch `branch`, in `repo`: its lane fetched
-/// first, as `bottle/<thread>`. Where its clean line starts is curate's to ask, on the terminal,
-/// from the branch's history, where it left main the best guess: a branch stacked on another
-/// starts where that one ends, and only you know which. A review already begun is gone back to.
-pub fn begin_branch_review(repo: &Repo, thread: &str, branch: &str) -> Result<(), String> {
-    let remote = lanes::remote_name(thread);
-    git(&["fetch", "-q", &remote], Some(&repo.path))?;
+/// Start (or go back to) curate's review of the branch `branch` of the lane at `place`, in its repo:
+/// the lane fetched first, by its remote. Where its clean line starts is curate's to ask, on the
+/// terminal, from the branch's history, where it left main the best guess: a branch stacked on
+/// another starts where that one ends, and only you know which. A review already begun is gone back
+/// to.
+pub fn begin_branch_review(place: &lanes::Place, branch: &str) -> Result<(), String> {
+    let remote = place.lane.remote();
+    git(&["fetch", "-q", remote], Some(&place.repo))?;
     let tracking = format!("{remote}/{branch}");
-    run(&repo.path, &curate(), &["review", &tracking])
+    run(&place.repo, &curate(), &["review", &tracking])
 }
 
 /// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the
