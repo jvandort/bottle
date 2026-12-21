@@ -7,12 +7,13 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::bottles::State;
 use crate::engine::Engine;
+use crate::lanes::Lane;
 use crate::repos::Repo;
 use crate::serve::messages;
+use crate::snapshots;
 use crate::store::{self, Content};
-use crate::{lanes, snapshots};
 
-use super::checkouts::{archive_at, checkouts, paths};
+use super::checkouts::{archive_at, checkouts, lanes, paths, register_lanes};
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
@@ -327,7 +328,7 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
 pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     let slot = snapshot(repo, thread).unwrap();
     if !thread.broker {
-        lanes::register(&repo.path, &thread.name)?; // repairs it, if it was edited meanwhile
+        register_lanes(repo, thread)?; // repairs them, if they were edited meanwhile
     }
     make_bottle(engine, repo, thread)?;
     let restored = (|| -> Result<(), String> {
@@ -400,10 +401,14 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
     if thread.broker {
         return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
     }
-    let mut lost: Vec<String> = lanes::unintegrated(&repo.path, &thread.name)?
-        .into_iter()
-        .map(|branch| format!("{branch}: pushed, but not on your branches or origin's"))
-        .collect();
+    let mut lost = Vec::new();
+    for (path, lane) in lanes(repo, thread) {
+        lost.extend(
+            lane.unintegrated(&path)?
+                .into_iter()
+                .map(|branch| format!("{branch}: pushed, but not on your branches or origin's")),
+        );
+    }
     let state = state_of(engine, repo, thread)?;
     if state == State::Missing {
         return Ok(lost);
@@ -466,7 +471,8 @@ pub(super) fn unpushed(
             tips.insert(branch.to_string(), commit.to_string());
         }
     }
-    let mut lost: Vec<String> = lanes::unsaved(&repo.path, name, &tips)?
+    let mut lost: Vec<String> = Lane::of(name)
+        .unsaved(&repo.path, &tips)?
         .into_iter()
         .map(|branch| format!("{branch}: in {place}, never pushed"))
         .collect();

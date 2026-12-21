@@ -12,7 +12,7 @@ use crate::git::git;
 use crate::repos::{Repo, check_repo_spec, default_spec};
 use crate::{broker, lanes, notes, runners, store};
 
-use super::checkouts::{checkouts, mounts, paths};
+use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
 use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
@@ -99,9 +99,7 @@ pub fn create(
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     make_bottle(engine, repo, &thread)?;
     let registered = (|| {
-        if !is_broker {
-            lanes::register(&repo.path, name)?;
-        }
+        register_lanes(repo, &thread)?;
         save(repo, &thread, Vec::new())
     })();
     if let Err(e) = registered {
@@ -228,9 +226,7 @@ pub(super) fn bottle_for(
     if sidecar {
         return running_sidecar(engine, repo, thread);
     }
-    if !thread.broker {
-        lanes::register(&repo.path, &thread.name)?;
-    }
+    register_lanes(repo, thread)?;
     ensure_running(engine, repo, thread)?;
     Ok(thread.bottle.clone())
 }
@@ -284,8 +280,8 @@ pub fn set_settings(
 /// What create did, undone, as far as it got.
 pub(super) fn undo(engine: &Engine, repo: &Repo, thread: &Thread) {
     let _ = engine.delete(&thread.bottle);
-    if !thread.broker {
-        let _ = lanes::forget(&repo.path, &thread.name);
+    for (path, lane) in lanes(repo, thread) {
+        let _ = lane.forget(&path);
     }
     let _ = fs::remove_dir_all(directory(repo, &thread.name));
 }
@@ -321,7 +317,13 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
             name = thread.name
         ));
     }
-    lanes::rename(&repo.path, &thread.name, new)?;
+    let to = Thread {
+        name: new.into(),
+        ..thread.clone()
+    };
+    for ((path, from), (_, to)) in lanes(repo, thread).into_iter().zip(lanes(repo, &to)) {
+        from.rename(&path, &to)?;
+    }
     notes::rename_shared(repo, &thread.name, new)?;
     fs::rename(directory(repo, &thread.name), directory(repo, new)).map_err(|e| e.to_string())?;
     let renamed = Thread {
@@ -348,7 +350,9 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     if !thread.broker {
         delete_sidecar(engine, thread)?;
-        lanes::forget(&repo.path, &thread.name)?;
+        for (path, lane) in lanes(repo, thread) {
+            lane.forget(&path)?;
+        }
     }
     let dir = directory(repo, &thread.name);
     let kept = notes_dir(repo, &thread.name);

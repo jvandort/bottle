@@ -28,7 +28,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::git::git;
-use crate::lanes;
+use crate::lanes::{self, Lane};
 use crate::repos::Repo;
 
 /// Where a thread's bottle has them.
@@ -141,8 +141,7 @@ fn init(path: &Path, first: &str, files: &[(&str, &str)]) -> Result<(), String> 
 pub struct Shared {
     pub mount: &'static str,
     pub path: PathBuf,
-    prefix: String,
-    remote: String,
+    lane: Lane,
     first: &'static str,
 }
 
@@ -154,15 +153,13 @@ pub fn shared(repo: &Repo, thread: &str) -> [Shared; 2] {
         Shared {
             mount: REPO_MOUNT,
             path: repo.directory().join(REPO_STORE),
-            prefix: thread.into(),
-            remote: lanes::remote_name(thread),
+            lane: Lane::of(thread),
             first: "The repo's notes",
         },
         Shared {
             mount: GLOBAL_MOUNT,
             path: global_path(),
-            prefix: format!("{}-{thread}", repo.key()),
-            remote: lanes::remote_name(&format!("{}/{thread}", repo.key())),
+            lane: Lane::of_repos(&repo.key(), thread),
             first: "The global notes",
         },
     ]
@@ -176,15 +173,10 @@ pub fn global_path() -> PathBuf {
 impl Shared {
     /// Its remotes in the bottle: your main, the thread's lane, and yours.
     pub fn remotes(&self) -> Vec<String> {
-        let (out, in_) = (
-            lanes::namespace(&self.prefix, lanes::OUT),
-            lanes::namespace(&self.prefix, lanes::IN),
-        );
-        vec![
-            "host:fetch=heads".into(),
-            format!("agent:fetch=ns/{out},push=ns/{out}"),
-            format!("user:fetch=ns/{in_}"),
-        ]
+        ["host:fetch=heads".to_string()]
+            .into_iter()
+            .chain(self.lane.bottle_remotes())
+            .collect()
     }
 
     /// The store, made if it isn't there, with the thread's lane and your remote for it.
@@ -194,12 +186,7 @@ impl Shared {
             self.first,
             &[(".gitignore", GITIGNORE), (".gitattributes", GITATTRIBUTES)],
         )?;
-        lanes::register_remote(
-            &self.path,
-            &self.remote,
-            &lanes::namespace(&self.prefix, lanes::OUT),
-            &lanes::namespace(&self.prefix, lanes::IN),
-        )?;
+        self.lane.register(&self.path)?;
         Ok(self.path.clone())
     }
 }
@@ -208,11 +195,7 @@ impl Shared {
 pub fn rename_shared(repo: &Repo, old: &str, new: &str) -> Result<(), String> {
     for (from, to) in shared(repo, old).iter().zip(shared(repo, new).iter()) {
         if from.path.join(".git").exists() {
-            lanes::rename_lane(
-                &from.path,
-                (&from.prefix, &from.remote),
-                (&to.prefix, &to.remote),
-            )?;
+            from.lane.rename(&from.path, &to.lane)?;
         }
     }
     Ok(())

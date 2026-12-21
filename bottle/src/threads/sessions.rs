@@ -2,9 +2,9 @@
 
 use serde::Deserialize;
 
+use super::checkouts::register_lanes;
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::lanes;
 use crate::repos::Repo;
 
 use super::CLAUDE;
@@ -106,9 +106,7 @@ pub fn copy(
 /// Bring the thread to running, Claude started in its session, without attaching: what attaching
 /// does first, for a paused or stopped thread to go on in the background.
 pub fn bring_up(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
-    if !thread.broker {
-        lanes::register(&repo.path, &thread.name)?;
-    }
+    register_lanes(repo, thread)?;
     ensure_running(engine, repo, thread)?;
     ensure_session(engine, repo, thread, super::CLAUDE)?;
     engine.touch(&thread.bottle)
@@ -121,9 +119,7 @@ pub fn attach(
     thread: &Thread,
     session: &str,
 ) -> Result<std::convert::Infallible, String> {
-    if !thread.broker {
-        lanes::register(&repo.path, &thread.name)?; // brings its remote up to this bottle's
-    }
+    register_lanes(repo, thread)?; // brings its remotes up to this bottle's
     ensure_running(engine, repo, thread)?;
     ensure_session(engine, repo, thread, session)?;
     engine.touch(&thread.bottle)?;

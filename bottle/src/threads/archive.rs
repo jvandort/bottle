@@ -11,7 +11,7 @@
 use crate::bottles::State;
 use crate::engine::Engine;
 use crate::git::{git, succeeds};
-use crate::lanes;
+use crate::lanes::Lane;
 use crate::repos::Repo;
 
 use super::lifecycle::now;
@@ -42,7 +42,7 @@ pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, 
     // Recorded first: if forgetting the remote fails, it's archived with the remote still there,
     // and unarchiving puts that right.
     save(repo, &archived, Vec::new())?;
-    let remote = lanes::remote_name(name);
+    let remote = Lane::of(name).remote().to_string();
     if succeeds(
         &["config", "--get", &format!("remote.{remote}.url")],
         Some(&repo.path),
@@ -64,8 +64,8 @@ pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
         ));
     };
     let archived = thread.archived.clone().unwrap();
-    lanes::register(&repo.path, name)?;
-    let remote = lanes::remote_name(name);
+    Lane::of(name).register(&repo.path)?;
+    let remote = Lane::of(name).remote().to_string();
     // Its branches fetched again, as the remote had them, for the upstreams to be of.
     let _ = git(&["fetch", "-q", &remote], Some(&repo.path));
     for (branch, merge) in &archived.tracking {
@@ -100,7 +100,7 @@ pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
 
 /// Your branches whose upstream is the thread's remote, and the branch of it each tracks.
 fn tracking(repo: &Repo, name: &str) -> Result<Vec<(String, String)>, String> {
-    let remote = lanes::remote_name(name);
+    let remote = Lane::of(name).remote().to_string();
     let config = git(
         &["config", "--get-regexp", r"^branch\..*\.remote$"],
         Some(&repo.path),

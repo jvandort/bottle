@@ -66,15 +66,202 @@ pub fn remote_name(thread: &str) -> String {
     format!("{REMOTE_PREFIX}{thread}")
 }
 
-/// The remotes a thread's bottle is served, as host.Remote specs.
-pub fn bottle_remotes(thread: &str) -> Vec<String> {
-    let (out, in_) = (namespace(thread, OUT), namespace(thread, IN));
-    vec![
-        "origin:fetch=upstream".into(),
-        "host:fetch=heads".into(),
-        format!("agent:fetch=ns/{out},push=ns/{out}"),
-        format!("user:fetch=ns/{in_}"),
-    ]
+/// A lane in a repo: its two namespaces, `<prefix>-out` and `<prefix>-in`, and your remote for
+/// them. A thread's lane in its own repo is by its name (`fix-it`, `bottle/fix-it`); in a store
+/// every repo's threads share, by its repo's key too (`<key>-fix-it`, `bottle/<key>/fix-it`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lane {
+    prefix: String,
+    remote: String,
+}
+
+impl Lane {
+    /// The thread's lane, by its name alone.
+    pub fn of(thread: &str) -> Lane {
+        Lane {
+            prefix: thread.into(),
+            remote: remote_name(thread),
+        }
+    }
+
+    /// The lane of thread `thread` of the repo whose key is `key`.
+    pub fn of_repos(key: &str, thread: &str) -> Lane {
+        Lane {
+            prefix: format!("{key}-{thread}"),
+            remote: remote_name(&format!("{key}/{thread}")),
+        }
+    }
+
+    /// The namespace the agent writes and you read.
+    pub fn out(&self) -> String {
+        namespace(&self.prefix, OUT)
+    }
+
+    /// The namespace you write and the agent reads.
+    pub fn in_(&self) -> String {
+        namespace(&self.prefix, IN)
+    }
+
+    /// Your remote for it.
+    pub fn remote(&self) -> &str {
+        &self.remote
+    }
+
+    /// What a bottle is served of it, as host.Remote specs: `agent`, the out lane, which it
+    /// pushes to and fetches; and `user`, the in lane, read-only.
+    pub fn bottle_remotes(&self) -> Vec<String> {
+        let (out, in_) = (self.out(), self.in_());
+        vec![
+            format!("agent:fetch=ns/{out},push=ns/{out}"),
+            format!("user:fetch=ns/{in_}"),
+        ]
+    }
+
+    /// Make your remote for it in `repo` (register_remote).
+    pub fn register(&self, repo: &Path) -> Result<(), String> {
+        register_remote(repo, &self.remote, &self.out(), &self.in_())
+    }
+
+    /// Remove it from `repo`: both namespaces' refs, and the remote with what it fetched. Gone
+    /// already is fine.
+    pub fn forget(&self, repo: &Path) -> Result<(), String> {
+        let mut refs: Vec<String> = self
+            .branches(repo, OUT, true)?
+            .into_keys()
+            .chain(self.branches(repo, IN, true)?.into_keys())
+            .collect();
+        refs.sort();
+        if !refs.is_empty() {
+            let input: String = refs.iter().map(|r| format!("delete {r}\n")).collect();
+            git_input(&["update-ref", "--stdin"], repo, &input)?;
+        }
+        if succeeds(
+            &["config", "--get", &format!("remote.{}.url", self.remote)],
+            Some(repo),
+        ) {
+            git(&["remote", "remove", &self.remote], Some(repo))?;
+        }
+        Ok(())
+    }
+
+    /// Move it, in `repo`, to `new`: both namespaces' refs, and the remote.
+    ///
+    /// One update-ref transaction moves every lane ref, so a failure moves none. `git remote
+    /// rename` takes the remote's fetched branches along, and the upstream of every branch of
+    /// yours that tracked one; registering again then points its uploadpack and receivepack at the
+    /// new namespaces.
+    pub fn rename(&self, repo: &Path, new: &Lane) -> Result<(), String> {
+        let mut moves = String::new();
+        for direction in [OUT, IN] {
+            let old_prefix = format!("refs/namespaces/{}/", namespace(&self.prefix, direction));
+            let new_prefix = format!("refs/namespaces/{}/", namespace(&new.prefix, direction));
+            for (r, commit) in self.branches(repo, direction, true)? {
+                let rest = r.strip_prefix(&old_prefix).unwrap_or(&r);
+                moves += &format!("create {new_prefix}{rest} {commit}\ndelete {r} {commit}\n");
+            }
+        }
+        if !moves.is_empty() {
+            git_input(
+                &["update-ref", "--stdin"],
+                repo,
+                &format!("start\n{moves}commit\n"),
+            )?;
+        }
+        if succeeds(
+            &["config", "--get", &format!("remote.{}.url", self.remote)],
+            Some(repo),
+        ) {
+            git(&["remote", "rename", &self.remote, &new.remote], Some(repo))?;
+        }
+        new.register(repo)
+    }
+
+    /// Its branches in `repo`, in the `direction` lane (OUT or IN), name to commit; or, with
+    /// `full`, all its refs, its branches' versions among them, whole ref to commit.
+    pub fn branches(
+        &self,
+        repo: &Path,
+        direction: &str,
+        full: bool,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let prefix = format!("refs/namespaces/{}/", namespace(&self.prefix, direction));
+        let out = git(
+            &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
+            Some(repo),
+        )?;
+        let heads = format!("{prefix}refs/heads/");
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter_map(|(commit, r)| {
+                let name = match full {
+                    true => r,
+                    false => r.strip_prefix(&heads)?,
+                };
+                Some((name.to_string(), commit.to_string()))
+            })
+            .collect())
+    }
+
+    /// Its out lane's branches in `repo` with commits that aren't on your branches or origin's.
+    /// Reachability, not existence: the lane's objects are in the repo either way, and go at its
+    /// next gc once the lane is deleted.
+    pub fn unintegrated(&self, repo: &Path) -> Result<Vec<String>, String> {
+        let mut result = Vec::new();
+        for (branch, commit) in self.branches(repo, OUT, false)? {
+            if !git(
+                &[
+                    "rev-list",
+                    "-n1",
+                    &commit,
+                    "--not",
+                    "--branches",
+                    "--remotes=origin",
+                ],
+                Some(repo),
+            )?
+            .is_empty()
+            {
+                result.push(branch);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Of a bottle's own branch tips (name to commit), those with commits neither its out lane
+    /// in `repo` nor you have.
+    pub fn unsaved(
+        &self,
+        repo: &Path,
+        tips: &BTreeMap<String, String>,
+    ) -> Result<Vec<String>, String> {
+        let mut lane: Vec<String> = self.branches(repo, OUT, false)?.into_values().collect();
+        lane.sort();
+        lane.dedup();
+        let mut result = Vec::new();
+        for (name, commit) in tips {
+            let missing = !succeeds(
+                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+                Some(repo),
+            );
+            let unreached = || -> Result<bool, String> {
+                let mut args = vec![
+                    "rev-list",
+                    "-n1",
+                    commit.as_str(),
+                    "--not",
+                    "--branches",
+                    "--remotes=origin",
+                ];
+                args.extend(lane.iter().map(String::as_str));
+                Ok(!git(&args, Some(repo))?.is_empty())
+            };
+            if missing || unreached()? {
+                result.push(name.clone());
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// The lane remote's hooks: in bottle's home, scripts that run this program (`hook
@@ -93,21 +280,6 @@ fn hooks() -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     *written = Some(dir.clone());
     Ok(dir)
-}
-
-/// Make the lane remote `bottle/<thread>` of the repo: fetch the out lane, push to the in lane.
-///
-/// One remote, two lanes. `uploadpack` and `receivepack` name the command git runs on the remote
-/// side, so pointing them at different namespaces means `git fetch` reads what the bottle wrote and
-/// `git push` writes what it reads. Every setting is written with --replace-all, so registering
-/// again repairs a remote that was edited.
-pub fn register(repo: &Path, thread: &str) -> Result<(), String> {
-    register_remote(
-        repo,
-        &remote_name(thread),
-        &namespace(thread, OUT),
-        &namespace(thread, IN),
-    )
 }
 
 /// Make `name` a lane remote of the repo: fetch reads namespace `out`, push writes `in_`.
@@ -144,91 +316,14 @@ pub fn register_remote(repo: &Path, name: &str, out: &str, in_: &str) -> Result<
     Ok(())
 }
 
-/// Remove the lane: both namespaces' refs, and the remote with what it fetched. Gone already is
-/// fine.
-pub fn forget(repo: &Path, thread: &str) -> Result<(), String> {
-    let mut refs: Vec<String> = branches(repo, thread, OUT, true)?
-        .into_keys()
-        .chain(branches(repo, thread, IN, true)?.into_keys())
-        .collect();
-    refs.sort();
-    if !refs.is_empty() {
-        let input: String = refs.iter().map(|r| format!("delete {r}\n")).collect();
-        git_input(&["update-ref", "--stdin"], repo, &input)?;
-    }
-    let remote = remote_name(thread);
-    if succeeds(
-        &["config", "--get", &format!("remote.{remote}.url")],
-        Some(repo),
-    ) {
-        git(&["remote", "remove", &remote], Some(repo))?;
-    }
-    Ok(())
-}
-
-/// Move the lane: both namespaces' refs to the new thread's, and the remote to `bottle/<new>`.
-pub fn rename(repo: &Path, old: &str, new: &str) -> Result<(), String> {
-    rename_lane(repo, (old, &remote_name(old)), (new, &remote_name(new)))
-}
-
-/// Move a lane, its namespaces named by `<prefix>-out` and `<prefix>-in`, and its remote, each
-/// (prefix, remote) old to new.
-///
-/// One update-ref transaction moves every lane ref, so a failure moves none. `git remote rename`
-/// takes the remote's fetched branches along, and the upstream of every branch of yours that tracked
-/// one; registering again then points its uploadpack and receivepack at the new namespaces.
-pub fn rename_lane(repo: &Path, old: (&str, &str), new: (&str, &str)) -> Result<(), String> {
-    let ((old, old_remote), (new, new_remote)) = (old, new);
-    let mut moves = String::new();
-    for direction in [OUT, IN] {
-        let old_prefix = format!("refs/namespaces/{}/", namespace(old, direction));
-        let new_prefix = format!("refs/namespaces/{}/", namespace(new, direction));
-        for (r, commit) in branches(repo, old, direction, true)? {
-            let rest = r.strip_prefix(&old_prefix).unwrap_or(&r);
-            moves += &format!("create {new_prefix}{rest} {commit}\ndelete {r} {commit}\n");
-        }
-    }
-    if !moves.is_empty() {
-        git_input(
-            &["update-ref", "--stdin"],
-            repo,
-            &format!("start\n{moves}commit\n"),
-        )?;
-    }
-    if succeeds(
-        &["config", "--get", &format!("remote.{old_remote}.url")],
-        Some(repo),
-    ) {
-        git(&["remote", "rename", old_remote, new_remote], Some(repo))?;
-    }
-    register_remote(repo, new_remote, &namespace(new, OUT), &namespace(new, IN))
-}
-
-/// The lane's branches, name to commit; or, with `full`, all its refs, its branches' versions
-/// among them, whole ref to commit.
+/// The thread's lane's branches (Lane::branches).
 pub fn branches(
     repo: &Path,
     thread: &str,
     direction: &str,
     full: bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    let prefix = format!("refs/namespaces/{}/", namespace(thread, direction));
-    let out = git(
-        &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
-        Some(repo),
-    )?;
-    let heads = format!("{prefix}refs/heads/");
-    Ok(out
-        .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(commit, r)| {
-            let name = match full {
-                true => r,
-                false => r.strip_prefix(&heads)?,
-            };
-            Some((name.to_string(), commit.to_string()))
-        })
-        .collect())
+    Lane::of(thread).branches(repo, direction, full)
 }
 
 /// Whether your branch `local` (its short name), tracking `upstream` (a full refname, or
@@ -347,66 +442,6 @@ pub fn own_size(repo: &Path, thread: &str) -> Option<u64> {
     Refs::read(repo).ok()?.walk(repo, thread).size()
 }
 
-/// The out lane's branches with commits that aren't on the user's branches or origin's.
-/// Reachability, not existence: the lane's objects are in the repo either way, and go at its next gc
-/// once the lane is deleted.
-pub fn unintegrated(repo: &Path, thread: &str) -> Result<Vec<String>, String> {
-    let mut result = Vec::new();
-    for (branch, commit) in branches(repo, thread, OUT, false)? {
-        if !git(
-            &[
-                "rev-list",
-                "-n1",
-                &commit,
-                "--not",
-                "--branches",
-                "--remotes=origin",
-            ],
-            Some(repo),
-        )?
-        .is_empty()
-        {
-            result.push(branch);
-        }
-    }
-    Ok(result)
-}
-
-/// Of a bottle's own branch tips (name to commit), those with commits the lane and the user don't
-/// have.
-pub fn unsaved(
-    repo: &Path,
-    thread: &str,
-    tips: &BTreeMap<String, String>,
-) -> Result<Vec<String>, String> {
-    let mut lane: Vec<String> = branches(repo, thread, OUT, false)?.into_values().collect();
-    lane.sort();
-    lane.dedup();
-    let mut result = Vec::new();
-    for (name, commit) in tips {
-        let missing = !succeeds(
-            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-            Some(repo),
-        );
-        let unreached = || -> Result<bool, String> {
-            let mut args = vec![
-                "rev-list",
-                "-n1",
-                commit.as_str(),
-                "--not",
-                "--branches",
-                "--remotes=origin",
-            ];
-            args.extend(lane.iter().map(String::as_str));
-            Ok(!git(&args, Some(repo))?.is_empty())
-        };
-        if missing || unreached()? {
-            result.push(name.clone());
-        }
-    }
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,7 +452,7 @@ mod tests {
 
     /// Real git: the lane's namespaces in a repo, and the remote that reads and writes them.
     #[cfg(feature = "integration")]
-    struct Lane {
+    struct Fixture {
         _env: tempdir::Isolated,
         _tmp: tempdir::Dir,
         repo: PathBuf,
@@ -425,16 +460,16 @@ mod tests {
     }
 
     #[cfg(feature = "integration")]
-    impl Lane {
-        fn new() -> Lane {
+    impl Fixture {
+        fn new() -> Fixture {
             let env = tempdir::isolated();
             // What the lane's hook runs.
             tempdir::set(&env, "BOTTLE_CLI", tempdir::bottle().to_str().unwrap());
             let tmp = tempdir::Dir::new();
             let repo = tempdir::repo(&tmp.path().join("project"));
-            register(&repo, "t").unwrap();
+            Lane::of("t").register(&repo).unwrap();
             let head = g(&["-C", repo.to_str().unwrap(), "rev-parse", "HEAD"]);
-            Lane {
+            Fixture {
                 _env: env,
                 _tmp: tmp,
                 repo,
@@ -488,20 +523,28 @@ mod tests {
     #[test]
     fn the_bottle_is_served_each_lane_as_a_remote_of_its_own() {
         assert_eq!(
-            bottle_remotes("t"),
-            [
-                "origin:fetch=upstream",
-                "host:fetch=heads",
-                "agent:fetch=ns/t-out,push=ns/t-out",
-                "user:fetch=ns/t-in"
-            ]
+            Lane::of("t").bottle_remotes(),
+            ["agent:fetch=ns/t-out,push=ns/t-out", "user:fetch=ns/t-in"]
         );
+    }
+
+    #[test]
+    fn a_threads_lane_in_a_store_every_repo_shares_is_named_for_its_repo_too() {
+        let own = Lane::of("fix-it");
+        assert_eq!(
+            (own.out(), own.in_()),
+            ("fix-it-out".into(), "fix-it-in".into())
+        );
+        assert_eq!(own.remote(), "bottle/fix-it");
+        let shared = Lane::of_repos("app-1234", "fix-it");
+        assert_eq!(shared.out(), "app-1234-fix-it-out");
+        assert_eq!(shared.remote(), "bottle/app-1234/fix-it");
     }
 
     #[cfg(feature = "integration")]
     #[test]
     fn fetching_the_remote_reads_the_out_lane() {
-        let lane = Lane::new();
+        let lane = Fixture::new();
         let commit = lane.new_commit("agent work");
         lane.bottle_pushes("genie/t-1", &commit);
         lane.git(&["fetch", "-q", "bottle/t"]);
@@ -516,7 +559,7 @@ mod tests {
     #[cfg(feature = "integration")]
     #[test]
     fn pushing_to_the_remote_writes_the_in_lane() {
-        let lane = Lane::new();
+        let lane = Fixture::new();
         lane.git(&["push", "-q", "bottle/t", "main:refs/heads/handed"]);
         assert_eq!(
             branches(&lane.repo, "t", IN, false).unwrap(),
@@ -528,8 +571,8 @@ mod tests {
     #[cfg(feature = "integration")]
     #[test]
     fn registering_twice_leaves_one_of_each() {
-        let lane = Lane::new();
-        register(&lane.repo, "t").unwrap();
+        let lane = Fixture::new();
+        Lane::of("t").register(&lane.repo).unwrap();
         for key in ["url", "fetch", "uploadpack", "receivepack"] {
             let values = lane.git(&["config", "--get-all", &format!("remote.bottle/t.{key}")]);
             assert_eq!(values.lines().count(), 1, "{key}");
@@ -539,20 +582,26 @@ mod tests {
     #[cfg(feature = "integration")]
     #[test]
     fn unintegrated_is_by_reachability() {
-        let lane = Lane::new();
+        let lane = Fixture::new();
         lane.bottle_pushes("genie/t-1", &lane.new_commit("agent work"));
         lane.bottle_pushes("merged", &lane.head);
-        assert_eq!(unintegrated(&lane.repo, "t").unwrap(), ["genie/t-1"]);
+        assert_eq!(
+            Lane::of("t").unintegrated(&lane.repo).unwrap(),
+            ["genie/t-1"]
+        );
         lane.git(&["fetch", "-q", "bottle/t"]);
-        assert_eq!(unintegrated(&lane.repo, "t").unwrap(), ["genie/t-1"]); // the remote's copy goes with the lane
+        assert_eq!(
+            Lane::of("t").unintegrated(&lane.repo).unwrap(),
+            ["genie/t-1"]
+        ); // the remote's copy goes with the lane
         lane.git(&["branch", "kept", "bottle/t/genie/t-1"]);
-        assert!(unintegrated(&lane.repo, "t").unwrap().is_empty());
+        assert!(Lane::of("t").unintegrated(&lane.repo).unwrap().is_empty());
     }
 
     #[cfg(feature = "integration")]
     #[test]
     fn unsaved_is_whats_neither_in_the_lane_nor_the_repo() {
-        let lane = Lane::new();
+        let lane = Fixture::new();
         let pushed = lane.new_commit("pushed");
         lane.bottle_pushes("genie/t-1", &pushed);
         let missing = "1".repeat(40);
@@ -561,24 +610,24 @@ mod tests {
             ("main", &lane.head),
             ("local", &missing),
         ]);
-        assert_eq!(unsaved(&lane.repo, "t", &tips).unwrap(), ["local"]);
+        assert_eq!(Lane::of("t").unsaved(&lane.repo, &tips).unwrap(), ["local"]);
     }
 
     #[cfg(feature = "integration")]
     #[test]
     fn forget_removes_both_lanes_and_the_remote() {
-        let lane = Lane::new();
+        let lane = Fixture::new();
         lane.bottle_pushes("genie/t-1", &lane.new_commit("agent work"));
         lane.git(&["push", "-q", "bottle/t", "main:refs/heads/handed"]);
         lane.git(&["fetch", "-q", "bottle/t"]);
-        forget(&lane.repo, "t").unwrap();
+        Lane::of("t").forget(&lane.repo).unwrap();
         let refs = lane.git(&["for-each-ref", "--format=%(refname)"]);
         assert!(
             !refs.contains("namespaces") && !refs.contains("bottle/t"),
             "{refs}"
         );
         assert_eq!(lane.git(&["remote"]), "");
-        forget(&lane.repo, "t").unwrap(); // and again, with nothing left: fine
+        Lane::of("t").forget(&lane.repo).unwrap(); // and again, with nothing left: fine
     }
 
     #[cfg(feature = "integration")]
@@ -610,14 +659,14 @@ mod tests {
     #[cfg(feature = "integration")]
     #[test]
     fn another_threads_lane_is_left_alone() {
-        let lane = Lane::new();
-        register(&lane.repo, "t-2").unwrap();
+        let lane = Fixture::new();
+        Lane::of("t-2").register(&lane.repo).unwrap();
         lane.git(&[
             "update-ref",
             "refs/namespaces/t-2-out/refs/heads/x",
             &lane.head,
         ]);
-        forget(&lane.repo, "t").unwrap();
+        Lane::of("t").forget(&lane.repo).unwrap();
         assert_eq!(
             branches(&lane.repo, "t-2", OUT, false).unwrap(),
             map(&[("x", &lane.head)])
@@ -628,11 +677,11 @@ mod tests {
     #[cfg(feature = "integration")]
     #[test]
     fn renaming_moves_both_lanes_and_the_remote() {
-        let lane = Lane::new();
+        let lane = Fixture::new();
         let work = lane.new_commit("agent work");
         lane.bottle_pushes("genie/t-1", &work);
         lane.git(&["push", "-q", "bottle/t", "main:refs/heads/handed"]);
-        rename(&lane.repo, "t", "u").unwrap();
+        Lane::of("t").rename(&lane.repo, &Lane::of("u")).unwrap();
         assert_eq!(
             branches(&lane.repo, "u", OUT, false).unwrap(),
             map(&[("genie/t-1", &work)])
@@ -650,8 +699,8 @@ mod tests {
     /// A delete pushed to the lane remote: the agent's branch goes too, if it's still what was
     /// fetched.
     #[cfg(feature = "integration")]
-    fn fetched() -> (Lane, String) {
-        let lane = Lane::new();
+    fn fetched() -> (Fixture, String) {
+        let lane = Fixture::new();
         let work = lane.new_commit("agent work");
         lane.bottle_pushes("genie/t-1", &work);
         lane.git(&["fetch", "-q", "bottle/t"]);

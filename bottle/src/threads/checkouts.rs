@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 
 use crate::engine::Mount;
+use crate::lanes::Lane;
 use crate::repos::Repo;
-use crate::{lanes, notes, snapshots};
+use crate::{notes, snapshots};
 
 use super::{Thread, WORKSPACE, notes_dir};
 
@@ -22,11 +23,11 @@ pub(super) struct Checkout {
 
 /// What a checkout is of, which says how its mount is made.
 enum Of {
-    /// The thread's repo, from `base` (None: the repo's default), served the thread's lane.
+    /// The thread's repo, from `base` (None: the repo's default), served the thread's lane in it.
     Work {
         repo: PathBuf,
         base: Option<String>,
-        lane: Vec<String>,
+        lane: Lane,
     },
     /// The thread's own notes, made with their first commit, `first`, if they aren't there.
     Notes { path: PathBuf, first: String },
@@ -55,7 +56,7 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
             of: Of::Work {
                 repo: repo.path.clone(),
                 base: thread.base.clone(),
-                lane: lanes::bottle_remotes(&thread.name),
+                lane: Lane::of(&thread.name),
             },
         },
         notes(format!("Notes of thread {}", thread.name)),
@@ -90,6 +91,26 @@ pub(super) fn mounts(
     Ok((mounts, kept))
 }
 
+/// The thread's lanes, each with the repo it's in: one in each repo it works in, none for the
+/// broker. Not its lanes in the stores of notes it shares, which notes.rs has.
+pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
+    checkouts(repo, thread)
+        .into_iter()
+        .filter_map(|c| match c.of {
+            Of::Work { repo, lane, .. } => Some((repo, lane)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Make (or repair) your remote for each of the thread's lanes.
+pub(super) fn register_lanes(repo: &Repo, thread: &Thread) -> Result<(), String> {
+    for (path, lane) in lanes(repo, thread) {
+        lane.register(&path)?;
+    }
+    Ok(())
+}
+
 /// The archive of the checkout at `path`, among `checkouts`; None if none is there (a bottle made
 /// before may have a mount elsewhere).
 pub(super) fn archive_at<'a>(checkouts: &'a [Checkout], path: &str) -> Option<&'a str> {
@@ -108,7 +129,13 @@ impl Checkout {
                 path: self.path.into(),
                 repo,
                 checkout: base,
-                remotes: lane,
+                remotes: [
+                    "origin:fetch=upstream".to_string(),
+                    "host:fetch=heads".to_string(),
+                ]
+                .into_iter()
+                .chain(lane.bottle_remotes())
+                .collect(),
                 fetched: false,
                 tracks: None,
             },
@@ -183,7 +210,15 @@ mod tests {
         let work = checkouts(&repo, &thread(false)).remove(0).mount().unwrap();
         assert_eq!(work.repo, PathBuf::from("/src/app"));
         assert_eq!(work.checkout.as_deref(), Some("release"));
-        assert_eq!(work.remotes, lanes::bottle_remotes("fix-it"));
+        assert_eq!(
+            work.remotes,
+            [
+                "origin:fetch=upstream",
+                "host:fetch=heads",
+                "agent:fetch=ns/fix-it-out,push=ns/fix-it-out",
+                "user:fetch=ns/fix-it-in"
+            ]
+        );
         assert!(!work.fetched);
         assert_eq!(work.tracks, None);
     }
@@ -192,5 +227,15 @@ mod tests {
     fn the_broker_checks_out_its_notes_alone() {
         let repo = Repo::new("broker", "/home/broker");
         assert_eq!(paths(&checkouts(&repo, &thread(true))), ["/notes"]);
+        assert!(lanes(&repo, &thread(true)).is_empty());
+    }
+
+    #[test]
+    fn a_thread_has_its_lane_in_its_repo() {
+        let repo = Repo::new("app", "/src/app");
+        assert_eq!(
+            lanes(&repo, &thread(false)),
+            [(PathBuf::from("/src/app"), Lane::of("fix-it"))]
+        );
     }
 }
