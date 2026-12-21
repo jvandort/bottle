@@ -62,7 +62,7 @@ impl Fixture {
                 .into()
         });
         vec![
-            ("BOTTLE_HOME", self.dir.join("home")),
+            ("BOTTLE_VM_HOME", self.dir.join("home")),
             ("BOTTLE_BOOT", self.dir.join("boot")),
             ("BOTTLE_TEST_AGENT", agent()),
             ("BOTTLE_MKE2FS", mke2fs.into()),

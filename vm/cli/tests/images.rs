@@ -16,7 +16,7 @@ impl Store {
         let root =
             std::env::temp_dir().join(format!("bottle-images-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        // Its home's: the store is $BOTTLE_HOME/stages.
+        // Its home's: the store is $BOTTLE_VM_HOME/stages.
         let (dir, home) = (root.join("stages"), root.clone());
         fs::create_dir_all(&dir).unwrap();
         for (stage, lowers) in [("base", vec![]), ("tools", vec!["base"]), ("old", vec![])] {
@@ -31,7 +31,7 @@ impl Store {
     fn cli(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
             .args(args)
-            .env("BOTTLE_HOME", &self.home)
+            .env("BOTTLE_VM_HOME", &self.home)
             .env_remove("BOTTLE_MKE2FS")
             .output()
             .unwrap()

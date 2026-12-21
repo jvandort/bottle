@@ -298,7 +298,7 @@ pub(super) fn exec(machine: &Machine, rest: Vec<String>) -> ExitCode {
 }
 
 /// `info [--json]`: this machine's memory (MiB) and cores, and where bottle's things are on it
-/// ($BOTTLE_HOME).
+/// ($BOTTLE_VM_HOME).
 pub fn info(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<String> = args.collect();
     if !(args.is_empty() || args == ["--json"]) {

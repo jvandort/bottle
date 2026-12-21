@@ -53,7 +53,7 @@ pub fn dist(profile: Profile, dists: &[(String, PathBuf)]) -> Result<()> {
     let home = target().join("builder");
     let bottle_vm = |args: &[&str]| {
         let mut command = Command::new(&cli);
-        command.args(args).env("BOTTLE_HOME", &home);
+        command.args(args).env("BOTTLE_VM_HOME", &home);
         command
     };
 

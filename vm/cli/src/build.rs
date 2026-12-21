@@ -10,7 +10,7 @@
 //!     bottle-vm images [--json]
 //!     bottle-vm gc [IMAGE]...
 //!
-//! Its store is $BOTTLE_HOME/stages. RECIPE is a JSON file, steps
+//! Its store is $BOTTLE_VM_HOME/stages. RECIPE is a JSON file, steps
 //! run on the stage it's `from` (see bottle_disk::build::Recipe); ARCHIVE an OCI layout archive of
 //! one image; REFERENCE an image in a registry (`debian:trixie-slim`, `name@sha256:...`), fetched
 //! by curl, streamed into the import (see bottle_disk::registry). Images are a store's stages by

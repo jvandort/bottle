@@ -112,7 +112,7 @@ impl Fixture {
     fn cli(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
             .args(args)
-            .env("BOTTLE_HOME", self.dir.join("home"))
+            .env("BOTTLE_VM_HOME", self.dir.join("home"))
             .env("BOTTLE_BOOT", self.dir.join("boot"))
             .env("BOTTLE_TEST_AGENT", &self.agent)
             .env(

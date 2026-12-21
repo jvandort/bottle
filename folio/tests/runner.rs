@@ -79,7 +79,7 @@ impl Fixture {
         command
             .args(args)
             .env("FOLIO_HOME", self.dir.join("folio"))
-            .env("BOTTLE_HOME", self.dir.join("bottle"))
+            .env("BOTTLE_VM_HOME", self.dir.join("bottle"))
             .env("FOLIO_SSH", self.dir.join("ssh"))
             .env("FOLIO_RUNNER_DISTS", self.dir.join("dists"))
             .env("BOTTLE_BOOT", self.dir.join("boot"))
@@ -183,7 +183,7 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_vm_does() {
         serde_json::from_str(&f.ok(&["on", "box", "info", "--json"])).unwrap();
     assert_eq!(
         info["home"].as_str().unwrap(),
-        f.there().join(".bottle").display().to_string()
+        f.there().join(".bottle/vm").display().to_string()
     );
     assert_eq!(f.ok(&["on", "box", "images", "--json"]), "[]\n");
     // Its user's home there: asked once, then kept.

@@ -401,7 +401,7 @@ mod tests {
                 tmp.path().join("keychain").to_str().unwrap(),
             );
             let home = std::env::var("HOME").unwrap_or_default();
-            tempdir::set(&env, "BOTTLE_HOME", &format!("{home}/.bottle"));
+            tempdir::set(&env, "BOTTLE_VM_HOME", &format!("{home}/.bottle/vm"));
             Keychain { _env: env, tmp }
         }
 

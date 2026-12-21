@@ -1,7 +1,7 @@
 //! What folio relies on bottle-vm for (bottle_vm.rs says), against a real bottle-vm: only where
 //! it can run VMs, a Mac, and only with `cargo xtask test --vm` (harness::real_bottle_vm). Checks it as
 //! folio drives it, word for word, with a stand-in for folio serve's services socket, on one alpine
-//! machine made for the test and deleted after, its BOTTLE_HOME a temporary directory. Run it
+//! machine made for the test and deleted after, its BOTTLE_VM_HOME a temporary directory. Run it
 //! after changing bottle-vm, the agent or libkrun.
 //!
 //! One test, its checks in order: they share the machine, which is deleted however it ends.
@@ -115,7 +115,7 @@ impl Contract {
     fn run(&self, args: &[&str], input: &str) -> Result<String, String> {
         let mut child = Command::new(&self.cli)
             .args(args)
-            .env("BOTTLE_HOME", &self.home)
+            .env("BOTTLE_VM_HOME", &self.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -249,7 +249,7 @@ impl Contract {
         let args = Contract::exec_args(&self.machine, argv, None, None, &[], false);
         let mut child = Command::new(&self.cli)
             .args(&args)
-            .env("BOTTLE_HOME", &self.home)
+            .env("BOTTLE_VM_HOME", &self.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -280,7 +280,7 @@ impl Contract {
         let mut command = Command::new(&self.cli);
         command
             .args(&args)
-            .env("BOTTLE_HOME", &self.home)
+            .env("BOTTLE_VM_HOME", &self.home)
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave.try_clone().unwrap()));
@@ -405,7 +405,7 @@ fn a_built_image_boots(c: &Contract, _alpine: &str) {
         .arg(c.work.join("recipe.json"))
         .args(["--tag", "localhost/bottle/probe:latest", "--network"])
         .arg(c.work.join("build-network.json"))
-        .env("BOTTLE_HOME", &c.home)
+        .env("BOTTLE_VM_HOME", &c.home)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
@@ -630,7 +630,7 @@ fn an_unread_stream_holds_up_nothing_else(c: &Contract) {
                 &[],
                 false,
             ))
-            .env("BOTTLE_HOME", &c.home)
+            .env("BOTTLE_VM_HOME", &c.home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

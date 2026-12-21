@@ -4,7 +4,7 @@
 //! Each machine (and builds, together) has its own, constrained to those hosts by a name
 //! constraint, so a certificate it signs is good for nothing else; the bottle trusts it (boot gives
 //! it at /run/bottle/ca.crt, for the image to put in its trust store). Made when it's first asked
-//! for (certificate: as a machine starts, or a build step asks), kept in $BOTTLE_HOME/krun/ca/NAME/HASH/, HASH being of its hosts: other hosts
+//! for (certificate: as a machine starts, or a build step asks), kept in $BOTTLE_VM_HOME/krun/ca/NAME/HASH/, HASH being of its hosts: other hosts
 //! make another CA, and the old one goes. Its key never leaves bottle-vm. A host's certificate is
 //! minted from it when a connection first needs one, with one leaf key per CA.
 //!
@@ -33,10 +33,10 @@ const BACKDATED: Duration = Duration::from_secs(3600);
 /// What a DNS name constraint is set to when no DNS name is permitted: nothing is under it.
 const NO_DNS_NAME: &str = "invalid";
 
-/// Where caching CAs are kept: $BOTTLE_HOME/krun/ca.
+/// Where caching CAs are kept: $BOTTLE_VM_HOME/krun/ca.
 fn root() -> PathBuf {
-    let home = std::env::var_os("BOTTLE_HOME").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle"),
+    let home = std::env::var_os("BOTTLE_VM_HOME").map_or_else(
+        || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle/vm"),
         PathBuf::from,
     );
     home.join("krun/ca")
@@ -307,7 +307,7 @@ impl Authority {
     }
 }
 
-/// Runs `test` with $BOTTLE_HOME a directory of its own (the tests that set it run one at a
+/// Runs `test` with $BOTTLE_VM_HOME a directory of its own (the tests that set it run one at a
 /// time, under a lock).
 #[cfg(test)]
 pub(crate) fn in_home(test: impl FnOnce(&Path)) {
@@ -315,8 +315,8 @@ pub(crate) fn in_home(test: impl FnOnce(&Path)) {
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = std::env::temp_dir().join(format!("bottle-ca-{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
-    // SAFETY: the tests that read BOTTLE_HOME hold LOCK.
-    unsafe { std::env::set_var("BOTTLE_HOME", &home) };
+    // SAFETY: the tests that read BOTTLE_VM_HOME hold LOCK.
+    unsafe { std::env::set_var("BOTTLE_VM_HOME", &home) };
     test(&home);
     let _ = fs::remove_dir_all(&home);
 }

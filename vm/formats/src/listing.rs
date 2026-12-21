@@ -78,7 +78,7 @@ pub struct Image {
 pub struct Info {
     pub memory_mib: u64,
     pub cpus: u64,
-    /// Its home, $BOTTLE_HOME.
+    /// Its home, $BOTTLE_VM_HOME.
     pub home: PathBuf,
 }
 

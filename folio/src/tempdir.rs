@@ -51,7 +51,7 @@ pub fn isolated() -> Isolated {
     let home = Dir::new();
     let vars = [
         ("FOLIO_HOME", home.path().to_str().unwrap()),
-        ("BOTTLE_HOME", "/nonexistent/bottle-home"),
+        ("BOTTLE_VM_HOME", "/nonexistent/bottle-home"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_AUTHOR_NAME", "Test"),

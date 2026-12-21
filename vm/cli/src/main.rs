@@ -1,7 +1,8 @@
 //! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name
 //! (machine.rs), and the images they boot (build.rs). `boot`, a machine's VM, is its own process.
 //! Another machine's are its bottle-vm's, there: whoever reaches it runs that (folio does, over
-//! ssh). Its state is in $BOTTLE_HOME, else ~/.bottle (home).
+//! ssh). Its state is in $BOTTLE_VM_HOME, else ~/.bottle/vm (home), where relocate.rs moves what it kept
+//! in ~/.bottle before bottle took that for its own.
 
 use std::process::ExitCode;
 
@@ -11,6 +12,7 @@ mod copy;
 mod exec;
 mod libkrun;
 mod machine;
+mod relocate;
 mod upkeep;
 
 /// A failure of bottle-vm's own, not a command's: as ssh has it.
@@ -20,8 +22,16 @@ const FAILED: u8 = 255;
 const BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    let mut args = std::env::args().skip(1).peekable();
+    let command = args.next();
+    // A VM's own processes run from wherever the machine that started them is.
+    let own = command.as_deref() == Some("boot")
+        || (command.as_deref() == Some("exec") && args.peek().is_some_and(|a| a == "--socket"));
+    if !own && let Err(e) = relocate::relocate() {
+        eprintln!("bottle-vm: {e}");
+        return ExitCode::from(FAILED);
+    }
+    match command.as_deref() {
         Some(
             command @ ("create" | "start" | "stop" | "status" | "shell" | "configure" | "rename"
             | "delete" | "ls"),
@@ -62,16 +72,17 @@ fn usage_error(problem: &str) -> ExitCode {
     ExitCode::from(FAILED)
 }
 
-/// $BOTTLE_HOME, else ~/.bottle.
+/// $BOTTLE_VM_HOME, else ~/.bottle/vm.
 pub fn home() -> std::path::PathBuf {
-    std::env::var_os("BOTTLE_HOME")
+    std::env::var_os("BOTTLE_VM_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle")
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".bottle/vm")
         })
 }
 
-/// The store of images' stages: $BOTTLE_HOME/stages.
+/// The store of images' stages: $BOTTLE_VM_HOME/stages.
 fn store() -> std::path::PathBuf {
     home().join("stages")
 }

@@ -4,7 +4,7 @@
 //! --vm` (harness::real_bottle_vm).
 //!
 //! Makes one thread, `e2e`, from a clone of this repo, its spec `tools` and 8G, and deletes it after.
-//! Its BOTTLE_HOME is $BOTTLE_E2E_HOME (default /tmp/bottle-e2e), kept between runs so the images it
+//! Its BOTTLE_VM_HOME is $BOTTLE_E2E_HOME (default /tmp/bottle-e2e), kept between runs so the images it
 //! builds are reused: the first run builds them, which takes minutes. Its folio home, and so its
 //! folio serve, is its own, in it. Needs the network: the bottle reaches example.com.
 //!
@@ -133,7 +133,7 @@ fn a_thread_end_to_end() {
     harness::git(&["clone", "-q", checkout, &repo.display().to_string()]);
     let s = |p: &PathBuf| p.display().to_string();
     let env = vec![
-        ("BOTTLE_HOME".to_string(), s(&home)),
+        ("BOTTLE_VM_HOME".to_string(), s(&home)),
         ("FOLIO_HOME".into(), s(&home.join("folio"))),
         ("BOTTLE_VM".into(), s(&cli)),
     ];

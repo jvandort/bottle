@@ -86,7 +86,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         .arg("-c")
         .arg(format!("{LINUX}; {script}"))
         .current_dir(&home)
-        .env_remove("BOTTLE_HOME")
+        .env_remove("BOTTLE_VM_HOME")
         .env("HOME", &home)
         .exec();
     eprintln!("ssh: bash: {error}");

@@ -148,7 +148,7 @@ its name: `bottle-vm start MACHINE` needs nothing else, and what it routes is
 refused while nothing answers there.
 
 For the hosts its policy routes by name and caches over https, a machine's
-TLS is taken off with a CA of its own, made in `~/.bottle/krun/ca/<machine>`
+TLS is taken off with a CA of its own, made in `~/.bottle/vm/krun/ca/<machine>`
 as it starts. Its certificate is given to the bottle at `/run/bottle/ca.crt`,
 on `/run`'s tmpfs, as it boots, for the image to trust: bottle's base image
 puts it in its trust store as it starts (whose bundle `NODE_EXTRA_CA_CERTS`
@@ -164,7 +164,7 @@ machine removes them.
 one downloads every dependency again. A feature can name hosts whose
 downloads are kept: bottle-vm, which carries the bottle's connections,
 terminates the bottle's TLS to them with the machine's CA (above), and answers a GET or HEAD from
-`~/.bottle/cache/http/<host>/<path>` when it has the file, for every bottle.
+`~/.bottle/vm/cache/http/<host>/<path>` when it has the file, for every bottle.
 Only whole 200s are kept, without headers (a hit has no `Content-Type`), unless
 the server marks them `no-store`, `no-cache` or `private`, from GETs with no query, range,
 `Authorization` or cookie, and bottle-vm fetches them with a request of its own,
@@ -176,7 +176,7 @@ excludes the paths a host changes, such as an index of a package's versions; a r
 with `Cache-Control: no-cache` fetches it again. A file no bottle has used for
 a week is removed, when a bottle starts and every 6 hours while it runs; delete
 the directory to empty it sooner. bottle-vm logs each request to a cached host
-in the machine's `boot.log` (`~/.bottle/krun/machines/<machine>/boot.log`), and
+in the machine's `boot.log` (`~/.bottle/vm/krun/machines/<machine>/boot.log`), and
 whether it was a `hit`, `stored`, or `passed` on.
 
 **apt's packages are kept too**, with nothing for a feature to name: bottle-vm

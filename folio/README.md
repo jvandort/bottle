@@ -753,7 +753,7 @@ namespaces, as two people share a branch: a push that lost a race is refused,
 not lost.
 
 bottle-vm keeps its state (machines, images, the HTTP cache) in
-`~/.bottle`, and folio its own (threads, bottles' records, runners) in `~/.folio`; `BOTTLE_HOME` and `FOLIO_HOME`
+`~/.bottle`, and folio its own (threads, bottles' records, runners) in `~/.folio`; `BOTTLE_VM_HOME` and `FOLIO_HOME`
 name others.
 
 ## folio serve
@@ -898,4 +898,4 @@ On a Mac, `cargo xtask test --vm` adds two that run real machines, on this check
 - `tests/krun_contract.rs`: what folio relies on bottle-vm for, asked as folio asks it.
   Run it after changing bottle-vm, the agent or libkrun.
 - `tests/end_to_end.rs`: a real thread, made and used through folio and `bin/bottle-vm`, in its
-  own `BOTTLE_HOME` (`BOTTLE_E2E_HOME`, default `/tmp/bottle-e2e`).
+  own `BOTTLE_VM_HOME` (`BOTTLE_E2E_HOME`, default `/tmp/bottle-e2e`).

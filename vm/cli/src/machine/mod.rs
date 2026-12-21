@@ -15,11 +15,11 @@
 //!     bottle-vm ls [--json]
 //!     bottle-vm info [--json]
 //!
-//! IMAGE is a tag in the store ($BOTTLE_HOME/stages, see build.rs), or a stage's disk
+//! IMAGE is a tag in the store ($BOTTLE_VM_HOME/stages, see build.rs), or a stage's disk
 //! (as `image build` prints them, the last): the image is it and the stages below it; its
 //! environment is everything's in the machine, under -e's; and what it runs, its entrypoint and
 //! command, is started at each start. Mounts are read-only, unless one says :rw. A machine is a
-//! directory, $BOTTLE_HOME/krun/machines/NAME: its config, its own disk (sparse, --storage GIB at
+//! directory, $BOTTLE_VM_HOME/krun/machines/NAME: its config, its own disk (sparse, --storage GIB at
 //! most), and, while it runs, its pid, its agent's socket and its console's log. Started, it runs
 //! in the background, as `bottle-vm boot` ($BOTTLE_BOOT instead, a program taking boot's
 //! arguments, to try this without VMs); start returns once its agent answers. Its network is the
@@ -31,7 +31,7 @@
 //! labels are its creator's, shown by `ls`. `shell` is a login shell, the user's own ($SHELL, as
 //! the agent sets it from /etc/passwd), in a terminal; `shell` and `exec` start a stopped machine
 //! that has its policy. `configure` gives a stopped machine another policy. `info` is this
-//! machine's: its memory and cores, what machines here can have, and its $BOTTLE_HOME.
+//! machine's: its memory and cores, what machines here can have, and its $BOTTLE_VM_HOME.
 
 use commands::{configure, create, delete, exec, rename, start, status};
 use lifecycle::Machine;
@@ -146,7 +146,7 @@ fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
-/// Where machines are: $BOTTLE_HOME/krun/machines.
+/// Where machines are: $BOTTLE_VM_HOME/krun/machines.
 fn machines() -> PathBuf {
     crate::home().join("krun/machines")
 }

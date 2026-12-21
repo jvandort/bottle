@@ -1,4 +1,4 @@
-//! The HTTP cache's files: $BOTTLE_HOME/cache/http/<host>/<path>,
+//! The HTTP cache's files: $BOTTLE_VM_HOME/cache/http/<host>/<path>,
 //! the path as the bottle asked for it. Only a whole 200 is kept, so a file is all there is: no
 //! headers, no status. A file's modification time is when a bottle last used it: one unused for
 //! EXPIRY is removed (Store::expire). A file being downloaded is written in .partial/ and put in place only once
@@ -22,10 +22,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// The store at bottle-vm's home: $BOTTLE_HOME/cache/http.
+    /// The store at bottle-vm's home: $BOTTLE_VM_HOME/cache/http.
     pub fn at_home() -> Store {
-        let home = std::env::var_os("BOTTLE_HOME").map_or_else(
-            || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle"),
+        let home = std::env::var_os("BOTTLE_VM_HOME").map_or_else(
+            || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle/vm"),
             PathBuf::from,
         );
         Store {

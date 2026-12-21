@@ -187,7 +187,7 @@ impl Folio {
             ("FOLIO_HOME", s(&home)),
             ("BOTTLE_VM", s(&bin.join("bottle-vm"))),
             ("FAKE_CLI_STATE", s(&cli_state)),
-            ("BOTTLE_HOME", s(&tmp.join("bottle-home"))),
+            ("BOTTLE_VM_HOME", s(&tmp.join("bottle-home"))),
             (
                 "PATH",
                 format!(
