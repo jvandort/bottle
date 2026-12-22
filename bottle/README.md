@@ -561,7 +561,7 @@ what it needs beyond what it declares):
   (`bottle auth set claude`) so the agent can spend its own subscription
   token without ever being able to read it, and it reads
   bottle's context for the agent (`~/BOTTLE.md`) as its instructions. Sessions
-  start on Opus 5.5 at medium effort, with a status line under the prompt
+  start on Opus 5.6 at medium effort, with a status line under the prompt
   saying how much of the context window the session is using
   (`context 45k / 200k (22%)`). Claude leaves your terminal's title alone, and
   attaching to a thread sets it to the thread's name. It also

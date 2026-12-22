@@ -36,7 +36,7 @@ install -m 0755 bottle-statusline /usr/local/bin/bottle-statusline
 
 # Settings for the bottle's user, so Claude starts working straight away:
 # the permission mode (bypassPermissions by default: the bottle is the
-# sandbox), no confirmation before bypass mode, Opus 5.5 at medium effort, a
+# sandbox), no confirmation before bypass mode, Opus 5.6 at medium effort, a
 # theme, no spinner tips, and the renderer.
 #
 # autoMemoryDirectory keeps Claude's auto memory in the thread's notes, which
@@ -62,7 +62,7 @@ install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude"
 cat > "$home/.claude/settings.json" <<JSON
 {
   "permissions": { "defaultMode": "$PERMISSIONMODE" },
-  "model": "claude-opus-5-5",
+  "model": "claude-opus-5-6",
   "effortLevel": "medium",
   "skipDangerousModePermissionPrompt": true,
   "theme": "$THEME",
