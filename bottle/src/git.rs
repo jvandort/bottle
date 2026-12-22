@@ -15,6 +15,37 @@ pub fn git_input(args: &[&str], repo: &Path, input: &str) -> Result<String, Stri
     run(args, Some(repo), Some(input), true)
 }
 
+/// Each of `settings` (a key, its value) made the one value its key has in `repo`'s own config. What's
+/// there is read first, all of it at once, and only what's otherwise is written: nearly always
+/// nothing, where a git for each took longer than all the rest of starting a thread that's running.
+pub fn configure(repo: &Path, settings: &[(String, String)]) -> Result<(), String> {
+    // Unreadable, it's written: git then says what's wrong.
+    let there = git(&["config", "--local", "--null", "--list"], Some(repo)).unwrap_or_default();
+    for (key, value) in settings {
+        let listed = as_listed(key);
+        let mut values = there
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .filter_map(|(k, v)| (k == listed).then_some(v));
+        if values.next() != Some(value.as_str()) || values.next().is_some() {
+            git(&["config", "--replace-all", key, value], Some(repo))?;
+        }
+    }
+    Ok(())
+}
+
+/// A config key as git lists it: its section and its name in lower case, what's between as it is.
+fn as_listed(key: &str) -> String {
+    let (section, rest) = key.split_once('.').unwrap_or((key, ""));
+    let (between, name) = rest.rsplit_once('.').unwrap_or(("", rest));
+    let dot = if between.is_empty() { "" } else { "." };
+    format!(
+        "{}.{between}{dot}{}",
+        section.to_lowercase(),
+        name.to_lowercase()
+    )
+}
+
 /// Whether git `args` (in `repo`) succeeds; what it says is dropped.
 pub fn succeeds(args: &[&str], repo: Option<&Path>) -> bool {
     let mut git = command(args, repo);
@@ -113,4 +144,52 @@ fn run(
         return Err(format!("git {}: {why}", args.join(" ")));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tempdir;
+
+    #[test]
+    fn configure_writes_only_whats_otherwise() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let repo = tempdir::repo(&tmp.path().join("r"));
+        let settings = [
+            ("remote.bottle/A.b.url", "/some where"),
+            ("remote.bottle/A.b.curateDelete", "true"),
+            ("branch.main.remote", "bottle"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let all = |key: &str| git(&["config", "--local", "--get-all", key], Some(&repo)).unwrap();
+        let file = repo.join(".git/config");
+        configure(&repo, &settings).unwrap();
+        for (key, value) in &settings {
+            assert_eq!(&all(key), value);
+        }
+        // As it is, it isn't written: git replaces the file when it writes.
+        let inode = |p: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap());
+        let held = std::fs::File::open(&file).unwrap(); // so its inode isn't used again
+        let before = inode(&file);
+        configure(&repo, &settings).unwrap();
+        assert_eq!(inode(&file), before);
+        drop(held);
+        // Edited, or added to, it's repaired.
+        git(
+            &["config", "remote.bottle/A.b.url", "elsewhere"],
+            Some(&repo),
+        )
+        .unwrap();
+        git(
+            &["config", "--add", "branch.main.remote", "bottle"],
+            Some(&repo),
+        )
+        .unwrap();
+        configure(&repo, &settings).unwrap();
+        for (key, value) in &settings {
+            assert_eq!(&all(key), value);
+        }
+        assert!(configure(tmp.path(), &settings).is_err());
+    }
 }

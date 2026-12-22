@@ -179,31 +179,37 @@ pub(super) fn uuid() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Each requested mount worked out, with its repo; nothing written.
+/// Each requested mount worked out, with its repo, all at once, as each asks git a few things;
+/// nothing written.
 pub(super) fn plan_mounts(requests: &[MountRequest]) -> Result<Vec<(Mount, Repo)>, String> {
-    let mut planned: Vec<(Mount, Repo)> = Vec::new();
-    for request in requests {
-        let path = request.path.as_str();
-        let toplevel = repos::toplevel(&request.repo)?;
-        let repo = Repo::new(repos::name(&toplevel)?, toplevel);
-        let start = start_at(&repo, request.checkout.as_deref())?;
-        let served = request
-            .remotes
+    std::thread::scope(|scope| {
+        let planning: Vec<_> = requests
             .iter()
-            .map(|r| Remote::parse(r))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mount = Mount::new(
-            path,
-            &repo.path.to_string_lossy(),
-            start.branch,
-            start.commit,
-            served,
-            request.fetched,
-            request.tracks.clone(),
-        );
-        planned.push((mount, repo));
-    }
-    Ok(planned)
+            .map(|request| scope.spawn(|| plan_mount(request)))
+            .collect();
+        planning.into_iter().map(|p| p.join().unwrap()).collect()
+    })
+}
+
+fn plan_mount(request: &MountRequest) -> Result<(Mount, Repo), String> {
+    let toplevel = repos::toplevel(&request.repo)?;
+    let repo = Repo::new(repos::name(&toplevel)?, toplevel);
+    let start = start_at(&repo, request.checkout.as_deref())?;
+    let served = request
+        .remotes
+        .iter()
+        .map(|r| Remote::parse(r))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mount = Mount::new(
+        &request.path,
+        &repo.path.to_string_lossy(),
+        start.branch,
+        start.commit,
+        served,
+        request.fetched,
+        request.tracks.clone(),
+    );
+    Ok((mount, repo))
 }
 
 /// The name a bottle has its sidecar by, in its /etc/hosts.

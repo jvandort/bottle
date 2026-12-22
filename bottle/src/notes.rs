@@ -66,11 +66,11 @@ pub fn ensure(path: &Path, first: &str) -> Result<PathBuf, String> {
     lanes::register_remote(path, REMOTE, OUT, IN)?;
     // Config alone: the tracking branch needn't exist yet for a push to find the branch that tracks
     // it.
-    git(&["config", "branch.main.remote", REMOTE], Some(path))?;
-    git(
-        &["config", "branch.main.merge", "refs/heads/main"],
-        Some(path),
-    )?;
+    let tracking = [
+        ("branch.main.remote", REMOTE),
+        ("branch.main.merge", "refs/heads/main"),
+    ];
+    crate::git::configure(path, &tracking.map(|(k, v)| (k.into(), v.into())))?;
     Ok(path.to_path_buf())
 }
 

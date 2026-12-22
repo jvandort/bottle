@@ -323,8 +323,7 @@ fn hooks() -> Result<PathBuf, String> {
 ///
 /// One remote, two namespaces. `uploadpack` and `receivepack` name the command git runs on the
 /// remote side, so pointing them at different namespaces means `git fetch` reads what the bottle
-/// wrote and `git push` writes what it reads. Every setting is written with --replace-all, so
-/// registering again repairs a remote that was edited.
+/// wrote and `git push` writes what it reads. Registering again repairs a remote that was edited.
 pub fn register_remote(repo: &Path, name: &str, out: &str, in_: &str) -> Result<(), String> {
     let hooks = hooks()?;
     let settings = [
@@ -344,18 +343,8 @@ pub fn register_remote(repo: &Path, name: &str, out: &str, in_: &str) -> Result<
         ),
         ("curateDelete", "true".into()),
     ];
-    for (key, value) in settings {
-        git(
-            &[
-                "config",
-                "--replace-all",
-                &format!("remote.{name}.{key}"),
-                &value,
-            ],
-            Some(repo),
-        )?;
-    }
-    Ok(())
+    let settings = settings.map(|(key, value)| (format!("remote.{name}.{key}"), value));
+    crate::git::configure(repo, &settings)
 }
 
 /// The repo's branches and every lane's refs, read once for all the lanes they're asked of:

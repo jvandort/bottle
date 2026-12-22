@@ -352,11 +352,12 @@ pub fn resolve_branch(repo: &Repo, branch: &str) -> Result<String, String> {
         format!("refs/heads/{branch}"),
         format!("refs/remotes/origin/{branch}"),
     ] {
-        if has_ref(repo, &r) {
-            return bottle_git(
-                &["rev-parse", "--verify", &format!("{r}^{{commit}}")],
-                Some(&repo.path),
-            );
+        let commit = format!("{r}^{{commit}}");
+        if let Ok(commit) = bottle_git(
+            &["rev-parse", "--verify", "--quiet", &commit],
+            Some(&repo.path),
+        ) {
+            return Ok(commit);
         }
     }
     Err(format!(
@@ -368,6 +369,12 @@ pub fn resolve_branch(repo: &Repo, branch: &str) -> Result<String, String> {
 
 /// Where the repo's objects live; for a linked worktree, the main repo's.
 pub fn objects_dir(repo: &Repo) -> Result<PathBuf, String> {
+    // A repo's own .git, as nearly every one is, needs no asking: a linked worktree's is a file.
+    let own = repo.path.join(".git");
+    if own.join("HEAD").is_file() && own.join("objects").is_dir() && !own.join("commondir").exists()
+    {
+        return Ok(own.canonicalize().unwrap_or(own).join("objects"));
+    }
     let common = bottle_git(&["rev-parse", "--git-common-dir"], Some(&repo.path))?;
     let dir = repo.path.join(common);
     Ok(dir.canonicalize().unwrap_or(dir).join("objects"))
