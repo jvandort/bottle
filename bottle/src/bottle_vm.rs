@@ -187,12 +187,12 @@ impl Cli {
         let command = self.command(&args);
         let mut cli = Command::new(&command[0]);
         crate::interrupt::guard(&mut cli)?;
-        let output = cli
-            .args(&command[1..])
+        cli.args(&command[1..])
             .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|_| self.missing());
+            .stderr(Stdio::inherit());
+        crate::progress::leave();
+        let line = crate::timing::line(command.iter().map(std::ffi::OsStr::new));
+        let output = crate::timing::timed(|| line, || cli.output()).map_err(|_| self.missing());
         let _ = std::fs::remove_dir_all(&here);
         output
     }

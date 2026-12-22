@@ -36,6 +36,7 @@ mod notes;
 mod notes_menu;
 mod obsidian;
 mod picker;
+mod progress;
 mod prompt;
 mod remnants;
 mod repos;

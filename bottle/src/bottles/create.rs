@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::bottle_vm::Create;
 use crate::control::Remote;
 use crate::git::bottle_git;
+use crate::progress::step;
 use crate::repos::{self, Repo};
 use crate::shell::quote as q;
 use crate::specs::Spec;
@@ -99,7 +100,9 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         .iter()
         .map(|f| f.spec())
         .collect();
-    let tag = builds::ensure_built(&installed, repo_feature.as_ref(), &on)?;
+    let tag = step("Checking its image", || {
+        builds::ensure_built(&installed, repo_feature.as_ref(), &on)
+    })?;
     auth::warn_unset(&installed)?;
 
     let now = now();
@@ -320,33 +323,44 @@ pub(super) fn run_machine(
     let mut mounts = Vec::new();
     for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
         if let Some(objects) = &mount.objects {
-            mounts.push(runner.mount(repo, objects)?);
+            mounts.push(if runner.name == runners::LOCAL {
+                runner.mount(repo, objects)?
+            } else {
+                let copying = format!("Copying {} to runner {}", repo.name, runner.name);
+                step(&copying, || runner.mount(repo, objects))?
+            });
         }
     }
-    runner.create(
-        Create {
-            name: bottle.machine(),
-            image: tag,
-            mounts,
-            env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
-            memory_mib: Some(memory_mib(bottle.memory())?),
-            cpus: 0,
-            disk_gib: bottle.spec.disk_gib(),
-            // What bottle-vm's exec and shell use unless told, and what its ls shows.
-            user: Some(USER),
-            workdir: Some(bottle.workdir()),
-            labels: bottle.spec.labels.clone(),
-        },
-        Some(&network(&bottle)?),
-    )?;
+    step("Creating its machine", || {
+        runner.create(
+            Create {
+                name: bottle.machine(),
+                image: tag,
+                mounts,
+                env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
+                memory_mib: Some(memory_mib(bottle.memory())?),
+                cpus: 0,
+                disk_gib: bottle.spec.disk_gib(),
+                // What bottle-vm's exec and shell use unless told, and what its ls shows.
+                user: Some(USER),
+                workdir: Some(bottle.workdir()),
+                labels: bottle.spec.labels.clone(),
+            },
+            Some(&network(&bottle)?),
+        )
+    })?;
     bottle.network_version = NETWORK;
     save(&bottle, None)?;
     start_machine(known, &bottle)?;
-    verify_contract(&bottle)?;
-    point_at_host(&bottle)?;
-    init_mounts(&bottle)?;
+    step("Setting it up", || {
+        verify_contract(&bottle)?;
+        point_at_host(&bottle)
+    })?;
+    step("Checking out its repos", || init_mounts(&bottle))?;
     for grant in &bottle.ssh {
-        let_in(known, &bottle, grant)?;
+        step("Letting it into its sidecar", || {
+            let_in(known, &bottle, grant)
+        })?;
     }
     Ok(bottle)
 }

@@ -807,11 +807,15 @@ Each command records what it did in `~/.bottle/logs/bottle.log`. One that takes
 longer than `BOTTLE_SLOW` seconds (a fifth of a second unless set) also records where
 the time went, under `timing`: how long it took, how much of that was the
 processes it ran, and each of them, with when it started and how long it took.
+`bottle claude` and `bottle shell` record theirs just before they attach.
 In the menu it's each view, from your key to its being drawn, the first from
 bottle's start. Time spent waiting for you to answer isn't counted, and a fast
 command records nothing more. So when bottle feels slow, see what it says:
 
     grep -A30 ' timing ' ~/.bottle/logs/bottle.log | tail -40
+
+Making, starting or resuming a bottle on a terminal also shows each step as it
+goes, with how long it's taken. The same steps are in the log, in parentheses.
 
 Leave the thread out, on a terminal, and you choose it from a list: the
 repo's threads, most recently active first, with their state. Move with j/k

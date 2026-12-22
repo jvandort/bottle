@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use harness::{
     Bottle, CLAUDE_ARCHIVE, NOTES_ARCHIVE, SNAPSHOT, WORKSPACE_ARCHIVE, argv, current_slot, git_in,
-    read_json, workspace_out, write_json,
+    read_json, screen, workspace_out, write_json,
 };
 use serde_json::json;
 
@@ -397,6 +397,66 @@ fn deleting_a_thread_says_what_would_be_lost_in_each_repo_it_works_in() {
     assert_eq!(
         loses()[1..],
         [lost("the bottle")[1].clone(), lost("the bottle")[3].clone()]
+    );
+}
+
+/// A resume on a terminal says each step as it goes, and how long it took. Attaching replaces
+/// bottle, so its timing is recorded before that.
+#[test]
+fn a_resume_says_what_its_doing_and_where_its_time_went() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let (code, out) = f.on_terminal_in(
+        None,
+        &["claude", "fix-it"],
+        &[],
+        &[
+            ("BOTTLE_SLOW", "0"),
+            ("FAKE_CLI_SLOW", "start"),
+            ("FAKE_CLI_SLOW_SECONDS", "1.5"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    // While it runs, how long it's been.
+    assert!(
+        out.contains("\r\x1b[K  Starting its machine... 1s"),
+        "{out:?}"
+    );
+    let screen = screen(&out);
+    let steps = [
+        "Checking its image",
+        "Creating its machine",
+        "Telling bottle serve of it",
+        "Starting its machine",
+        "Setting it up",
+        "Checking out its repos",
+        "Restoring /workspace",
+        "Restoring Claude's conversation",
+        "Starting Claude",
+    ];
+    let mut rows = screen.iter();
+    for step in steps {
+        let line = format!("  {step}... ");
+        assert!(
+            rows.any(|r| r.strip_prefix(&line).is_some_and(|t| t.ends_with('s'))),
+            "{step}: {screen:#?}"
+        );
+    }
+    let log = fs::read_to_string(f.home.join("logs/bottle.log")).unwrap();
+    let (_, timing) = log
+        .split_once("timing bottle claude fix-it, until it was attached: ")
+        .unwrap_or_else(|| panic!("{log}"));
+    for step in steps {
+        assert!(timing.contains(&format!("s ({step})")), "{step}: {timing}");
+    }
+    // Off a terminal, none of it's said.
+    f.ok(&["pause", "fix-it"]);
+    let out = f.bottle(&["claude", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("Starting its machine"),
+        "{}",
+        out.stderr
     );
 }
 

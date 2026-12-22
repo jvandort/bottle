@@ -17,10 +17,22 @@ use std::time::Instant;
 struct Timing {
     /// Since when what's timed is reported: the process's start, then the last report.
     since: Instant,
-    /// (start, duration, argv), the times since `since`.
-    calls: Vec<(f64, f64, String)>,
+    /// The command, as asked for.
+    asked: String,
+    /// What was timed, its times since `since`.
+    calls: Vec<Call>,
     /// How long of it was spent waiting for you.
     waited: f64,
+}
+
+/// A process that ran, or a step of bottle's own.
+struct Call {
+    at: f64,
+    took: f64,
+    /// Its command line, or the step's name.
+    what: String,
+    /// Whether it's a step: over processes, so not one to count.
+    step: bool,
 }
 
 static TIMING: Mutex<Option<Timing>> = Mutex::new(None);
@@ -34,11 +46,12 @@ fn with<T>(f: impl FnOnce(&mut Timing) -> T) -> Option<T> {
     timing.as_mut().map(f)
 }
 
-/// Time this command from now on. Not `serve`, or a runner's: they run for days, and a log of
+/// Time this command, `asked`, from now on. Not `serve`, or a runner's: they run for days, and a log of
 /// every process they ran would only grow.
-pub fn start() {
+pub fn start(asked: &str) {
     *TIMING.lock().unwrap_or_else(|p| p.into_inner()) = Some(Timing {
         since: Instant::now(),
+        asked: asked.into(),
         calls: Vec::new(),
         waited: 0.0,
     });
@@ -59,17 +72,26 @@ pub fn untimed<T>(f: impl FnOnce() -> T) -> T {
 
 /// `f`, a process `argv` names, timed.
 pub fn timed<T>(argv: impl FnOnce() -> String, f: impl FnOnce() -> T) -> T {
+    call(argv, false, f)
+}
+
+fn call<T>(what: impl FnOnce() -> String, step: bool, f: impl FnOnce() -> T) -> T {
     if UNTIMED.with(|u| u.get()) {
         return f();
     }
     let start = Instant::now();
     let result = f();
     let took = start.elapsed().as_secs_f64();
-    let argv = argv();
+    let what = what();
     with(|t| {
         let at = start.saturating_duration_since(t.since).as_secs_f64();
         if t.calls.len() < LISTED {
-            t.calls.push((at, took, argv));
+            t.calls.push(Call {
+                at,
+                took,
+                what,
+                step,
+            });
         }
     });
     result
@@ -90,7 +112,7 @@ const LINE: usize = 300;
 /// `f`, a step of bottle's own named `what`, timed: listed as `(what)` among the processes, so the
 /// time between them has a name.
 pub fn span<T>(what: &str, f: impl FnOnce() -> T) -> T {
-    timed(|| format!("({what})"), f)
+    call(|| format!("({what})"), true, f)
 }
 
 /// A process's command line as the report shows it: bare words, and `{:?}` quoted otherwise, cut
@@ -134,13 +156,24 @@ pub fn report(what: &str) {
     if took < slow() {
         return;
     }
-    let ran: f64 = calls.iter().map(|c| c.1).sum();
+    let ran: Vec<f64> = calls.iter().filter(|c| !c.step).map(|c| c.took).collect();
     crate::log::write(
         "timing",
-        &format!("{what}: {took:.3}s, processes {ran:.3}s in {}", calls.len()),
+        &format!(
+            "{what}: {took:.3}s, processes {:.3}s in {}",
+            ran.iter().sum::<f64>(),
+            ran.len()
+        ),
     );
-    for (at, took, argv) in calls {
-        crate::log::write("timing", &format!("  +{at:.3}s {took:.3}s {argv}"));
+    for Call { at, took, what, .. } in calls {
+        crate::log::write("timing", &format!("  +{at:.3}s {took:.3}s {what}"));
+    }
+}
+
+/// Report the command, if it was slow, as this process becomes another, which it never returns from.
+pub fn becoming() {
+    if let Some(asked) = with(|t| t.asked.clone()) {
+        report(&format!("{asked}, until it was attached"));
     }
 }
 

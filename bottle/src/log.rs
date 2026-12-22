@@ -46,7 +46,7 @@ pub fn to_file(name: &str) {
 
 /// `message`, said on stderr as it is, and recorded from `name`.
 pub fn warn(name: &str, message: &str) {
-    eprintln!("{message}");
+    crate::progress::say(message);
     write(name, message);
 }
 

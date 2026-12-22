@@ -51,7 +51,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     crate::log::to_file("bottle");
     crate::log::write("command", &asked);
     if !matches!(matches.subcommand_name(), Some("serve" | "runner")) {
-        crate::timing::start();
+        crate::timing::start(&asked);
     }
     let began = std::time::Instant::now();
     // What folio kept, moved to bottle's home, before bottle reads any of it.

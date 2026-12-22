@@ -5,6 +5,7 @@ use crate::runners::{self, Runner};
 use bottle_formats::listing;
 
 use crate::bottle_vm::Exec;
+use crate::progress::step;
 use crate::services::{self, HOST_ADDRESS, Network};
 use crate::shell::quote as q;
 use crate::{auth, builds, features, images};
@@ -43,8 +44,12 @@ pub(super) fn sh(script: &str) -> Vec<String> {
 /// credentials read now. bottle-vm makes the machine's caching CA as it starts, for its policy's
 /// hosts, and gives it to the bottle to trust (the base image's entrypoint does).
 pub(super) fn start_machine(known: &Known, bottle: &Bottle) -> Result<(), String> {
-    known.serve.bind(binding(bottle)?)?;
-    runner_of(bottle)?.start(bottle.machine())
+    step("Telling bottle serve of it", || {
+        known.serve.bind(binding(bottle)?)
+    })?;
+    step("Starting its machine", || {
+        runner_of(bottle)?.start(bottle.machine())
+    })
 }
 
 /// The policy the bottle's machine decides its connections by (services::network): what its

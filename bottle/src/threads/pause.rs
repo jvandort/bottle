@@ -7,6 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::bottles::State;
 use crate::engine::Engine;
+use crate::progress::step;
 use crate::repos::Repo;
 use crate::serve::messages;
 use crate::snapshots;
@@ -344,11 +345,13 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
             // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of
             // it to restore: it's checked out afresh.
             if archive.exists() {
-                engine.run_from_file(
-                    &thread.bottle,
-                    &sh(snapshots::workspace_in(path)),
-                    &archive,
-                )?;
+                step(&format!("Restoring {path}"), || {
+                    engine.run_from_file(
+                        &thread.bottle,
+                        &sh(snapshots::workspace_in(path)),
+                        &archive,
+                    )
+                })?;
             }
         }
         // Where this bottle has each mount's objects and remotes: an older snapshot's checkout had
@@ -374,18 +377,22 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
             }
             engine.run(&thread.bottle, &sh(script), None, true)?;
             // Then what the archive left to the index, from those objects.
-            engine.run(
-                &thread.bottle,
-                &sh(snapshots::rebuild(&mount.path)),
-                None,
-                true,
-            )?;
+            step(&format!("Rebuilding {}'s index", mount.path), || {
+                engine.run(
+                    &thread.bottle,
+                    &sh(snapshots::rebuild(&mount.path)),
+                    None,
+                    true,
+                )
+            })?;
         }
-        engine.run_from_file(
-            &thread.bottle,
-            &sh(snapshots::CLAUDE_IN),
-            &slot.join(snapshots::CLAUDE_ARCHIVE),
-        )?;
+        step("Restoring Claude's conversation", || {
+            engine.run_from_file(
+                &thread.bottle,
+                &sh(snapshots::CLAUDE_IN),
+                &slot.join(snapshots::CLAUDE_ARCHIVE),
+            )
+        })?;
         Ok(())
     })();
     if let Err(e) = restored {

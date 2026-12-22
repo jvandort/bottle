@@ -277,7 +277,11 @@ pub(super) fn ensure_session(
         session_command(session),
         session.into(),
     ];
-    engine.run(&thread.bottle, &argv, None, true).map(|_| ())
+    let starting = match session {
+        CLAUDE => "Starting Claude",
+        _ => "Starting a shell",
+    };
+    crate::progress::step(starting, || engine.run(&thread.bottle, &argv, None, true)).map(|_| ())
 }
 
 /// What a session runs, as shpool's --cmd takes it.

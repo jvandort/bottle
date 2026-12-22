@@ -73,7 +73,10 @@ fn piped(command: &mut Command, input: Option<&str>, check: bool) -> Result<Ran,
 fn status_of(command: &mut Command) -> Result<std::process::ExitStatus, String> {
     crate::interrupt::guard(command)?;
     let program = command.get_program().to_string_lossy().into_owned();
-    let status = command.status().map_err(|e| format!("{program}: {e}"))?;
+    let line =
+        crate::timing::line(std::iter::once(command.get_program()).chain(command.get_args()));
+    let status = crate::timing::timed(|| line, || command.status())
+        .map_err(|e| format!("{program}: {e}"))?;
     if !status.success() {
         crate::interrupt::check()?;
     }
@@ -187,7 +190,11 @@ impl Engine {
             .stdout(out)
             .stderr(Stdio::piped());
         crate::interrupt::guard(&mut command)?;
-        let output = command.output().map_err(|e| format!("{}: {e}", line[0]))?;
+        let output = crate::timing::timed(
+            || crate::timing::line(line.iter().map(std::ffi::OsStr::new)),
+            || command.output(),
+        )
+        .map_err(|e| format!("{}: {e}", line[0]))?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
             crate::interrupt::check()?;
@@ -231,6 +238,7 @@ impl Engine {
         let _ = std::io::stdout().flush();
         let command = self.command(name, argv, tty)?;
         crate::interrupt::check()?;
+        crate::timing::becoming();
         crate::log::log!(
             "command",
             "becomes {}",
