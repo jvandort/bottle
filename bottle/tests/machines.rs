@@ -162,7 +162,7 @@ fn its_workspace_borrows_the_repos_objects_and_serves_its_lane() {
         "echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates",
         "git -C /workspace remote add origin http://git.bottle.internal/workspace/origin",
         "git -C /workspace remote add agent http://git.bottle.internal/workspace/agent",
-        "git -C /workspace fetch -q origin\n",
+        "git -C /workspace -c http.extraHeader='Bottle-As-It-Is: 1' fetch -q origin\n",
         "git -C /workspace fetch -q host\n",
         "git -C /workspace fetch -q agent\n",
         "git -C /workspace fetch -q user\n",

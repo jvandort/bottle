@@ -24,7 +24,7 @@ use std::os::unix::net::UnixStream;
 
 use super::http::{self, Head};
 use super::service::{Caller, Flow, Service};
-use crate::control::{Remote, Served, UPSTREAM};
+use crate::control::{AS_IT_IS, Remote, Served, UPSTREAM};
 use crate::log::log;
 
 /// How long the hub's fetch of origin may take before a fetch goes on without it.
@@ -158,7 +158,8 @@ fn answer(
     let out = if push {
         receive(git_dir, remote, path_info, head, query, body)
     } else {
-        if path_info.contains("info/refs") && remote.fetch == UPSTREAM {
+        let as_it_is = head.headers().contains_key(&AS_IT_IS.to_lowercase());
+        if path_info.contains("info/refs") && remote.fetch == UPSTREAM && !as_it_is {
             // Once per fetch, at its start.
             pull_through(pulls, git_dir);
         }

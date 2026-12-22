@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bottle_vm::Create;
-use crate::control::Remote;
+use crate::control::{AS_IT_IS, Remote, UPSTREAM};
 use crate::git::bottle_git;
 use crate::progress::step;
 use crate::repos::{self, Repo};
@@ -508,10 +508,16 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
                 "git -C {path} config checkout.defaultRemote {ORIGIN}"
             ));
         }
-        // One at a time, as --multiple would, so each is timed: origin's has your repo fetch its own
-        // first.
-        for name in &names {
-            script.push(format!("git -C {path} fetch -q {name}"));
+        // One at a time, as --multiple would, so each is timed. Your repo's upstream as your repo has
+        // it: any later fetch has your repo fetch first, which a new bottle needn't wait for.
+        for remote in &mount.remotes {
+            let name = &remote.name;
+            let how = if remote.fetch == UPSTREAM {
+                format!(" -c http.extraHeader={}", q(&format!("{AS_IT_IS}: 1")))
+            } else {
+                String::new()
+            };
+            script.push(format!("git -C {path}{how} fetch -q {name}"));
             script.push(at(&format!("fetching {name} in"), &mount.path));
         }
         if mount.objects.is_none() {

@@ -253,6 +253,21 @@ fn pull_through_gets_upstream_commits_the_host_never_fetched() {
     assert_eq!(git_in(&r.repo, &["rev-parse", "origin/main"]), new);
 }
 
+/// A new bottle's first fetch.
+#[test]
+fn a_fetch_that_asks_for_it_as_it_is_doesnt_pull_through() {
+    let r = Remotes::new();
+    let had = git_in(&r.repo, &["rev-parse", "origin/main"]);
+    let new = r.w.f.commit(&r.upstream, "pushed upstream");
+    let as_it_is = "http.extraHeader=Bottle-As-It-Is: 1";
+    r.w.ok(&["-c", as_it_is, "fetch", "-q", "origin"]);
+    assert_eq!(git_in(&r.w.dir, &["rev-parse", "origin/main"]), had);
+    assert_eq!(git_in(&r.repo, &["rev-parse", "origin/main"]), had);
+    // The next is as ever.
+    r.w.ok(&["fetch", "-q", "origin"]);
+    assert_eq!(git_in(&r.w.dir, &["rev-parse", "origin/main"]), new);
+}
+
 #[test]
 fn every_fetch_pulls_through() {
     let r = Remotes::new();
