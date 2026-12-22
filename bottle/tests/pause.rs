@@ -160,7 +160,9 @@ fn a_resume_checks_out_only_what_its_snapshot_lacks() {
             .collect()
     };
     for path in ["/workspace", "/notes"] {
-        assert!(scripts(&f).contains(&format!("git -C {path} reset -q --hard")));
+        assert!(scripts(&f).contains(&format!(
+            "git -C {path} -c checkout.workers=0 reset -q --hard"
+        )));
     }
     f.ok(&["pause", "fix-it"]);
     f.set_cli(&{
@@ -173,7 +175,10 @@ fn a_resume_checks_out_only_what_its_snapshot_lacks() {
     let made = scripts(&f);
     assert!(made.contains("safe.directory /workspace"), "{made}");
     assert!(!made.contains("git -C /workspace"), "{made}");
-    assert!(made.contains("git -C /notes reset -q --hard"), "{made}");
+    assert!(
+        made.contains("git -C /notes -c checkout.workers=0 reset -q --hard"),
+        "{made}"
+    );
     assert_eq!(status(&f, &f.workspace("fix-it")), Vec::<String>::new());
 }
 

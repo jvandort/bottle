@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bottle_vm::Create;
-use crate::control::{NO_FETCH_THROUGH, Remote, UPSTREAM};
+use crate::control::{HEADS, NO_FETCH_THROUGH, Remote, UPSTREAM};
 use crate::git::bottle_git;
 use crate::progress::step;
 use crate::repos::{self, Repo};
@@ -331,6 +331,16 @@ pub(super) fn run_machine(
     let runner = runner_of(&bottle)?;
     // The bottle gets stand-ins, never credentials (see auth.rs), and no proxy: its flows are
     // decided as they open, by the policy its machine is made with.
+    // Before what they need is mounted, or copied to a runner, so it has all of it, however they move.
+    let mut refs = BTreeMap::new();
+    for mount in &bottle.mounts {
+        if mount.objects.is_some()
+            && !restored.contains(&mount.path)
+            && let Some(packed) = borrowed_refs(mount)?
+        {
+            refs.insert(mount.path.clone(), packed);
+        }
+    }
     let mut mounts = Vec::new();
     for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
         if let Some(objects) = &mount.objects {
@@ -373,7 +383,7 @@ pub(super) fn run_machine(
     } else {
         "Checking out its repos"
     };
-    step(checking_out, || init_mounts(&bottle, restored))?;
+    step(checking_out, || init_mounts(&bottle, restored, &refs))?;
     for grant in &bottle.ssh {
         step("Letting it into its sidecar", || {
             let_in(known, &bottle, grant)
@@ -443,8 +453,59 @@ pub fn tracks(path: &str, branch: Option<&str>, remote: Option<&str>) -> Option<
     ))
 }
 
+/// What fetching each of `mount`'s remotes would give a checkout that borrows its repo's objects,
+/// as its packed-refs: their branches, and the tags. None if it has to fetch them, as the objects
+/// mounted may not be all of them: a shallow repo's, or one's that borrows some itself.
+///
+/// A fetch of what's borrowed copies nothing, but git walks the history of every branch the checkout
+/// hasn't to see that it's all there: 2.8 seconds for gradle's origin, and 0.9 for your own.
+fn borrowed_refs(mount: &Mount) -> Result<Option<String>, String> {
+    let repo = Repo::new("", &mount.repo);
+    let objects = repos::objects_dir(&repo)?;
+    if objects.with_file_name("shallow").exists() || objects.join("info/alternates").exists() {
+        return Ok(None);
+    }
+    // Each remote's branches in the repo, and its tags.
+    let views: Vec<(&str, String, String)> = mount
+        .remotes
+        .iter()
+        .map(|r| {
+            let (heads, tags) = match (r.fetch.as_str(), r.fetch_namespace()) {
+                (_, Some(namespace)) => {
+                    let of = format!("refs/namespaces/{namespace}/refs");
+                    (format!("{of}/heads/"), format!("{of}/tags/"))
+                }
+                (UPSTREAM, _) => ("refs/remotes/origin/".into(), "refs/tags/".into()),
+                (view, _) => {
+                    debug_assert_eq!(view, HEADS);
+                    ("refs/heads/".into(), "refs/tags/".into())
+                }
+            };
+            (r.name.as_str(), heads, tags)
+        })
+        .collect();
+    let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+    args.extend(views.iter().flat_map(|(_, h, t)| [h.as_str(), t.as_str()]));
+    let listed = bottle_git(&args, Some(&repo.path))?;
+    // By name, as "sorted" says. A tag two remotes have is the first's, as it would be fetched.
+    let mut refs: BTreeMap<String, &str> = BTreeMap::new();
+    for (name, heads, tags) in &views {
+        for (commit, r) in listed.lines().filter_map(|l| l.split_once(' ')) {
+            if let Some(branch) = r.strip_prefix(heads.as_str()) {
+                if r != "refs/remotes/origin/HEAD" {
+                    refs.insert(format!("refs/remotes/{name}/{branch}"), commit);
+                }
+            } else if let Some(tag) = r.strip_prefix(tags.as_str()) {
+                refs.entry(format!("refs/tags/{tag}")).or_insert(commit);
+            }
+        }
+    }
+    let lines: String = refs.iter().map(|(r, c)| format!("{c} {r}\n")).collect();
+    Ok(Some(format!("# pack-refs with: sorted \n{lines}")))
+}
+
 /// Check out each mount's branch or commit at its path, borrowing its mounted objects (or fetching
-/// them), with its remotes; then write the context.
+/// them), with its remotes, and what they have; then write the context.
 ///
 /// Each path is made for genie (as root: it may be anywhere), and marked a safe directory for git,
 /// whoever ends up owning it. Its branch tracks what its creator asked for (`tracks`), else
@@ -452,7 +513,14 @@ pub fn tracks(path: &str, branch: Option<&str>, remote: Option<&str>) -> Option<
 ///
 /// One at a `restored` path is only made and marked: a snapshot is about to replace all that's there,
 /// `.git` too, and checking out a big repo for that takes seconds.
-pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), String> {
+///
+/// `refs` are what the remotes have, by the paths of the mounts given them (borrowed_refs): the
+/// others fetch.
+pub(super) fn init_mounts(
+    bottle: &Bottle,
+    restored: &[String],
+    refs: &BTreeMap<String, String>,
+) -> Result<(), String> {
     let paths: Vec<String> = bottle.mounts.iter().map(|m| q(&m.path)).collect();
     let paths = paths.join(" ");
     if !paths.is_empty() {
@@ -466,6 +534,8 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
     }
     let mut script = vec!["set -e".to_string(), crate::timing::AT.into(), "at".into()];
     let at = |what: &str, path: &str| format!("at {}", q(&format!("{what} {path}")));
+    // The script's stdin: the refs of each that needn't fetch, one after another.
+    let mut input = String::new();
     for mount in &bottle.mounts {
         let (path, commit) = (q(&mount.path), q(&mount.commit));
         script.push(format!("git config --global --add safe.directory {path}"));
@@ -485,7 +555,8 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
         };
         let checkout = [
             format!("git -C {path} {point_head}"),
-            format!("git -C {path} reset -q --hard"),
+            // On every core: half the time, for a big repo. git writes a small one's on one.
+            format!("git -C {path} -c checkout.workers=0 reset -q --hard"),
         ];
         // Borrowing its objects, it's checked out at once; fetching them, once they're here.
         if let Some(objects) = &mount.objects {
@@ -508,9 +579,21 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
                 "git -C {path} config checkout.defaultRemote {ORIGIN}"
             ));
         }
+        let fetched: &[Remote] = match refs.get(&mount.path) {
+            Some(packed) => {
+                script.push(format!(
+                    "head -c {} > {path}/.git/packed-refs",
+                    packed.len()
+                ));
+                script.push(at("writing the remotes' refs in", &mount.path));
+                input.push_str(packed);
+                &[]
+            }
+            None => &mount.remotes,
+        };
         // One at a time, as --multiple would, so each is timed. Your repo's upstream as your repo has
         // it: any later fetch has your repo fetch first, which a new bottle needn't wait for.
-        for remote in &mount.remotes {
+        for remote in fetched {
             let name = &remote.name;
             let how = if remote.fetch == UPSTREAM {
                 format!(
@@ -544,7 +627,7 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
     } else {
         paths.clone()
     };
-    exec(bottle, &sh(&script.join("\n")), Some(USER), None)
+    exec(bottle, &sh(&script.join("\n")), Some(USER), Some(&input))
         .map(|said| crate::timing::inside(&said))
         .map_err(|e| format!("checking out {checked_out} failed: {e}"))
 }

@@ -154,7 +154,7 @@ rebuild() {
     l=$d/bottle-deleted
     [ -f "$l" ] || l=$d/folio-deleted
     [ -f "$l" ] || exit 0
-    git checkout-index -a -q 2>/dev/null
+    git -c checkout.workers=0 checkout-index -a -q 2>/dev/null
     at "writing the files of $1"
     xargs -0 rm -f -- < "$l"
     rm -f "$l"

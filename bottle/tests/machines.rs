@@ -162,15 +162,13 @@ fn its_workspace_borrows_the_repos_objects_and_serves_its_lane() {
         "echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates",
         "git -C /workspace remote add origin http://git.bottle.internal/workspace/origin",
         "git -C /workspace remote add agent http://git.bottle.internal/workspace/agent",
-        "git -C /workspace -c http.extraHeader='Bottle-No-Fetch-Through: 1' fetch -q origin\n",
-        "git -C /workspace fetch -q host\n",
-        "git -C /workspace fetch -q agent\n",
-        "git -C /workspace fetch -q user\n",
+        "> /workspace/.git/packed-refs",
         "> \"$HOME/BOTTLE.md\"",
         "running in bottle `",
     ] {
         assert!(text.contains(line), "{line} in {text}");
     }
+    assert!(!text.contains("git -C /workspace fetch"), "{text}");
     let hosts: Vec<Value> = f
         .execs("t")
         .into_iter()
@@ -182,6 +180,75 @@ fn its_workspace_borrows_the_repos_objects_and_serves_its_lane() {
             .unwrap()
             .contains("192.0.2.1 git.bottle.internal")
     );
+}
+
+/// It has every object already, so it's given the refs, and a fetch finds nothing to add.
+#[test]
+fn its_workspace_starts_with_what_its_remotes_have() {
+    let f = Bottle::new();
+    let head = git_in(&f.repo, &["rev-parse", "HEAD"]);
+    for r in [
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/feature/x",
+        "refs/heads/mine",
+        "refs/tags/v1",
+        // Another thread's lane, which isn't its to see.
+        "refs/namespaces/other-out/refs/heads/theirs",
+    ] {
+        git_in(&f.repo, &["update-ref", r, &head]);
+    }
+    git_in(
+        &f.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    f.ok(&["new", "t"]);
+    let refs = || {
+        f.ok(&[
+            "exec",
+            "t",
+            "--",
+            "git",
+            "-C",
+            "/workspace",
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+        ])
+    };
+    let expected: Vec<String> = [
+        "refs/heads/main",
+        "refs/remotes/host/main",
+        "refs/remotes/host/mine",
+        "refs/remotes/origin/feature/x",
+        "refs/remotes/origin/main",
+        "refs/tags/v1",
+    ]
+    .iter()
+    .map(|r| format!("{r} {head}"))
+    .collect();
+    assert_eq!(refs().trim().lines().collect::<Vec<_>>(), expected);
+    f.ok(&["exec", "t", "--", "git", "-C", "/workspace", "fsck"]);
+}
+
+/// What's mounted may not be all of a repo that's shallow.
+#[test]
+fn a_shallow_repos_workspace_fetches() {
+    let f = Bottle::new();
+    let head = git_in(&f.repo, &["rev-parse", "HEAD"]);
+    fs::write(f.repo.join(".git/shallow"), format!("{head}\n")).unwrap();
+    f.ok(&["new", "t"]);
+    let script = workspace_script(&f, "t");
+    let text = script["argv"][2].as_str().unwrap();
+    for line in [
+        "git -C /workspace -c http.extraHeader='Bottle-No-Fetch-Through: 1' fetch -q origin\n",
+        "git -C /workspace fetch -q host\n",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    assert!(!text.contains("/workspace/.git/packed-refs"), "{text}");
 }
 
 #[test]
@@ -208,7 +275,9 @@ fn the_notes_are_fetched_not_mounted() {
         // Checked out once its objects are fetched.
         let fetch = text.find(&format!("git -C {store} fetch -q")).unwrap();
         let reset = text
-            .find(&format!("git -C {store} reset -q --hard"))
+            .find(&format!(
+                "git -C {store} -c checkout.workers=0 reset -q --hard"
+            ))
             .unwrap();
         assert!(fetch < reset, "{text}");
     }
@@ -538,7 +607,7 @@ fn a_slow_command_says_where_its_time_went() {
     // What a script in a bottle spent its time on.
     f.with(&["new", "slow"], &[("BOTTLE_SLOW", "0")]);
     let made = self::log(&f);
-    for step in ["checking out", "fetching origin in"] {
+    for step in ["checking out", "writing the remotes' refs in"] {
         let listed = format!("s (in the bottle: {step} ");
         let of_workspace = |l: &String| l.contains(&listed) && l.ends_with("/workspace)");
         assert!(made.iter().any(of_workspace), "{made:?}");
@@ -848,7 +917,15 @@ fn a_bottle_whose_credential_is_set_is_told_nothing_of_it() {
 fn a_thread_on_a_runner_is_made_there() {
     let mut f = Bottle::new();
     let box_ = f.add_runner("box");
-    let out = f.bottle(&["new", "t", "--runner", "box"]);
+    // A branch of origin's that main hasn't got.
+    let main = git_in(&f.repo, &["rev-parse", "main"]);
+    let theirs = f.commit(&f.repo, "theirs");
+    git_in(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/theirs", &theirs],
+    );
+    git_in(&f.repo, &["reset", "-q", "--hard", &main]);
+    let out = f.with(&["new", "t", "--runner", "box"], &[("BOTTLE_SLOW", "0")]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(f.cli()["machines"], json!({})); // nothing here
     let machine = box_.machine("t");
@@ -882,6 +959,31 @@ fn a_thread_on_a_runner_is_made_there() {
         "{}/objects:/mnt/objects/workspace:ro",
         mirror.display()
     )));
+    // Its remotes' refs, given it as one here is, their commits in the mirror. They're read before
+    // it's brought up to date, so it has what they were at if they've moved since.
+    let git = |args: &[&str]| {
+        let all = [&["exec", "t", "--", "git", "-C", "/workspace"], args].concat();
+        f.ok(&all).trim().to_string()
+    };
+    assert_eq!(git(&["rev-parse", "origin/theirs"]), theirs);
+    assert_eq!(
+        git(&["log", "-1", "--format=%s", "origin/theirs"]),
+        "theirs"
+    );
+    let scripts: String = box_.cli()["execs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["step"] == "workspace")
+        .map(|e| e["argv"][2].as_str().unwrap().to_string())
+        .collect();
+    assert!(!scripts.contains("git -C /workspace fetch"), "{scripts}");
+    let log = log(&f);
+    let at = |what: &str| log.iter().position(|l| l.contains(what)).unwrap();
+    assert!(
+        at(" refs/remotes/origin/ refs/tags/") < at("(Copying project to runner box)"),
+        "{log:?}"
+    );
     // Its routes to bottle serve's sockets there, which bottle serve forwards here.
     let socket = machine["network"]["routes"][0]["socket"]
         .as_str()
@@ -934,10 +1036,8 @@ impl Workspace {
     fn new() -> Workspace {
         let f = Bottle::new();
         f.ok(&["new", "t"]);
-        let mut script = workspace_script(&f, "t")["argv"][2]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let ran = workspace_script(&f, "t");
+        let mut script = ran["argv"][2].as_str().unwrap().to_string();
         let (workspace, notes, genie) = (
             f.tmp.join("workspace"),
             f.tmp.join("notes-there"),
@@ -1009,6 +1109,10 @@ impl Workspace {
             git_env,
             f,
         };
+        // With the stdin it had.
+        let stdin = w.f.tmp.join("script-stdin");
+        fs::write(&stdin, ran["stdin"].as_str().unwrap()).unwrap();
+        let script = format!("exec < '{}'\n{script}", stdin.display());
         let out = w.run(&["sh", "-c", &script]);
         assert!(
             out.status.success(),
@@ -1047,7 +1151,7 @@ fn its_workspace_checks_out_the_branch_borrowing_the_repos_objects() {
 }
 
 #[test]
-fn its_workspace_fetched_its_remotes() {
+fn its_workspace_has_its_remotes() {
     let w = Workspace::new();
     assert_eq!(
         git_in(&w.workspace, &["remote"])
