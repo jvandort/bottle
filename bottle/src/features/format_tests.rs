@@ -1408,7 +1408,7 @@ fn a_recipe() {
     assert_eq!(recipe["from"], "localhost/bottle/base:latest");
     assert_eq!(recipe["labels"], json!({"bottle.features": "jvm tools"}));
     let steps = recipe["steps"].as_array().unwrap();
-    let [tools, editor, _, jvm, java_env, mirror] = &steps[..] else {
+    let [trust, tools, editor, _, jvm, java_env, mirror, distrust] = &steps[..] else {
         panic!("{steps:?}")
     };
     // Each install.sh where it is, in the features directory mounted for the build: tools first.
@@ -1419,14 +1419,25 @@ fn a_recipe() {
             &json!(format!("{}/jvm", images::MOUNT))
         )
     );
-    // Run trusting the builds' caching CA, which it's given.
+    // The builds' caching CA is trusted once, before them all, and no longer after.
+    assert_eq!(trust["env"][images::BUILD_CA], "");
+    let script = |step: &Value| step["run"][2].as_str().unwrap().to_string();
+    let file = "/usr/local/share/ca-certificates/bottle-build-cache.crt";
+    assert!(script(trust).contains(&format!("> {file}")), "{trust}");
+    assert!(
+        script(distrust).contains(&format!("trusted={file}"))
+            && script(distrust).contains("rm \"$trusted\""),
+        "{distrust}"
+    );
+    // Run saying which it is.
     let run = jvm["run"].as_array().unwrap();
     assert_eq!(run[..2], [json!("/bin/sh"), json!("-c")]);
     assert_eq!(
         run[run.len() - 2..],
         [json!("/bin/sh"), json!("./install.sh")]
     );
-    assert_eq!(jvm["env"][images::BUILD_CA], "");
+    assert_eq!(run[3], "jvm");
+    assert!(script(jvm).contains("Installing feature $0"), "{jvm}");
     assert_eq!(jvm["env"]["_REMOTE_USER"], "genie");
     assert_eq!(jvm["env"]["VERSION"], "21");
     assert_eq!(editor, &json!({"env": {"EDITOR": "vim"}}));
@@ -1456,8 +1467,8 @@ fn option_values_go_as_they_are() {
     );
     let recipe = image(&["a"])["recipe"].clone();
     // An environment, not a shell line.
-    assert_eq!(recipe["steps"][0]["env"]["FLAGS"], "a b; rm -rf /");
-    assert_eq!(recipe["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(recipe["steps"][1]["env"]["FLAGS"], "a b; rm -rf /");
+    assert_eq!(recipe["steps"].as_array().unwrap().len(), 3);
 }
 
 // --- what features install with apt: declared, installed in one step first ------------------
@@ -1498,7 +1509,7 @@ fn one_step_first_every_repository_then_every_package_once() {
     );
     let recipe = image(&["claude"])["recipe"].clone();
     let steps = recipe["steps"].as_array().unwrap();
-    let [apt_step, tools, claude] = &steps[..] else {
+    let [apt_step, _trust, tools, claude, _distrust] = &steps[..] else {
         panic!("{steps:?}")
     };
     let script = apt_step["run"][2].as_str().unwrap();
@@ -1560,9 +1571,10 @@ fn without_any_theres_no_apt_step() {
     let f = Features::empty();
     f.feature("tools", json!({}));
     let recipe = image(&["tools"])["recipe"].clone();
-    assert_eq!(recipe["steps"].as_array().unwrap().len(), 1);
+    // Its install.sh, between trusting the builds' CA and no longer.
+    assert_eq!(recipe["steps"].as_array().unwrap().len(), 3);
     assert_eq!(
-        recipe["steps"][0]["cwd"],
+        recipe["steps"][1]["cwd"],
         format!("{}/tools", images::MOUNT)
     );
 }

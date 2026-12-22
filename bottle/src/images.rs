@@ -37,23 +37,30 @@ pub const REPOSITORY: &str = "localhost/bottle";
 pub const MOUNT: &str = "/run/bottle-build";
 /// A step with this in its environment gets the certificate of the caching CA builds share.
 pub const BUILD_CA: &str = "BOTTLE_BUILD_CA";
-/// What runs a feature's install.sh (its arguments) with the builds' caching CA in the system
-/// store, as a bottle's entrypoint.sh puts its machine's there, so what it downloads from a host
-/// a feature caches is answered from the cache; taken out again however it ends, so it's in no
-/// image. The CA's name constraint keeps it to those hosts. update-ca-certificates says what it
-/// did only when it fails: its rehash warns of the bundle on every run.
-const TRUSTING_BUILD_CA: &str = r#"set -eu
-trusted=/usr/local/share/ca-certificates/bottle-build-cache.crt
-update() {
-  said=$(update-ca-certificates "$@" 2>&1) || { printf '%s\n' "$said" >&2; return 1; }
-}
+/// Before the features' install.sh, puts the builds' caching CA in the system store, as a bottle's
+/// entrypoint.sh puts its machine's there, so what they download from a host that's cached is
+/// answered from the cache. The CA's name constraint keeps it to those hosts.
+/// update-ca-certificates says what it did only when it fails: its rehash warns of the bundle on
+/// every run.
+const TRUST_BUILD_CA: &str = r#"set -eu
 if [ -n "${BOTTLE_BUILD_CA:-}" ] && [ -x /usr/sbin/update-ca-certificates ]; then
-  printf '%s\n' "$BOTTLE_BUILD_CA" > "$trusted"
-  update
-  trap 'rm -f "$trusted"; update --fresh' EXIT
+  echo "Trusting the build's download cache"
+  printf '%s\n' "$BOTTLE_BUILD_CA" > /usr/local/share/ca-certificates/bottle-build-cache.crt
+  said=$(update-ca-certificates 2>&1) || { printf '%s\n' "$said" >&2; exit 1; }
 fi
-"$@"
 "#;
+/// After them all, takes it out again, so it's in no image: a build that failed before makes none.
+/// Once, not around each: the two take 0.6 seconds.
+const DISTRUST_BUILD_CA: &str = r#"set -eu
+trusted=/usr/local/share/ca-certificates/bottle-build-cache.crt
+if [ -e "$trusted" ]; then
+  echo "No longer trusting the build's download cache"
+  rm "$trusted"
+  said=$(update-ca-certificates --fresh 2>&1) || { printf '%s\n' "$said" >&2; exit 1; }
+fi
+"#;
+/// What runs a feature's install.sh ($1 and on), saying whose ($0) it is.
+const INSTALLING: &str = r#"echo "Installing feature $0"; exec "$@""#;
 /// The label an image with features records them in: the ones bottle ships.
 pub const FEATURES_LABEL: &str = "bottle.features";
 /// The label an image with a repo's feature records the repo's key in.
@@ -228,6 +235,18 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
             cwd: None,
         });
     }
+    let shell =
+        |script: &str| -> Vec<String> { ["/bin/sh", "-c", script].map(String::from).to_vec() };
+    let scripts = features.iter().any(|f| f.path.join("install.sh").exists());
+    if scripts {
+        let mut env = step_env();
+        env.insert(BUILD_CA.into(), "".into());
+        steps.push(Step::Run {
+            run: shell(TRUST_BUILD_CA),
+            env,
+            cwd: None,
+        });
+    }
     for f in features {
         let mut env = step_env();
         env.insert("_REMOTE_USER".into(), REMOTE_USER.into());
@@ -241,10 +260,8 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
         // A feature needn't have one, when what it declares is all it needs.
         let script = f.path.join("install.sh");
         if script.exists() {
-            env.insert(BUILD_CA.into(), "".into());
-            let mut run: Vec<String> = ["/bin/sh", "-c", TRUSTING_BUILD_CA, "sh"]
-                .map(String::from)
-                .to_vec();
+            let mut run = shell(INSTALLING);
+            run.push(f.id.clone());
             run.extend(interpreter(&script)?);
             steps.push(Step::Run {
                 run,
@@ -269,6 +286,13 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
                 cwd: None,
             });
         }
+    }
+    if scripts {
+        steps.push(Step::Run {
+            run: shell(DISTRUST_BUILD_CA),
+            env: step_env(),
+            cwd: None,
+        });
     }
     Ok(steps)
 }
@@ -474,13 +498,24 @@ pub fn cached_for(features: &[Feature]) -> Vec<Cached> {
 /// What a build keeps of what it downloads: what a bottle with every feature would, the hosts they
 /// name and every apt repository, Debian's and theirs, so every build's policy is the same, and so
 /// is the caching CA bottle-vm answers its https ones with. apt trusts it for its repositories'
-/// hosts (install_script), and an install.sh for the rest (TRUSTING_BUILD_CA).
+/// hosts (install_script), and an install.sh for the rest (TRUST_BUILD_CA).
+///
+/// And, in a build alone, the files of GitHub's releases, by their version: in a bottle, github.com
+/// is its credential's.
 pub fn build_cached() -> Result<Vec<Cached>> {
     let all = std::iter::once(BASE.to_string())
         .chain(features::available())
         .map(|id| features::load(&id))
         .collect::<Result<Vec<_>>>()?;
-    Ok(cached_for(&all))
+    let mut cached = cached_for(&all);
+    cached.push(Cached {
+        host: "github.com".into(),
+        exclude: vec![],
+        include: vec!["/*/*/releases/download/*".into()],
+        ports: vec![HTTPS_PORT],
+        immutable: true,
+    });
+    Ok(cached)
 }
 
 #[cfg(test)]
@@ -518,6 +553,14 @@ mod tests {
                 && built.contains(&"static.rust-lang.org".to_string())
                 && built.contains(&"deb.debian.org".to_string())
         );
+        // GitHub's releases in a build alone: in a bottle, it's the credential's.
+        let github = "github.com".to_string();
+        assert!(built.contains(&github));
+        let every: Vec<Feature> = features::available()
+            .iter()
+            .map(|id| features::load(id).unwrap())
+            .collect();
+        assert!(!hosts(cached_for(&every)).contains(&github));
     }
 
     #[test]
@@ -529,19 +572,24 @@ mod tests {
         assert!(steps[0]["run"][2].as_str().unwrap().contains(
             "install -y --no-install-recommends ca-certificates git openssh-server sudo tini"
         ));
+        assert_eq!(steps[1]["run"], json!(["/bin/sh", "-c", TRUST_BUILD_CA]));
+        assert_eq!(steps[1]["env"][BUILD_CA], "");
         assert_eq!(
-            steps[1]["run"],
+            steps[2]["run"],
             json!([
                 "/bin/sh",
                 "-c",
-                TRUSTING_BUILD_CA,
-                "sh",
+                INSTALLING,
+                "base",
                 "/bin/sh",
                 "./install.sh"
             ])
         );
-        assert_eq!(steps[1]["env"][BUILD_CA], "");
-        assert_eq!(steps[2]["env"]["LANG"], "C.UTF-8");
+        assert_eq!(steps[3]["env"]["LANG"], "C.UTF-8");
+        assert_eq!(
+            steps.last().unwrap()["run"],
+            json!(["/bin/sh", "-c", DISTRUST_BUILD_CA])
+        );
     }
 
     #[test]

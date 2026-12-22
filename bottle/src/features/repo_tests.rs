@@ -332,7 +332,8 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
     let script = steps[0]["run"][2].as_str().unwrap();
     assert!(script.contains("dpkg --add-architecture amd64"), "{script}");
     assert!(script.contains("musl-dev:amd64"), "{script}");
-    let last = steps.as_array().unwrap().last().unwrap();
+    // But for what no longer trusts the builds' CA.
+    let last = steps.as_array().unwrap().iter().rev().nth(1).unwrap();
     assert_eq!(last["cwd"], format!("{}/{ID}", images::MOUNT));
 }
 

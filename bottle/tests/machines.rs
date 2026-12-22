@@ -1529,7 +1529,8 @@ fn a_repos_own_feature_is_in_its_bottles_image_with_what_it_needs() {
             .contains("dpkg --add-architecture amd64"),
         "{recipe}"
     );
-    assert_eq!(steps.last().unwrap()["cwd"], "/run/bottle-build/repo");
+    // The last but for what no longer trusts the builds' CA.
+    assert_eq!(steps[steps.len() - 2]["cwd"], "/run/bottle-build/repo");
     // Built from the features bottle ships and the repo's, together, in a directory that's gone.
     let source = PathBuf::from(recipe["mount"]["source"].as_str().unwrap());
     assert!(!source.exists(), "{}", source.display());

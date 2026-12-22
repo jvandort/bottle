@@ -647,6 +647,10 @@ in one step before their `install.sh`, `requiredOptions`, the options a user
 has to set, and `context`, a sentence or two for the agent about what the
 feature gives it, added to `~/BOTTLE.md` with `${option}` filled in).
 Anything else in a definition is an error. Remote features aren't supported.
+As an image is built, each `install.sh` is announced (`Installing feature jvm`).
+What it downloads from a host any feature caches is kept for the next build, and
+so are the files of a GitHub release, if it asks for them by version
+(`/releases/download/<tag>/`).
 
 A repo can have one feature of its own, in `.bottle/feature/`
 (`devcontainer-feature.json`, and an `install.sh` if apt can't do all it

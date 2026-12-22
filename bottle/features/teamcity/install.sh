@@ -16,10 +16,16 @@ set -eu
 # curl and gpgv are its customizations.bottle.apt's, installed before this runs.
 arch=$(dpkg --print-architecture)  # arm64 or amd64, as the release names them
 package="teamcity_linux_${arch}.deb"
-case "$VERSION" in
-  latest) release="https://github.com/JetBrains/teamcity-cli/releases/latest/download" ;;
-  *) release="https://github.com/JetBrains/teamcity-cli/releases/download/v${VERSION}" ;;
-esac
+releases="https://github.com/JetBrains/teamcity-cli/releases"
+# The latest by its version, whose files a build keeps: what's at latest/download changes.
+if [ "$VERSION" = latest ]; then
+  tag=$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$releases/latest")
+  case "$tag" in
+    "$releases"/tag/v?*) VERSION=${tag##*/tag/v} ;;
+    *) echo "teamcity: can't tell the latest release from '$tag'" >&2; exit 1 ;;
+  esac
+fi
+release="$releases/download/v$VERSION"
 
 install -m 0644 jetbrains.gpg /tmp/jetbrains.gpg
 cd /tmp
