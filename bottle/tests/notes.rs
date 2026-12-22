@@ -1284,7 +1284,15 @@ fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
             ],
         )
     };
-    // All in main, rewritten once; and one the agent deleted, kept as its version.
+    // All in main, rewritten once; and one the agent deleted, kept as its version, with a commit main
+    // hasn't, which y deletes all the same.
+    fs::write(f.repo.join("dropped.txt"), "dropped\n").unwrap();
+    git_in(&f.repo, &["add", "dropped.txt"]);
+    let tree = git_in(&f.repo, &["write-tree"]);
+    git_in(&f.repo, &["rm", "-q", "-f", "dropped.txt"]);
+    let as_someone = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let commit = ["commit-tree", &tree, "-p", "HEAD", "-m", "dropped"];
+    let only_there = git_in(&f.repo, &[&as_someone[..], &commit[..]].concat());
     git_in(&f.repo, &["update-ref", lane, "HEAD"]);
     git_in(
         &f.repo,
@@ -1299,7 +1307,7 @@ fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
         &[
             "update-ref",
             "refs/namespaces/fix-it-out/refs/versions/genie/gone/1",
-            "HEAD",
+            &only_there,
         ],
     );
     let (code, out) = f.on_terminal(
@@ -1307,13 +1315,19 @@ fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
         &[
             (b"THREAD", b"G\r"),
             (b"versions", b"/genie/gone\rD"),
-            (b"[y/N]", b"y\r"),
+            (
+                b"The agent deleted genie/gone. Delete it for good? [y/N]",
+                b"n\r",
+            ),
+            (b"Kept", b"D"),
+            (b"Delete it for good? [y/N]", b"y\r"),
             (b"Deleted", b"/genie/fix-it\rD"),
             (b"[y/N]", b"y\r"),
             (b"No branches", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
+    assert!(out.contains("genie/gone has what main hasn't"), "{out}");
     assert_eq!(versions("genie/gone"), "", "{out}");
     assert_eq!(versions("genie/fix-it"), "", "{out}");
     assert_eq!(

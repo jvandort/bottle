@@ -620,6 +620,13 @@ impl Plan {
         ))
     }
 
+    /// Whether the agent has deleted the branch, of its lane at `place`: what it was is kept as its
+    /// versions alone.
+    pub fn agent_deleted(&self, place: &Place) -> bool {
+        let agents = place.lane.head(lanes::OUT, &self.branch);
+        !self.versions.is_empty() && self.lanes.iter().all(|(r, _)| *r != agents)
+    }
+
     /// The walk for the size of what it frees: what no ref has but those it deletes (the review's
     /// left out, which has its own row's worth), at the next gc.
     pub fn walk(&self, place: &Place) -> crate::sizes::Walk {

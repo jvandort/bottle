@@ -188,7 +188,8 @@ from, say); if it has commits nowhere else, you're asked about it apart, and no
 keeps it. So do your own branches of it, tracking it or of its name, no further
 on than a head deleted, so nothing's lost that wasn't in it: not one that's
 moved on, or that's checked out. You're asked y/N if all of it is in main
-already, and its review has nothing approved that nothing else has, else to type its name,
+already, and its review has nothing approved that nothing else has, or if the
+agent has deleted it, else to type its name,
 told how many of its commits main has as other commits (a rebased copy
 integrated, say), so a branch superseded by its feature's next is clear.
 `c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`

@@ -2056,8 +2056,8 @@ fn made(path: &Path) -> Result<(), String> {
     crate::notes::ensure_store(path)
 }
 
-/// Delete a thread's branch, at `place`, once you've said so: y if all of it is in main already,
-/// its name typed if not.
+/// Delete a thread's branch, at `place`, once you've said so: y if all of it is in main already, or
+/// the agent has deleted it, which was done with it; its name typed if not.
 fn delete_branch(place: &Place, thread: &str, branch: &str) -> String {
     let unmerged = match threads::unmerged(place, branch) {
         Ok(unmerged) => unmerged,
@@ -2108,8 +2108,13 @@ fn delete_branch(place: &Place, thread: &str, branch: &str) -> String {
             if !with.is_empty() {
                 println!("It goes{with}.");
             }
-            prompt::input(&format!("Type {branch} to delete it: ")).map(|t| t.trim().to_string())
-                == Some(branch.to_string())
+            if plan.agent_deleted(place) {
+                yes(&format!("The agent deleted {branch}. Delete it for good?"))
+            } else {
+                prompt::input(&format!("Type {branch} to delete it: "))
+                    .map(|t| t.trim().to_string())
+                    == Some(branch.to_string())
+            }
         }
     };
     if !sure {
