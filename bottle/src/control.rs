@@ -114,7 +114,7 @@ pub const UPSTREAM: &str = "upstream";
 pub const HEADS: &str = "heads";
 /// The header of a fetch of UPSTREAM that takes what the repo here has of it, rather than have the
 /// repo fetch it first: a new bottle's first, which nobody should wait on the network for.
-pub const AS_IT_IS: &str = "Bottle-As-It-Is";
+pub const NO_FETCH_THROUGH: &str = "Bottle-No-Fetch-Through";
 pub const NS: &str = "ns/";
 
 /// A remote and namespace name: one path segment.

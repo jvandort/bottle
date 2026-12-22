@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bottle_vm::Create;
-use crate::control::{AS_IT_IS, Remote, UPSTREAM};
+use crate::control::{NO_FETCH_THROUGH, Remote, UPSTREAM};
 use crate::git::bottle_git;
 use crate::progress::step;
 use crate::repos::{self, Repo};
@@ -513,7 +513,10 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
         for remote in &mount.remotes {
             let name = &remote.name;
             let how = if remote.fetch == UPSTREAM {
-                format!(" -c http.extraHeader={}", q(&format!("{AS_IT_IS}: 1")))
+                format!(
+                    " -c http.extraHeader={}",
+                    q(&format!("{NO_FETCH_THROUGH}: 1"))
+                )
             } else {
                 String::new()
             };
