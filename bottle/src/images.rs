@@ -191,7 +191,8 @@ pub fn base_inputs() -> Result<String> {
     let mut digest = Sha256::new();
     digest.update(json!([DEBIAN, ENTRYPOINT, CMD]).to_string().as_bytes());
     digest.update(tree_hash(&features::dir().join(BASE))?.as_bytes());
-    digest.update(packages_script(&[features::load(BASE)?])?.as_bytes());
+    // Which packages, its directory says.
+    digest.update(install_script(&[], &[], &[]).as_bytes());
     Ok(hex(&digest.finalize()))
 }
 
