@@ -155,7 +155,7 @@ pub(super) fn in_bottle(bottle: &Bottle, argv: &[String]) -> Result<String, Stri
 }
 
 pub fn start(known: &Known, name: &str) -> Result<Bottle, String> {
-    auth::warn_unset(&get(name)?.features)?;
+    known.warn_unset(name, &get(name)?.features)?;
     ensure_running(known, name)
 }
 
@@ -245,7 +245,7 @@ pub fn exec_command(
     argv: &[String],
     tty: bool,
 ) -> Result<Vec<String>, String> {
-    auth::warn_unset(&get(name)?.features)?;
+    known.warn_unset(name, &get(name)?.features)?;
     let bottle = ensure_running(known, name)?;
     let how = Exec {
         user: Some(USER),

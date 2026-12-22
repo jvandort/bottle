@@ -799,6 +799,24 @@ fn a_credential_it_cant_store_is_refused() {
     );
 }
 
+/// Each check reads the Keychain, and a resume runs a dozen commands in the bottle.
+#[test]
+fn an_unset_credential_is_warned_of_once_a_command() {
+    let f = Bottle::new();
+    f.ok(&["configure", "--feature", "github"]);
+    f.ok(&["new", "t"]);
+    f.ok(&["pause", "t"]);
+    for state in ["paused", "running"] {
+        let out = f.bottle(&["claude", "t"]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let warned = out
+            .stderr
+            .matches("isn't set: `bottle auth set github`")
+            .count();
+        assert_eq!(warned, 1, "{state}: {}", out.stderr);
+    }
+}
+
 #[test]
 fn a_bottle_whose_credential_is_set_is_told_nothing_of_it() {
     let f = Bottle::new();

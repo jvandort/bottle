@@ -11,7 +11,7 @@ use crate::progress::step;
 use crate::repos::{self, Repo};
 use crate::shell::quote as q;
 use crate::specs::Spec;
-use crate::{auth, builds, features, runners, services};
+use crate::{builds, features, runners, services};
 
 use super::context::{context, machine_env};
 use super::machine::runner_of;
@@ -106,7 +106,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     let tag = step("Checking its image", || {
         builds::ensure_built(&installed, repo_feature.as_ref(), &on)
     })?;
-    auth::warn_unset(&installed)?;
+    known.warn_unset(name, &installed)?;
 
     let now = now();
     let bottle = Bottle {

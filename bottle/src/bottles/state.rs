@@ -84,6 +84,8 @@ pub struct Status {
 pub struct Known {
     statuses: RefCell<BTreeMap<String, Status>>,
     running: RefCell<BTreeSet<String>>,
+    /// The bottles whose unset credentials have been warned of.
+    warned: RefCell<BTreeSet<String>>,
     /// bottle serve, as this command has seen it.
     pub serve: daemon::Serve,
 }
@@ -93,6 +95,7 @@ impl Default for Known {
         Known {
             statuses: RefCell::default(),
             running: RefCell::default(),
+            warned: RefCell::default(),
             serve: daemon::Serve::new(bindings),
         }
     }
@@ -117,6 +120,17 @@ impl Known {
     pub fn forget(&self, name: &str) {
         self.statuses.borrow_mut().remove(name);
         self.running.borrow_mut().remove(name);
+        self.warned.borrow_mut().remove(name);
+    }
+
+    /// Warn of the credentials that bottle `name`, with `features`, needs and hasn't (auth), once:
+    /// it asks the Keychain for each, a process every time, and a command can run a dozen others in
+    /// a bottle.
+    pub(super) fn warn_unset(&self, name: &str, features: &[String]) -> Result<(), String> {
+        if self.warned.borrow_mut().insert(name.to_string()) {
+            crate::auth::warn_unset(features)?;
+        }
+        Ok(())
     }
 
     /// `name` is running now.
