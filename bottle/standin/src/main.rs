@@ -1,9 +1,10 @@
-//! Stand-ins for the programs bottle runs, for bottle's tests: bottle-vm, ssh and macOS's
-//! `security`. One program, which is the one it's run as: a test links it under each name.
+//! Stand-ins for the programs bottle runs, for bottle's tests: bottle-vm, curl, ssh and
+//! macOS's `security`. One program, which is the one it's run as: a test links it under each name.
 
 use std::process::ExitCode;
 
 mod bottle_vm;
+mod curl;
 mod security;
 mod ssh;
 
@@ -17,10 +18,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = args.collect();
     match name.as_str() {
         "bottle-vm" => bottle_vm::main(args),
+        "curl" => curl::main(args),
         "ssh" => ssh::main(args),
         "security" => security::main(args),
         _ => {
-            eprintln!("bottle-standin: run as bottle-vm, ssh or security, not {name}");
+            eprintln!("bottle-standin: run as bottle-vm, curl, ssh or security, not {name}");
             ExitCode::from(2)
         }
     }

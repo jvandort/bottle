@@ -133,23 +133,25 @@ fn ids(features: &[Value]) -> Vec<String> {
 }
 
 /// What builds the image of the features SPECS resolve to (the base image, for none): its tag,
-/// inputs and recipe, as JSON.
+/// inputs and recipe, and the recipe of the packages it's on, as JSON.
 fn image(specs: &[&str]) -> Value {
-    let (tag, inputs, recipe) = if specs.is_empty() {
+    let (tag, inputs, recipe, packages) = if specs.is_empty() {
         (
             images::tag(crate::features::BASE),
             images::base_inputs().unwrap(),
             images::base().unwrap(),
+            None,
         )
     } else {
         let features = resolve(&strings(specs)).unwrap();
         (
             images::image_tag(&features, None),
             images::inputs_hash(&features).unwrap(),
-            images::image(&features).unwrap(),
+            images::image_with(&features, None).unwrap(),
+            Some(images::packages_with(&features, None).unwrap()),
         )
     };
-    json!({"tag": tag, "inputs": inputs, "recipe": recipe})
+    json!({"tag": tag, "inputs": inputs, "recipe": recipe, "packages": packages})
 }
 
 /// What bottle serve does with a request for `path` by `method` to SPEC's credential's hosts.
@@ -661,9 +663,9 @@ fn an_install_sh_is_only_for_what_needs_one() {
         false,
     );
     assert!(load_json("a").is_ok());
-    let steps = image(&["a"])["recipe"]["steps"].clone();
-    // The apt step, and nothing run in its directory.
-    assert_eq!(steps.as_array().unwrap().len(), 1, "{steps}");
+    // Its packages, and nothing run in its directory.
+    let recipe = image(&["a"])["recipe"].clone();
+    assert_eq!(recipe.get("steps"), None, "{recipe}");
 }
 
 #[test]
@@ -1405,7 +1407,7 @@ fn a_recipe() {
     f.feature("jvm", json!({"dependsOn": {"tools": {}}, "options": {"version": {"type": "string", "default": "21"}},
                             "containerEnv": {"JAVA_HOME": "/opt/jdk", "JDK": "21"}}));
     let recipe = image(&["jvm"])["recipe"].clone();
-    assert_eq!(recipe["from"], "localhost/bottle/base:latest");
+    assert_eq!(recipe["from"], "localhost/bottle/packages:with-jvm.tools");
     assert_eq!(recipe["labels"], json!({"bottle.features": "jvm tools"}));
     let steps = recipe["steps"].as_array().unwrap();
     let [trust, tools, editor, _, jvm, java_env, mirror, distrust] = &steps[..] else {
@@ -1467,6 +1469,7 @@ fn option_values_go_as_they_are() {
     );
     let recipe = image(&["a"])["recipe"].clone();
     // An environment, not a shell line.
+    // After trusting the builds' CA.
     assert_eq!(recipe["steps"][1]["env"]["FLAGS"], "a b; rm -rf /");
     assert_eq!(recipe["steps"].as_array().unwrap().len(), 3);
 }
@@ -1507,9 +1510,15 @@ fn one_step_first_every_repository_then_every_package_once() {
         json!({"repositories": [repository(json!({}))], "packages": ["claude-code", "jq"]}),
         json!({"dependsOn": {"tools": {}}}),
     );
-    let recipe = image(&["claude"])["recipe"].clone();
-    let steps = recipe["steps"].as_array().unwrap();
-    let [apt_step, _trust, tools, claude, _distrust] = &steps[..] else {
+    let built = image(&["claude"]);
+    assert_eq!(built["packages"]["from"], "localhost/bottle/base:latest");
+    let steps = built["packages"]["steps"].as_array().unwrap();
+    let [apt_step, record] = &steps[..] else {
+        panic!("{steps:?}")
+    };
+    assert_eq!(record["label"], images::PACKAGES_LABEL);
+    let steps = built["recipe"]["steps"].as_array().unwrap();
+    let [_trust, tools, claude, _distrust] = &steps[..] else {
         panic!("{steps:?}")
     };
     let script = apt_step["run"][2].as_str().unwrap();
@@ -1552,7 +1561,7 @@ fn another_architecture_is_added_before_apt_reads_its_lists() {
         json!({"architectures": ["amd64"], "packages": ["jq"]}),
         json!({}),
     );
-    let recipe = image(&["cross", "more"])["recipe"].clone();
+    let recipe = image(&["cross", "more"])["packages"].clone();
     let script = recipe["steps"][0]["run"][2].as_str().unwrap().to_string();
     let at = |said: &str| {
         script
@@ -1567,10 +1576,14 @@ fn another_architecture_is_added_before_apt_reads_its_lists() {
 }
 
 #[test]
-fn without_any_theres_no_apt_step() {
+fn without_any_whats_there_is_brought_up_to_date_and_nothing_installed() {
     let f = Features::empty();
     f.feature("tools", json!({}));
-    let recipe = image(&["tools"])["recipe"].clone();
+    let built = image(&["tools"]);
+    let script = built["packages"]["steps"][0]["run"][2].as_str().unwrap();
+    assert!(script.contains(" dist-upgrade -y"), "{script}");
+    assert!(!script.contains(" install -y"), "{script}");
+    let recipe = built["recipe"].clone();
     // Its install.sh, between trusting the builds' CA and no longer.
     assert_eq!(recipe["steps"].as_array().unwrap().len(), 3);
     assert_eq!(

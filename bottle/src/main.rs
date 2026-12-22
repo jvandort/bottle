@@ -55,6 +55,7 @@ mod store;
 mod tempdir;
 mod threads;
 mod timing;
+mod updates;
 
 use std::env;
 use std::path::PathBuf;

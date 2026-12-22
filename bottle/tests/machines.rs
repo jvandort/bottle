@@ -379,13 +379,14 @@ fn images_are_built_once_then_kept() {
         tags,
         [
             &json!("localhost/bottle/base:latest"),
+            &json!("localhost/bottle/packages:with-tools"),
             &json!("localhost/bottle/base:with-tools")
         ]
     );
     assert_eq!(builds[0]["recipe"]["pull"], "debian:trixie-slim");
     assert!(builds[0]["recipe"]["labels"].get("bottle.inputs").is_some());
     f.ok(&["new", "u"]);
-    assert_eq!(f.cli()["builds"].as_array().unwrap().len(), 2);
+    assert_eq!(f.cli()["builds"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -948,6 +949,7 @@ fn a_thread_on_a_runner_is_made_there() {
         tags,
         [
             json!("localhost/bottle/base:latest"),
+            json!("localhost/bottle/packages:with-tools"),
             json!("localhost/bottle/base:with-tools")
         ]
     );
@@ -1459,14 +1461,210 @@ fn a_change_to_a_feature_rebuilds_its_images() {
     );
     f.set("BOTTLE_FEATURES", features.display().to_string());
     f.ok(&["new", "t"]);
-    assert_eq!(builds(&f).len(), 2);
+    assert_eq!(builds(&f).len(), 3);
     let install = features.join("tools/install.sh");
     let mut script = fs::read_to_string(&install).unwrap();
     script.push_str("\necho changed\n");
     fs::write(&install, script).unwrap();
     f.ok(&["new", "u"]);
     let tags: Vec<Value> = builds(&f).iter().map(|b| b["tag"].clone()).collect();
-    assert_eq!(tags[2..], [json!("localhost/bottle/base:with-tools")]);
+    // Not its packages, which that changes nothing of.
+    assert_eq!(tags[3..], [json!("localhost/bottle/base:with-tools")]);
+}
+
+/// What the apt repositories have, the stand-in curl's: `packages` in a suite of Debian's, each a name
+/// and version.
+fn debian_has(f: &Bottle, suite: &str, packages: &[(&str, &str)]) {
+    use sha2::Digest;
+    let index: String = packages
+        .iter()
+        .map(|(name, version)| {
+            format!("Package: {name}\nArchitecture: arm64\nVersion: {version}\n\n")
+        })
+        .collect();
+    let hash: String = sha2::Sha256::digest(index.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = f.tmp.join("apt/deb.debian.org").join(suite);
+    fs::create_dir_all(dir.join("main/binary-arm64")).unwrap();
+    fs::write(dir.join("main/binary-arm64/Packages"), &index).unwrap();
+    let release = format!(
+        "SHA256:\n {hash} {} main/binary-arm64/Packages\n",
+        index.len()
+    );
+    fs::write(dir.join("InRelease"), release).unwrap();
+}
+
+/// A bottle whose images say they have sudo 1.9-1 and tini 0.19-1, from repositories that have those.
+fn with_packages() -> Bottle {
+    let mut f = Bottle::new();
+    f.set("FAKE_APT", f.tmp.join("apt").display().to_string());
+    for (suite, packages) in [
+        (
+            "debian/dists/trixie",
+            &[("sudo", "1.9-1"), ("tini", "0.19-1")][..],
+        ),
+        ("debian/dists/trixie-updates", &[]),
+        ("debian-security/dists/trixie-security", &[]),
+    ] {
+        debian_has(&f, suite, packages);
+    }
+    installed(
+        &f,
+        "ii  sudo arm64 1.9-1\nii  tini arm64 0.19-1\nrc  old arm64 1",
+    );
+    f
+}
+
+/// What dpkg-query says in the next builds.
+fn installed(f: &Bottle, packages: &str) {
+    let mut state = f.cli();
+    state["says"] = json!({"bottle.packages": packages});
+    f.set_cli(&state);
+}
+
+const SECURITY: &str = "debian-security/dists/trixie-security";
+
+#[test]
+fn packages_out_of_date_are_updated_in_their_stage_and_the_rest_built_on_it() {
+    let f = with_packages();
+    f.ok(&["new", "t"]);
+    let before = f.cli()["images"].clone();
+    // Nothing newer: nothing's built.
+    f.ok(&["new", "u"]);
+    assert_eq!(builds(&f).len(), 3);
+
+    debian_has(
+        &f,
+        SECURITY,
+        &[("sudo", "1.9-1+deb13u2"), ("not-installed", "9")],
+    );
+    installed(&f, "ii  sudo arm64 1.9-1+deb13u2\nii  tini arm64 0.19-1");
+    let out = f.with(&["new", "v"], &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let said = "Updating localhost/bottle/packages:with-tools: sudo 1.9-1 to 1.9-1+deb13u2...";
+    assert!(out.stderr.contains(said), "{}", out.stderr);
+    let made = builds(&f);
+    let tags: Vec<&Value> = made[3..].iter().map(|b| &b["tag"]).collect();
+    assert_eq!(
+        tags,
+        [
+            "localhost/bottle/packages:with-tools",
+            "localhost/bottle/base:with-tools"
+        ]
+    );
+    let recipe = &made[3]["recipe"];
+    assert_eq!(recipe["update"], "localhost/bottle/packages:with-tools");
+    assert!(recipe.get("from").is_none() && recipe.get("pull").is_none());
+    assert_eq!(
+        recipe["labels"]["bottle.updates-tried"],
+        "sudo=1.9-1+deb13u2"
+    );
+    // As many stages as there were, base's the same one, and the bottle's on the new ones.
+    let disks = |images: &Value, tag: &str| {
+        let all = images.as_array().unwrap();
+        all.iter().find(|i| i["tag"] == tag).unwrap()["disks"].clone()
+    };
+    let after = f.cli()["images"].clone();
+    let (old, new) = (
+        disks(&before, "localhost/bottle/base:with-tools"),
+        disks(&after, "localhost/bottle/base:with-tools"),
+    );
+    assert_eq!(new.as_array().unwrap().len(), old.as_array().unwrap().len());
+    assert_eq!(new[0], old[0]);
+    assert_ne!(new[1], old[1]);
+    assert_eq!(
+        new[1],
+        disks(&after, "localhost/bottle/packages:with-tools")[1]
+    );
+
+    f.ok(&["new", "w"]);
+    assert_eq!(builds(&f).len(), 5);
+}
+
+#[test]
+fn an_update_apt_holds_back_is_tried_once() {
+    let f = with_packages();
+    f.ok(&["new", "t"]);
+    debian_has(&f, SECURITY, &[("sudo", "1.9-2")]);
+    f.ok(&["new", "u"]);
+    assert_eq!(builds(&f).len(), 5); // still 1.9-1, as dpkg-query says
+    f.ok(&["new", "v"]);
+    assert_eq!(builds(&f).len(), 5);
+    debian_has(&f, SECURITY, &[("sudo", "1.9-3")]);
+    f.ok(&["new", "w"]);
+    assert_eq!(builds(&f).len(), 7);
+}
+
+#[test]
+fn an_update_that_failed_to_get_its_image_built_is_finished_by_the_next_bottle() {
+    let f = with_packages();
+    f.ok(&["new", "t"]);
+    // The packages' stage is another one, and the image isn't on it.
+    let mut state = f.cli();
+    let images = state["images"].as_array_mut().unwrap();
+    let packages = images
+        .iter_mut()
+        .find(|i| i["tag"] == "localhost/bottle/packages:with-tools")
+        .unwrap();
+    packages["disks"][1] = json!("another.ext4");
+    f.set_cli(&state);
+    f.ok(&["new", "u"]);
+    let made = builds(&f);
+    assert_eq!(made.len(), 4);
+    assert_eq!(made[3]["tag"], "localhost/bottle/base:with-tools");
+}
+
+#[test]
+fn an_index_is_fetched_once_and_a_repository_that_doesnt_answer_is_said() {
+    let f = with_packages();
+    f.ok(&["new", "t"]); // builds, and doesn't need to know
+    f.ok(&["new", "u"]);
+    let log = f.tmp.join("apt/asked");
+    fs::write(&log, "").unwrap();
+    f.ok(&["new", "v"]);
+    let asked = fs::read_to_string(&log).unwrap();
+    assert_eq!(asked.lines().count(), 3, "{asked}");
+    assert!(
+        asked.lines().all(|l| l.starts_with("304 https://")),
+        "{asked}"
+    );
+
+    // Offline: the bottle's made from the image there is.
+    fs::rename(f.tmp.join("apt/deb.debian.org"), f.tmp.join("apt/gone")).unwrap();
+    let out = f.with(&["new", "w"], &[]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("couldn't check for newer packages") && out.stderr.contains("404"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(builds(&f).len(), 3);
+}
+
+#[test]
+fn a_bottle_without_features_has_its_base_updated() {
+    // A sidecar, given none.
+    let mut f = with_packages();
+    let box_ = f.add_runner("box");
+    let mut state = box_.cli();
+    state["says"] = f.cli()["says"].clone();
+    fs::create_dir_all(box_.state_path().parent().unwrap()).unwrap();
+    fs::write(box_.state_path(), state.to_string()).unwrap();
+    f.ok(&["new", "t"]);
+    f.ok(&["sidecar", "configure", "t", "--runner", "box"]);
+    let again = || {
+        f.ok(&["pause", "t"]);
+        f.ok(&["claude", "t"]);
+        box_.cli()["builds"].as_array().unwrap().clone()
+    };
+    assert_eq!(again().len(), 1);
+    debian_has(&f, SECURITY, &[("sudo", "1.9-2")]);
+    let made = again();
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[1]["tag"], "localhost/bottle/base:latest");
+    assert_eq!(made[1]["recipe"]["update"], "localhost/bottle/base:latest");
 }
 
 /// The test repo's own feature, `definition` with an install.sh, committed on its branch.
@@ -1522,12 +1720,16 @@ fn a_repos_own_feature_is_in_its_bottles_image_with_what_it_needs() {
         "{recorded}"
     );
     let steps = recipe["steps"].as_array().unwrap();
+    let packages = &builds(&f)[1]["recipe"];
+    for label in ["bottle.features", "bottle.repo", "bottle.repo-feature"] {
+        assert_eq!(packages["labels"][label], recipe["labels"][label]);
+    }
     assert!(
-        steps[0]["run"][2]
+        packages["steps"][0]["run"][2]
             .as_str()
             .unwrap()
             .contains("dpkg --add-architecture amd64"),
-        "{recipe}"
+        "{packages}"
     );
     // The last but for what no longer trusts the builds' CA.
     assert_eq!(steps[steps.len() - 2]["cwd"], "/run/bottle-build/repo");
@@ -1564,7 +1766,8 @@ fn a_repos_feature_is_rebuilt_when_it_changes_and_not_when_the_repo_does() {
     );
     f.ok(&["new", "v"]);
     let after = builds(&f);
-    assert_eq!(after.len(), before + 1);
+    // Its packages, and the rest of it.
+    assert_eq!(after.len(), before + 2);
     assert_eq!(after.last().unwrap()["tag"], builds(&f)[before - 1]["tag"]);
 }
 
@@ -1794,11 +1997,12 @@ fn stale_images_are_forgotten_and_whats_current_or_someone_elses_kept() {
         left,
         [
             "localhost/bottle/base:latest",
+            "localhost/bottle/packages:with-tools",
             "localhost/bottle/base:with-tools",
             "elsewhere/image:latest"
         ]
     );
-    assert_eq!(f.cli()["images"][1]["labels"]["bottle.inputs"], current);
+    assert_eq!(f.cli()["images"][2]["labels"]["bottle.inputs"], current);
     assert_eq!(
         f.cli()["calls"].as_array().unwrap().last().unwrap(),
         &json!(["gc"])

@@ -116,6 +116,12 @@ pub(super) fn make_bottle(
     thread: &Thread,
     restored: &[String],
 ) -> Result<(), String> {
+    // Its answers come while the rest is worked out.
+    crate::builds::ask_for_updates(&if thread.broker {
+        broker::spec().features
+    } else {
+        repo.spec()?.unwrap_or_else(default_spec).features
+    });
     if thread.broker {
         repo.remember()?;
         let (mounts_, checkouts) = mounts(repo, thread)?;

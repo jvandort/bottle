@@ -160,6 +160,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "libc",
+ "lzma-rust2",
  "ratatui",
  "rcgen",
  "rustix",
@@ -1070,6 +1071,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 dependencies = [
  "hashbrown",
+]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

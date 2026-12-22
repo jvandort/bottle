@@ -523,6 +523,16 @@ the base underneath) have changed since is stale: the next bottle rebuilds it,
 and after any build bottle deletes its stale images that no bottle uses. Each
 runner keeps its own images, built for its own CPU.
 
+An image's packages are kept up to date too. Before a new or resumed thread gets
+its bottle, bottle asks the image's apt repositories whether they have newer
+versions of what's installed, which takes a few tenths of a second. If they do, it says which, and apt
+updates them. The packages are a layer of their own, which is updated in a
+copy that takes its place, and the features' `install.sh` scripts run again on
+top. Bottles there already keep the image they were made from. If a repository
+can't be reached, as when you're offline, bottle says so and uses the image it
+has. An update that apt holds back isn't tried again until there's a newer
+version.
+
 Features, in the [Dev Container feature](https://containers.dev/implementors/features/)
 format (a `devcontainer-feature.json` per directory, and an `install.sh` for
 what it needs beyond what it declares):

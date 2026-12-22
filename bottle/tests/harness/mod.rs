@@ -1,5 +1,5 @@
 //! What bottle's user-facing tests share: bottle, run as a person runs it, in a directory of its
-//! own, against stand-ins for what it runs (bottle-standin: bottle-vm, ssh, macOS's `security`),
+//! own, against stand-ins for what it runs (bottle-standin: bottle-vm, curl, ssh, macOS's `security`),
 //! and the files bottle keeps, read as they are, without bottle's own code.
 //!
 //! Each test's [`Bottle`] has its own temporary directory with a repo in it to work in, its own
@@ -177,7 +177,7 @@ impl Bottle {
         let tmp = made.canonicalize().unwrap();
         let bin = tmp.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        for name in ["bottle-vm", "security"] {
+        for name in ["bottle-vm", "curl", "security"] {
             std::os::unix::fs::symlink(standin(), bin.join(name)).unwrap();
         }
         let home = tmp.join("bottle-home");

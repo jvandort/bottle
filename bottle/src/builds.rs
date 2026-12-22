@@ -4,8 +4,12 @@
 //!
 //! An image is stages: ext4 disks, each what one build wrote on top of the stages below it, stacked
 //! by overlayfs when a machine boots (see bottle-vm's build). Machines on the same stages share
-//! them, and the host's cache of them: every bottle's image is Debian's stage, base's on it, and its
-//! features' on that.
+//! them, and the host's cache of them: every bottle's image is Debian's stage, base's on it, its
+//! features' packages on that, and the rest of its features on them.
+//!
+//! Before a bottle is made, its image's apt repositories are asked whether they have newer packages
+//! than it has (updates.rs). If so, apt updates the packages' stage, in a copy that takes its tag's
+//! place, and the stage on it is built again.
 //!
 //! A build is a recipe on a registry's image (pull: its reference) or on one of bottle's built here
 //! (from: its tag): steps run in a VM, a directory of this repo mounted read-only where they run,
@@ -30,6 +34,7 @@ use crate::features::repo::RepoFeature;
 use crate::features::{self, Feature};
 use crate::images::{self, REPOSITORY};
 use crate::runners::Runner;
+use crate::updates;
 
 /// Every image bottle builds records a hash of what it was built from. An image whose inputs have
 /// changed since is stale: it's rebuilt when next needed, and deleted once no machine uses it.
@@ -48,43 +53,68 @@ fn inputs_of(features: &[Feature], repo: Option<&str>) -> Result<String, String>
     };
     Ok(match repo {
         None => shipped,
-        Some(tree) => {
-            use sha2::{Digest, Sha256};
-            let digest = Sha256::digest(format!("{shipped}\0{}\0{tree}", features::repo::ID));
-            digest.iter().map(|b| format!("{b:02x}")).collect()
-        }
+        Some(tree) => with_repo(&shipped, tree),
     })
 }
 
+/// The hash `shipped`, of what bottle ships, with a repo's feature's directory's.
+fn with_repo(shipped: &str, tree: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{shipped}\0{}\0{tree}", features::repo::ID));
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the packages of an image with `features` are built from, and with a repo's feature, its
+/// directory (`repo`) too, whatever of it changed.
+fn packages_inputs(features: &[Feature], repo: Option<&str>) -> Result<String, String> {
+    let shipped = images::packages_hash(features)?;
+    Ok(match repo {
+        None => shipped,
+        Some(tree) => with_repo(&shipped, tree),
+    })
+}
+
+/// Asks the apt repositories of an image with the features in `specs` what they have, without
+/// waiting: ensure_built will want to know. For as soon as a bottle is asked for. What's wrong with a
+/// spec is ensure_built's to say.
+pub fn ask_for_updates(specs: &[String]) {
+    if let Ok(features) = features::resolve(specs) {
+        updates::ask(&images::apt_repositories(&features));
+    }
+}
+
 /// Build the base image with the features in `specs`, and `repo`'s feature if it has one, on
-/// `runner`, and the base image under it, if missing or stale there; return its tag.
+/// `runner`, and what's under it, if missing or stale there, or if its packages are out of date;
+/// return its tag.
 pub fn ensure_built(
     specs: &[String],
     repo: Option<&RepoFeature>,
     runner: &Runner,
 ) -> Result<String, String> {
     let features = features::resolve(specs)?;
-    let tag = images::image_tag(&features, repo.map(|r| r.repo.as_str()));
+    let key = repo.map(|r| r.repo.as_str());
+    let tree = repo.map(|r| r.tree.as_str());
+    let tag = images::image_tag(&features, key);
     let mut built = ensure_base(runner)?;
-    if !features.is_empty() || repo.is_some() {
-        let inputs = inputs_of(&features, repo.map(|r| r.tree.as_str()))?;
-        if !is_current(&tag, &inputs, &runner.cli)? {
-            crate::log::say!("images", "Building {tag}{}...", place(runner));
-            match repo {
-                None => {
-                    let recipe = images::image(&features)?;
-                    build_recipe(&features::dir(), &tag, &inputs, &recipe, &runner.cli)?;
-                }
-                Some(found) => {
-                    // The features bottle ships and the repo's, in one directory to mount.
-                    features::repo::free(&features::dir())?;
-                    let context = Staged::new()?;
-                    copy_into(&features::dir(), context.path())?;
-                    let feature = found.extract(context.path())?;
-                    let recipe = images::image_with(&features, Some((&feature, found)))?;
-                    build_recipe(context.path(), &tag, &inputs, &recipe, &runner.cli)?;
-                }
-            }
+    if features.is_empty() && repo.is_none() {
+        // Fresh, if it was just built.
+        built = built || update(&tag, &features, runner)?;
+    } else {
+        let packages = images::packages_tag(&features, key);
+        let inputs = packages_inputs(&features, tree)?;
+        if !is_current(&packages, &inputs, &runner.cli)? {
+            build_with(&packages, &inputs, repo, runner, |repo| {
+                images::packages_with(&features, repo)
+            })?;
+            built = true;
+        } else {
+            built = update(&packages, &features, runner)? || built;
+        }
+        let inputs = inputs_of(&features, tree)?;
+        if !is_current(&tag, &inputs, &runner.cli)? || !is_on(&tag, &packages, &runner.cli)? {
+            build_with(&tag, &inputs, repo, runner, |repo| {
+                images::image_with(&features, repo)
+            })?;
             built = true;
         }
     }
@@ -94,6 +124,89 @@ pub fn ensure_built(
         }
     }
     Ok(tag)
+}
+
+/// Build `tag` from the recipe `recipe` makes of the repo's feature, if there's one, extracted.
+fn build_with(
+    tag: &str,
+    inputs: &str,
+    repo: Option<&RepoFeature>,
+    runner: &Runner,
+    recipe: impl FnOnce(Option<(&Feature, &RepoFeature)>) -> Result<Recipe, String>,
+) -> Result<(), String> {
+    crate::log::say!("images", "Building {tag}{}...", place(runner));
+    match repo {
+        None => {
+            build_recipe(&features::dir(), tag, inputs, &recipe(None)?, &runner.cli)?;
+        }
+        Some(found) => {
+            // The features bottle ships and the repo's, in one directory to mount.
+            features::repo::free(&features::dir())?;
+            let context = Staged::new()?;
+            copy_into(&features::dir(), context.path())?;
+            let feature = found.extract(context.path())?;
+            let recipe = recipe(Some((&feature, found)))?;
+            build_recipe(context.path(), tag, inputs, &recipe, &runner.cli)?;
+        }
+    }
+    Ok(())
+}
+
+/// Bring the packages of `tag` (base's image, or the packages of `features`) up to date on `runner`,
+/// if its repositories have newer ones than it has: whether they did. If one can't be asked, that's
+/// said, and what the image has from it is what there is.
+fn update(tag: &str, features: &[Feature], runner: &Runner) -> Result<bool, String> {
+    let labels = built_labels(tag, &runner.cli)?.unwrap_or_default();
+    let label = |name: &str| labels.get(name).map(String::as_str).unwrap_or_default();
+    let found = updates::found(
+        label(images::PACKAGES_LABEL),
+        label(images::TRIED_LABEL),
+        &images::apt_repositories(features),
+    );
+    if !found.unanswered.is_empty() {
+        crate::log::say!(
+            "images",
+            "bottle: couldn't check for newer packages: {}",
+            found.unanswered.join("; ")
+        );
+    }
+    if found.updates.is_empty() {
+        return Ok(false);
+    }
+    let said: Vec<String> = found
+        .updates
+        .iter()
+        .map(|u| format!("{} {} to {}", u.name, u.from, u.to))
+        .collect();
+    crate::log::say!(
+        "images",
+        "Updating {tag}{}: {}...",
+        place(runner),
+        said.join(", ")
+    );
+    let tried: Vec<String> = found.updates.iter().map(updates::Update::tried).collect();
+    let recipe = images::update(tag, features, &tried.join(" "));
+    build_recipe(
+        &features::dir(),
+        tag,
+        label(INPUTS_LABEL),
+        &recipe,
+        &runner.cli,
+    )?;
+    Ok(true)
+}
+
+/// Whether the image `tag` is built on `below` as it is now, not as it was before an update.
+fn is_on(tag: &str, below: &str, cli: &Cli) -> Result<bool, String> {
+    let images = images_of(cli)?;
+    let disks = |tag: &str| {
+        let image = images.iter().find(|i| i.tag == tag);
+        image.map(|i| i.disks.as_slice()).unwrap_or_default()
+    };
+    Ok(match disks(tag) {
+        [under @ .., _] => !under.is_empty() && under == disks(below),
+        [] => false,
+    })
 }
 
 fn place(runner: &Runner) -> String {
@@ -139,9 +252,11 @@ pub fn remove_stale(runner: &Runner) -> Result<Vec<String>, String> {
 /// image's, so only a build replaces it (in its tag's place). One for a repo bottle no longer knows
 /// goes.
 fn expected_inputs(tag: &str, labels: &BTreeMap<String, String>) -> Option<String> {
-    if !tag.starts_with(&format!("{REPOSITORY}/{BASE}:")) {
+    let packages = tag.starts_with(&format!("{REPOSITORY}/{}:", images::PACKAGES));
+    if !packages && !tag.starts_with(&format!("{REPOSITORY}/{BASE}:")) {
         return None;
     }
+    let inputs_of = if packages { packages_inputs } else { inputs_of };
     if let Some(repo) = labels.get(images::REPO_LABEL) {
         if !crate::repos::known().iter().any(|r| r.key() == *repo) {
             return None;
@@ -190,10 +305,13 @@ fn build_recipe(
     recipe: &Recipe,
     cli: &Cli,
 ) -> Result<PathBuf, String> {
-    match (&recipe.pull, &recipe.from) {
+    match (
+        &recipe.pull,
+        recipe.from.as_ref().or(recipe.update.as_ref()),
+    ) {
         (Some(pull), _) => crate::log::say!("images", "Pulling {pull}..."),
         (None, from) => {
-            let from = from.as_deref().unwrap_or_default();
+            let from = from.map(String::as_str).unwrap_or_default();
             if built_labels(from, cli)?.is_none() {
                 return Err(format!("{from} isn't built"));
             }

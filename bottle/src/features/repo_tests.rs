@@ -213,9 +213,10 @@ fn it_needs_no_install_sh_when_apt_does_all_it_needs() {
     let into = Dir::new();
     let feature = found.extract(into.path()).unwrap();
     let recipe = images::image_with(&[], Some((&feature, &found))).unwrap();
+    // Nothing's run in its directory.
+    assert_eq!(recipe.steps, []);
+    let recipe = images::packages_with(&[], Some((&feature, &found))).unwrap();
     let steps = serde_json::to_value(&recipe.steps).unwrap();
-    // The apt step, and nothing run in its directory.
-    assert_eq!(steps.as_array().unwrap().len(), 1, "{steps}");
     assert!(
         steps[0]["run"][2].as_str().unwrap().contains(" jq"),
         "{steps}"
@@ -328,10 +329,13 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
     assert_eq!(recipe.labels[images::FEATURES_LABEL], "cc rust");
     assert_eq!(recipe.labels[images::REPO_LABEL], "r-1234");
     assert_eq!(recipe.labels[images::REPO_FEATURE_LABEL], found.tree);
-    let steps = serde_json::to_value(&recipe.steps).unwrap();
+    let packages = images::packages_with(&features, Some((&feature, &found))).unwrap();
+    assert_eq!(packages.labels, recipe.labels);
+    let steps = serde_json::to_value(&packages.steps).unwrap();
     let script = steps[0]["run"][2].as_str().unwrap();
     assert!(script.contains("dpkg --add-architecture amd64"), "{script}");
     assert!(script.contains("musl-dev:amd64"), "{script}");
+    let steps = serde_json::to_value(&recipe.steps).unwrap();
     // But for what no longer trusts the builds' CA.
     let last = steps.as_array().unwrap().iter().rev().nth(1).unwrap();
     assert_eq!(last["cwd"], format!("{}/{ID}", images::MOUNT));

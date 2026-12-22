@@ -1,8 +1,12 @@
-//! What builds a bottle's image: Debian, then the base feature (the bottle contract), then a
-//! bottle's features, each a stage bottle-vm builds from a recipe (bottle_disk::build::Recipe):
-//! a step for what the features install with apt, all at once, then each feature's install.sh, run
-//! in its own directory, the features directory mounted read-only in the build, then its
-//! containerEnv. Every image records what it was built from (its inputs, a hash), so one whose
+//! What builds a bottle's image: Debian, then the base feature (the bottle contract), then what a
+//! bottle's features install with apt, all at once, then the rest of them, each a stage bottle-vm
+//! builds from a recipe (bottle_disk::build::Recipe). The rest is each feature's install.sh, run in
+//! its own directory, the features directory mounted read-only in the build, then its
+//! containerEnv.
+//!
+//! The packages are a stage of their own so apt can update them where they are (`update`), in a copy
+//! of it, when a repository has newer ones, and the scripts then run again on that. It records what's
+//! installed, for updates.rs to compare. Every image records what it was built from (its inputs, a hash), so one whose
 //! inputs have changed is rebuilt when next needed; builds.rs builds them.
 //!
 //! What's kept of what bottles download (the HTTP cache bottle-vm keeps): the hosts features name,
@@ -31,6 +35,8 @@ pub const ENTRYPOINT: [&str; 4] = [
     "/usr/local/bin/bottle-entrypoint",
 ];
 pub const CMD: [&str; 3] = ["/usr/sbin/sshd", "-D", "-e"];
+/// What the images of features' packages are called, in REPOSITORY.
+pub const PACKAGES: &str = "packages";
 /// What bottle's images are called.
 pub const REPOSITORY: &str = "localhost/bottle";
 /// Where a build's directory is in its VM.
@@ -67,6 +73,10 @@ pub const FEATURES_LABEL: &str = "bottle.features";
 pub const REPO_LABEL: &str = "bottle.repo";
 /// The label an image with a repo's feature records it in: git's id for its directory.
 pub const REPO_FEATURE_LABEL: &str = "bottle.repo-feature";
+/// The label every image has its packages in, as dpkg-query lists them (see `record`).
+pub const PACKAGES_LABEL: &str = "bottle.packages";
+/// The label an image that was updated has what for in (updates::Update::tried).
+pub const TRIED_LABEL: &str = "bottle.updates-tried";
 /// Who the container's user is, as a feature's install.sh is told.
 const REMOTE_USER: &str = "genie";
 
@@ -167,12 +177,21 @@ pub fn image_tag(features: &[Feature], repo: Option<&str>) -> String {
     format!("{REPOSITORY}/{BASE}:with-{}", parts.join("."))
 }
 
-/// What the base image is built from: Debian's reference, what it runs, and the base feature's
-/// directory.
+/// The tag of the packages of the image `image_tag` names, for a bottle with features: the stage
+/// it's built on.
+pub fn packages_tag(features: &[Feature], repo: Option<&str>) -> String {
+    let image = image_tag(features, repo);
+    let name = image.rsplit_once(':').map_or("", |(_, name)| name);
+    format!("{REPOSITORY}/{PACKAGES}:{name}")
+}
+
+/// What the base image is built from: Debian's reference, what it runs, the base feature's
+/// directory, and how its packages are installed.
 pub fn base_inputs() -> Result<String> {
     let mut digest = Sha256::new();
     digest.update(json!([DEBIAN, ENTRYPOINT, CMD]).to_string().as_bytes());
     digest.update(tree_hash(&features::dir().join(BASE))?.as_bytes());
+    digest.update(packages_script(&[features::load(BASE)?])?.as_bytes());
     Ok(hex(&digest.finalize()))
 }
 
@@ -187,6 +206,21 @@ pub fn inputs_hash(features: &[Feature]) -> Result<String> {
     Ok(hex(&digest.finalize()))
 }
 
+/// What the packages of `features` are built from: base's inputs, and what's installed how, with the
+/// repositories' keys. Not the features' directories, so an install.sh that changes changes nothing
+/// here.
+pub fn packages_hash(features: &[Feature]) -> Result<String> {
+    let mut digest = Sha256::new();
+    digest.update(base_inputs()?.as_bytes());
+    digest.update(packages_script(features)?.as_bytes());
+    for (f, r) in repositories(features) {
+        let key = f.path.join(&r.key);
+        let key = fs::read(&key).map_err(|e| format!("{}: {e}", key.display()))?;
+        digest.update(Sha256::digest(key));
+    }
+    Ok(hex(&digest.finalize()))
+}
+
 fn step_env() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("HOME".into(), "/root".into()),
@@ -194,19 +228,19 @@ fn step_env() -> BTreeMap<String, String> {
     ])
 }
 
-/// What installs `features`, in order: what they install with apt, together; then each one's
-/// install.sh, in its own directory; then its containerEnv, mirrored to /etc/environment, which is
-/// all SSH sessions see.
-fn steps(features: &[Feature]) -> Result<Vec<Step>> {
-    let mut steps = Vec::new();
-    let repositories: Vec<(String, &Repository)> = features
+/// `features`' apt repositories, each with whose it is.
+fn repositories(features: &[Feature]) -> Vec<(&Feature, &Repository)> {
+    features
         .iter()
-        .flat_map(|f| {
-            f.apt
-                .repositories
-                .iter()
-                .map(move |r| (format!("{MOUNT}/{}/{}", f.id, r.key), r))
-        })
+        .flat_map(|f| f.apt.repositories.iter().map(move |r| (f, r)))
+        .collect()
+}
+
+/// What installs what `features` install with apt, together, once everything there is up to date.
+fn packages_script(features: &[Feature]) -> Result<String> {
+    let repositories: Vec<(String, &Repository)> = repositories(features)
+        .into_iter()
+        .map(|(f, r)| (format!("{MOUNT}/{}/{}", f.id, r.key), r))
         .collect();
     let mut architectures: Vec<String> = Vec::new();
     for a in features.iter().flat_map(|f| &f.apt.architectures) {
@@ -222,30 +256,42 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
             }
         }
     }
-    if !repositories.is_empty() || !packages.is_empty() {
-        let mut env = step_env();
-        env.insert(BUILD_CA.into(), "".into());
-        steps.push(Step::Run {
-            run: vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                install_script(&repositories, &architectures, &packages),
-            ],
-            env,
-            cwd: None,
-        });
+    Ok(install_script(&repositories, &architectures, &packages))
+}
+
+/// A step that runs `script`, given the certificate of the builds' caching CA.
+fn trusting(script: &str) -> Step {
+    let mut env = step_env();
+    env.insert(BUILD_CA.into(), "".into());
+    Step::Run {
+        run: ["/bin/sh", "-c", script].map(String::from).to_vec(),
+        env,
+        cwd: None,
     }
+}
+
+/// Records the packages installed, and at which versions, in the image's PACKAGES_LABEL: "ii", its
+/// name, architecture and version a line for each that's installed whole.
+fn record() -> Step {
+    let format = "${db:Status-Abbrev} ${Package} ${Architecture} ${Version}\\n";
+    Step::Label {
+        label: PACKAGES_LABEL.into(),
+        run: ["dpkg-query", "-W", "-f", format]
+            .map(String::from)
+            .to_vec(),
+    }
+}
+
+/// What installs `features` but for what they install with apt, in order: each one's install.sh, in
+/// its own directory; then its containerEnv, mirrored to /etc/environment, which is all SSH
+/// sessions see.
+fn steps(features: &[Feature]) -> Result<Vec<Step>> {
+    let mut steps = Vec::new();
     let shell =
         |script: &str| -> Vec<String> { ["/bin/sh", "-c", script].map(String::from).to_vec() };
     let scripts = features.iter().any(|f| f.path.join("install.sh").exists());
     if scripts {
-        let mut env = step_env();
-        env.insert(BUILD_CA.into(), "".into());
-        steps.push(Step::Run {
-            run: shell(TRUST_BUILD_CA),
-            env,
-            cwd: None,
-        });
+        steps.push(trusting(TRUST_BUILD_CA));
     }
     for f in features {
         let mut env = step_env();
@@ -299,26 +345,82 @@ fn steps(features: &[Feature]) -> Result<Vec<Step>> {
 
 /// What builds the base image (tagged `tag(BASE)`, built from `base_inputs()`).
 pub fn base() -> Result<Recipe> {
-    let base = features::load(BASE)?;
+    let base = [features::load(BASE)?];
+    let mut all = vec![trusting(&packages_script(&base)?), record()];
+    all.extend(steps(&base)?);
     Ok(Recipe {
         pull: Some(DEBIAN.into()),
         entrypoint: Some(ENTRYPOINT.map(String::from).to_vec()),
         cmd: Some(CMD.map(String::from).to_vec()),
-        steps: steps(std::slice::from_ref(&base))?,
+        steps: all,
         ..Recipe::default()
     })
 }
 
-/// What builds the base image with `features` (tagged `image_tag(features)`, built from
-/// `inputs_hash(features)`).
-pub fn image(features: &[Feature]) -> Result<Recipe> {
-    image_with(features, None)
+/// What builds the packages of `features`, and of a repo's (`repo`, as image_with has it), on the base
+/// image (tagged `packages_tag`, built from `packages_hash`).
+pub fn packages_with(
+    features: &[Feature],
+    repo: Option<(&Feature, &RepoFeature)>,
+) -> Result<Recipe> {
+    let (all, labels) = labelled(features, repo);
+    Ok(Recipe {
+        from: Some(tag(BASE)),
+        steps: vec![trusting(&packages_script(&all)?), record()],
+        labels,
+        ..Recipe::default()
+    })
 }
 
-/// image, with a repo's feature (`repo`, extracted, as `found` says it) installed after the rest.
-/// Its labels say which repo's, and its tree, apart from the features bottle ships, which the
-/// features label lists alone (see builds::remove_stale).
+/// What updates the packages of `image` (a tag: base's, or some `packages_tag`'s), whose features are
+/// `features`: a copy of its last stage, where apt brings everything up to date. `tried` is what
+/// for, recorded, so what apt holds back isn't tried again until there's a newer one.
+pub fn update(image: &str, features: &[Feature], tried: &str) -> Recipe {
+    let theirs: Vec<Repository> = repositories(features)
+        .into_iter()
+        .map(|(_, r)| r.clone())
+        .collect();
+    Recipe {
+        update: Some(image.into()),
+        steps: vec![trusting(&update_script(&theirs)), record()],
+        labels: BTreeMap::from([(TRIED_LABEL.into(), tried.into())]),
+        ..Recipe::default()
+    }
+}
+
+/// The apt repositories of an image with `features`: Debian's and theirs.
+pub fn apt_repositories(features: &[Feature]) -> Vec<Repository> {
+    let mut all = debian();
+    for (_, r) in repositories(features) {
+        if !all.contains(r) {
+            all.push(r.clone());
+        }
+    }
+    all
+}
+
+/// What builds the base image with `features` (tagged `image_tag(features)`, built from
+/// `inputs_hash(features)`) on their packages. With a repo's feature (`repo`, extracted, as `found`
+/// says it) installed after the rest. Its labels say which repo's, and its tree, apart from the
+/// features bottle ships, which the features label lists alone (see builds::remove_stale).
 pub fn image_with(features: &[Feature], repo: Option<(&Feature, &RepoFeature)>) -> Result<Recipe> {
+    let (all, labels) = labelled(features, repo);
+    Ok(Recipe {
+        from: Some(packages_tag(
+            features,
+            repo.map(|(_, found)| found.repo.as_str()),
+        )),
+        steps: steps(&all)?,
+        labels,
+        ..Recipe::default()
+    })
+}
+
+/// `features` and the repo's, and the labels that say which they are.
+fn labelled(
+    features: &[Feature],
+    repo: Option<(&Feature, &RepoFeature)>,
+) -> (Vec<Feature>, BTreeMap<String, String>) {
     let mut specs: Vec<String> = features.iter().map(Feature::spec).collect();
     specs.sort();
     let mut labels = BTreeMap::from([(FEATURES_LABEL.into(), specs.join(" "))]);
@@ -328,12 +430,7 @@ pub fn image_with(features: &[Feature], repo: Option<(&Feature, &RepoFeature)>) 
         labels.insert(REPO_LABEL.into(), found.repo.clone());
         labels.insert(REPO_FEATURE_LABEL.into(), found.tree.clone());
     }
-    Ok(Recipe {
-        from: Some(tag(BASE)),
-        steps: steps(&all)?,
-        labels,
-        ..Recipe::default()
-    })
+    (all, labels)
 }
 
 // --- apt ------------------------------------------------------------------------
@@ -341,13 +438,14 @@ pub fn image_with(features: &[Feature], repo: Option<(&Feature, &RepoFeature)>) 
 /// Debian's repositories, as debian:trixie-slim's sources have them.
 fn debian() -> Vec<Repository> {
     [
-        "http://deb.debian.org/debian",
-        "http://deb.debian.org/debian-security",
+        ("http://deb.debian.org/debian", "trixie"),
+        ("http://deb.debian.org/debian", "trixie-updates"),
+        ("http://deb.debian.org/debian-security", "trixie-security"),
     ]
-    .map(|uri| Repository {
+    .map(|(uri, suite)| Repository {
         uri: uri.into(),
-        suite: String::new(),
-        components: vec![],
+        suite: suite.into(),
+        components: vec!["main".into()],
         key: String::new(),
     })
     .to_vec()
@@ -365,9 +463,8 @@ fn split(uri: &str) -> (&str, String, &str) {
 }
 
 /// The shell that installs `repositories` (each with where its key is in the build), adds
-/// `architectures`, then installs `packages`: each repository's key in /etc/apt/keyrings and its sources signed by it; a build's
-/// https repositories answered from bottle-vm's cache, behind the CA in $BOTTLE_BUILD_CA, which
-/// apt trusts for their hosts alone, from a file in /run that doesn't stay in the image.
+/// `architectures`, brings what's installed up to date, then installs `packages`: each repository's
+/// key in /etc/apt/keyrings and its sources signed by it.
 fn install_script(
     repositories: &[(String, &Repository)],
     architectures: &[String],
@@ -397,10 +494,39 @@ fn install_script(
             list_name(r)
         ));
     }
+    let theirs = repositories.iter().map(|(_, r)| *r);
+    lines.extend(up_to_date(theirs));
+    if !packages.is_empty() {
+        let quoted: Vec<String> = packages.iter().map(|p| crate::shell::quote(p)).collect();
+        lines.push(format!(
+            "apt-get $options install -y --no-install-recommends {}",
+            quoted.join(" ")
+        ));
+    }
+    lines.push(CLEAR.into());
+    lines.join("\n") + "\n"
+}
+
+/// The shell that brings an image with `repositories` already in its sources up to date.
+fn update_script(repositories: &[Repository]) -> String {
+    let mut lines = vec!["set -eu".to_string()];
+    lines.extend(up_to_date(repositories.iter()));
+    lines.push(CLEAR.into());
+    lines.join("\n") + "\n"
+}
+
+/// What an apt step leaves nothing of in the image.
+const CLEAR: &str = "rm -rf /var/lib/apt/lists/* /run/bottle-build-ca.pem";
+
+/// The lines that fetch what the repositories have, and bring every package up to date, a file the
+/// image changed kept. A build's https repositories (of `repositories`) are answered from bottle-vm's
+/// cache, behind the CA in $BOTTLE_BUILD_CA, which apt trusts for their hosts alone, from a file in
+/// /run that doesn't stay in the image.
+fn up_to_date<'a>(repositories: impl Iterator<Item = &'a Repository>) -> Vec<String> {
+    let mut lines = Vec::new();
     let mut https: Vec<String> = repositories
-        .iter()
-        .filter(|(_, r)| split(&r.uri).0 == "https")
-        .map(|(_, r)| split(&r.uri).1)
+        .filter(|r| split(&r.uri).0 == "https")
+        .map(|r| split(&r.uri).1)
         .collect();
     https.sort();
     https.dedup();
@@ -415,13 +541,11 @@ fn install_script(
     lines.push("fi".into());
     lines.push("# shellcheck disable=SC2086 # word splitting is intended".into());
     lines.push("apt-get $options update".into());
-    let quoted: Vec<String> = packages.iter().map(|p| crate::shell::quote(p)).collect();
-    lines.push(format!(
-        "apt-get $options install -y --no-install-recommends {}",
-        quoted.join(" ")
-    ));
-    lines.push("rm -rf /var/lib/apt/lists/* /run/bottle-build-ca.pem".into());
-    lines.join("\n") + "\n"
+    lines.push(
+        "apt-get $options -o Dpkg::Options::=--force-confold dist-upgrade -y --no-install-recommends"
+            .into(),
+    );
+    lines
 }
 
 /// A repository's sources' file name: its host and path, as a name.
@@ -457,6 +581,7 @@ fn apt_cached(repositories: &[Repository]) -> Vec<Cached> {
         };
         let include = format!("{}/*.deb", path.trim_end_matches('/'));
         match merged.iter_mut().find(|(h, p, _)| *h == host && *p == port) {
+            Some((_, _, includes)) if includes.contains(&include) => {}
             Some((_, _, includes)) => includes.push(include),
             None => merged.push((host, port, vec![include])),
         }
@@ -572,10 +697,11 @@ mod tests {
         assert!(steps[0]["run"][2].as_str().unwrap().contains(
             "install -y --no-install-recommends ca-certificates git openssh-server sudo tini"
         ));
-        assert_eq!(steps[1]["run"], json!(["/bin/sh", "-c", TRUST_BUILD_CA]));
-        assert_eq!(steps[1]["env"][BUILD_CA], "");
+        assert_eq!(steps[1]["label"], PACKAGES_LABEL);
+        assert_eq!(steps[2]["run"], json!(["/bin/sh", "-c", TRUST_BUILD_CA]));
+        assert_eq!(steps[2]["env"][BUILD_CA], "");
         assert_eq!(
-            steps[2]["run"],
+            steps[3]["run"],
             json!([
                 "/bin/sh",
                 "-c",
@@ -585,7 +711,7 @@ mod tests {
                 "./install.sh"
             ])
         );
-        assert_eq!(steps[3]["env"]["LANG"], "C.UTF-8");
+        assert_eq!(steps[4]["env"]["LANG"], "C.UTF-8");
         assert_eq!(
             steps.last().unwrap()["run"],
             json!(["/bin/sh", "-c", DISTRUST_BUILD_CA])

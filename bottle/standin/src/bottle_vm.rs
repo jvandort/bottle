@@ -15,7 +15,8 @@
 //! shpool is pretended, its sessions kept in the state (a session in a machine's "exited" is one
 //! whose program has, which shpool lists all the same), as is an event sent to its agent (event).
 //! Anything else runs, its paths in the machine made its directory's. An image build records its
-//! recipe and policy, and the image is then built, with the recipe's labels.
+//! recipe and policy, and the image is then built, with the recipe's labels, on the disks of the one
+//! it's from. What a label step's command says is in the state's `says`, by the label.
 //!
 //! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-vm would: create,
 //! configure, start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
@@ -262,13 +263,43 @@ pub fn main(args: Vec<String>) -> ExitCode {
             };
             eprintln!("installing {tag}");
             let mut state = State::open();
+            // What a recipe's label steps' commands say, by their labels: the test's, else nothing.
+            let mut says = state.value["says"].clone();
+            if !says.is_object() {
+                says = json!({"bottle.packages": ""});
+            }
             let builds = state.value["builds"].as_array_mut().unwrap();
             builds.push(json!({"tag": tag, "recipe": recipe, "network": network}));
             let stage = format!("stage-{}", builds.len());
             let images = state.value["images"].as_array_mut().unwrap();
+            // On the disks of the image it's from, or updates, but for the last of those.
+            let on = |key: &str| {
+                let image = images.iter().find(|i| i["tag"] == recipe[key])?;
+                let disks = image["disks"].as_array()?.clone();
+                Some((disks, image["labels"].as_object()?.clone()))
+            };
+            let (mut disks, mut labels) = match on("update") {
+                Some((mut disks, labels)) => {
+                    disks.pop();
+                    (disks, labels)
+                }
+                None => on("from").unwrap_or_default(),
+            };
+            disks.push(json!(format!("{stage}.ext4")));
+            labels.extend(
+                recipe["labels"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            for step in recipe["steps"].as_array().into_iter().flatten() {
+                if let Some(label) = step["label"].as_str() {
+                    labels.insert(label.into(), says[label].clone());
+                }
+            }
             images.retain(|i| i["tag"] != *tag);
-            images.push(json!({"tag": tag, "stage": stage, "disks": [format!("{stage}.ext4")],
-                               "labels": recipe.get("labels").cloned().unwrap_or_else(|| json!({}))}));
+            images.push(json!({"tag": tag, "stage": stage, "disks": disks, "labels": labels}));
             state.save();
             println!("/stages/{stage}.ext4");
             ExitCode::SUCCESS

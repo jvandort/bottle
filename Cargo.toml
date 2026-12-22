@@ -19,6 +19,8 @@ bottle-formats = { path = "vm/formats" }
 bottle-net = { path = "vm/net" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
+# xz, which Debian's package indexes are, in Rust alone: read, never written.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 # The system's calls, safe: rustix's own (on Linux, without libc), where libc's would be unsafe ours.
 rustix = { version = "1.1.6", features = ["fs", "process", "pty", "termios", "mount", "system", "net", "event", "pipe", "thread", "param", "stdio"] }
 # Signals, handled safely: a flag set, or signals read from a thread, instead of handlers of ours.
