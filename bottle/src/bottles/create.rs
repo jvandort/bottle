@@ -26,13 +26,15 @@ use super::{Bottle, CONTEXT_FILE, Mount, NETWORK, ORIGIN, SshGrant, USER, load};
 
 /// A bottle to make: named `name`, from `spec`, with `mounts`, its creator's `context` for
 /// ~/BOTTLE.md, on `runner` (None: this machine), that may ssh to its `sidecar`, if it's given one;
-/// its record kept in `owner`, its creator's directory.
+/// its record kept in `owner`, its creator's directory. What's to be at the `restored` paths of its
+/// mounts is its creator's to put there, from a snapshot: nothing is checked out at them.
 #[derive(Clone, Copy)]
 pub struct Order<'a> {
     pub owner: &'a Path,
     pub name: &'a str,
     pub spec: &'a Spec,
     pub mounts: &'a [MountRequest],
+    pub restored: &'a [String],
     pub context: &'a str,
     pub runner: Option<&'a str>,
     pub sidecar: Option<&'a str>,
@@ -69,6 +71,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         name,
         spec,
         mounts,
+        restored,
         context,
         runner,
         sidecar,
@@ -122,7 +125,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         last_active: now,
     };
     let repos: Vec<Repo> = planned.into_iter().map(|(_, r)| r).collect();
-    let bottle = bring_up(known, bottle, &repos, &tag, owner)?;
+    let bottle = bring_up(known, bottle, &repos, restored, &tag, owner)?;
     let mounts: Vec<String> = bottle
         .mounts
         .iter()
@@ -234,6 +237,7 @@ pub(super) fn bring_up(
     known: &Known,
     bottle: Bottle,
     mounted: &[Repo],
+    restored: &[String],
     tag: &str,
     owner: &Path,
 ) -> Result<Bottle, String> {
@@ -258,7 +262,7 @@ pub(super) fn bring_up(
         ));
     }
     save(&bottle, Some(owner))?;
-    let mut bottle = match run_machine(known, bottle.clone(), mounted, tag) {
+    let mut bottle = match run_machine(known, bottle.clone(), mounted, restored, tag) {
         Ok(bottle) => bottle,
         Err(failure) => {
             crate::log::say!(
@@ -315,6 +319,7 @@ pub(super) fn run_machine(
     known: &Known,
     mut bottle: Bottle,
     mounted: &[Repo],
+    restored: &[String],
     tag: &str,
 ) -> Result<Bottle, String> {
     let runner = runner_of(&bottle)?;
@@ -356,7 +361,13 @@ pub(super) fn run_machine(
         verify_contract(&bottle)?;
         point_at_host(&bottle)
     })?;
-    step("Checking out its repos", || init_mounts(&bottle))?;
+    let whole = bottle.mounts.iter().all(|m| restored.contains(&m.path));
+    let checking_out = if whole {
+        "Making way for its repos"
+    } else {
+        "Checking out its repos"
+    };
+    step(checking_out, || init_mounts(&bottle, restored))?;
     for grant in &bottle.ssh {
         step("Letting it into its sidecar", || {
             let_in(known, &bottle, grant)
@@ -432,7 +443,10 @@ pub fn tracks(path: &str, branch: Option<&str>, remote: Option<&str>) -> Option<
 /// Each path is made for genie (as root: it may be anywhere), and marked a safe directory for git,
 /// whoever ends up owning it. Its branch tracks what its creator asked for (`tracks`), else
 /// nothing.
-pub(super) fn init_mounts(bottle: &Bottle) -> Result<(), String> {
+///
+/// One at a `restored` path is only made and marked: a snapshot is about to replace all that's there,
+/// `.git` too, and checking out a big repo for that takes seconds.
+pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), String> {
     let paths: Vec<String> = bottle.mounts.iter().map(|m| q(&m.path)).collect();
     let paths = paths.join(" ");
     if !paths.is_empty() {
@@ -448,6 +462,9 @@ pub(super) fn init_mounts(bottle: &Bottle) -> Result<(), String> {
     for mount in &bottle.mounts {
         let (path, commit) = (q(&mount.path), q(&mount.commit));
         script.push(format!("git config --global --add safe.directory {path}"));
+        if restored.contains(&mount.path) {
+            continue;
+        }
         let point_head = match &mount.branch {
             Some(branch) => {
                 let branch = q(branch);

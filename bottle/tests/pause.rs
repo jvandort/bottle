@@ -148,6 +148,35 @@ fn a_pause_and_resume_keep_everything_but_processes() {
     );
 }
 
+/// The snapshot replaces all of a checkout, so a resume makes none for it to replace.
+#[test]
+fn a_resume_checks_out_only_what_its_snapshot_lacks() {
+    let f = started();
+    let scripts = |f: &Bottle| -> String {
+        f.ran("fix-it")
+            .iter()
+            .map(|argv| argv.join(" "))
+            .filter(|s| s.contains("safe.directory"))
+            .collect()
+    };
+    for path in ["/workspace", "/notes"] {
+        assert!(scripts(&f).contains(&format!("git -C {path} reset -q --hard")));
+    }
+    f.ok(&["pause", "fix-it"]);
+    f.set_cli(&{
+        let mut cli = f.cli();
+        cli["execs"] = json!([]);
+        cli
+    });
+    fs::remove_file(slot(&f).join(NOTES_ARCHIVE)).unwrap();
+    f.ok(&["claude", "fix-it"]);
+    let made = scripts(&f);
+    assert!(made.contains("safe.directory /workspace"), "{made}");
+    assert!(!made.contains("git -C /workspace"), "{made}");
+    assert!(made.contains("git -C /notes reset -q --hard"), "{made}");
+    assert_eq!(status(&f, &f.workspace("fix-it")), Vec::<String>::new());
+}
+
 /// `git status --porcelain` in `dir`, unstripped: its first column counts.
 fn status(f: &Bottle, dir: &std::path::Path) -> Vec<String> {
     let out = Command::new("git")
@@ -429,7 +458,7 @@ fn a_resume_says_what_its_doing_and_where_its_time_went() {
         "Telling bottle serve of it",
         "Starting its machine",
         "Setting it up",
-        "Checking out its repos",
+        "Making way for its repos",
         "Restoring /workspace",
         "Restoring Claude's conversation",
         "Starting Claude",

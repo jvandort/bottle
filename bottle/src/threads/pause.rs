@@ -338,13 +338,18 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
     if !thread.broker {
         register_lanes(repo, thread)?; // repairs them, if they were edited meanwhile
     }
-    make_bottle(engine, repo, thread)?;
-    let restored = (|| -> Result<(), String> {
+    // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of it to
+    // restore: it's checked out afresh.
+    let restored: Vec<String> = checkouts(repo, thread)
+        .into_iter()
+        .filter(|c| slot.join(&c.archive).exists())
+        .map(|c| c.path)
+        .collect();
+    make_bottle(engine, repo, thread, &restored)?;
+    let done = (|| -> Result<(), String> {
         for checkout in checkouts(repo, thread) {
             let (path, archive) = (&checkout.path, slot.join(&checkout.archive));
-            // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of
-            // it to restore: it's checked out afresh.
-            if archive.exists() {
+            if restored.contains(path) {
                 step(&format!("Restoring {path}"), || {
                     engine.run_from_file(
                         &thread.bottle,
@@ -395,7 +400,7 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
         })?;
         Ok(())
     })();
-    if let Err(e) = restored {
+    if let Err(e) = done {
         crate::interrupt::shielded(|| {
             let _ = engine.delete(&thread.bottle);
             let _ = delete_sidecar(engine, thread);

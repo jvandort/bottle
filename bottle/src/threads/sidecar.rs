@@ -31,6 +31,7 @@ pub(super) fn make_sidecar(
         name: &thread.sidecar_bottle(),
         spec: &spec,
         mounts: repos_,
+        restored: &[],
         context: &sidecar_itself(&thread.name, &repo.name),
         runner,
         sidecar: None,

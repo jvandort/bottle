@@ -96,7 +96,7 @@ pub fn create(
     };
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
-    make_bottle(engine, repo, &thread)?;
+    make_bottle(engine, repo, &thread, &[])?;
     let registered = (|| {
         register_lanes(repo, &thread)?;
         save(repo, &thread, Vec::new())
@@ -108,8 +108,14 @@ pub fn create(
     Ok(thread)
 }
 
-/// Create the thread's bottle from the repo's spec as it is now, served the thread's lane.
-pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+/// Create the thread's bottle from the repo's spec as it is now, served the thread's lane. Nothing is
+/// checked out at the `restored` paths, which the caller restores from a snapshot.
+pub(super) fn make_bottle(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+    restored: &[String],
+) -> Result<(), String> {
     if thread.broker {
         repo.remember()?;
         let (mounts_, checkouts) = mounts(repo, thread)?;
@@ -118,6 +124,7 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
             name: &thread.bottle,
             spec: &engine::validate_spec(&broker::spec())?,
             mounts: &mounts_,
+            restored,
             context: &(broker::CONTEXT.to_string() + &durable(&checkouts)),
             runner: None,
             sidecar: None,
@@ -181,6 +188,7 @@ pub(super) fn make_bottle(engine: &Engine, repo: &Repo, thread: &Thread) -> Resu
             name: &thread.bottle,
             spec: &labelled,
             mounts: &repos_,
+            restored,
             context: &advice(&thread.name, &repo.name, &checkouts, &told),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
