@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 bottle-formats.workspace = true
 flate2.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -15,7 +16,6 @@ tar.workspace = true
 
 [dev-dependencies]
 bottle-agent-client.workspace = true
-rustix.workspace = true
 flate2.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

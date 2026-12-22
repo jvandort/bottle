@@ -17,6 +17,12 @@ pub struct Recipe {
     /// `pull`). Once bottle-vm has it, always the stage's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// An image to update, a tag or a stage's name as `from` is, instead of `pull` and `from`: the
+    /// steps run on a copy of its last stage, which the new stage is, on the same stages below. The
+    /// image's config, environment and labels are the new one's, but for what this recipe sets. The
+    /// old stage stays as it was, for what uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<String>,
     /// A directory of the host's, read-only in the build's VM at its target, for its steps: what
     /// they install from. Not in the stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +52,8 @@ pub enum Step {
     },
     /// Variables set in the image, for the steps after and for what runs in it.
     Env { env: BTreeMap<String, String> },
+    /// A label of the image's: what a command, run as Run's are, says on its stdout, trimmed.
+    Label { label: String, run: Vec<String> },
 }
 
 /// A directory of the host's, at `target` in a VM. A target under /run is on its tmpfs, and

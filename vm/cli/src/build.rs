@@ -11,7 +11,8 @@
 //!     bottle-vm gc [IMAGE]...
 //!
 //! Its store is $BOTTLE_VM_HOME/stages. RECIPE is a JSON file, steps
-//! run on the stage it's `from` (see bottle_disk::build::Recipe); ARCHIVE an OCI layout archive of
+//! run on the stage it's `from`, or on a copy of the one it's to `update` (see
+//! bottle_disk::build::Recipe); ARCHIVE an OCI layout archive of
 //! one image; REFERENCE an image in a registry (`debian:trixie-slim`, `name@sha256:...`), fetched
 //! by curl, streamed into the import (see bottle_disk::registry). Images are a store's stages by
 //! their tags (Store::tags): `image build` builds a recipe whose base is a registry's image (`pull`:
@@ -163,6 +164,14 @@ fn image_build(args: Vec<String>) -> ExitCode {
         let path = recipe;
         let mut recipe: Recipe =
             serde_json::from_slice(&json).map_err(|e| io::Error::other(format!("{path}: {e}")))?;
+        if let Some(image) = &recipe.update {
+            if recipe.pull.is_some() || recipe.from.is_some() {
+                return Err(io::Error::other(format!(
+                    "{path}: update alone, or pull or from"
+                )));
+            }
+            recipe.update = Some(store.resolve(image)?);
+        }
         let base = match (recipe.pull.take(), recipe.from.take()) {
             (Some(_), Some(_)) => {
                 return Err(io::Error::other(format!("{path}: pull or from, not both")));
@@ -203,6 +212,7 @@ fn give_builds_ca(recipe: &mut Recipe, net: &Net) -> io::Result<()> {
         .iter_mut()
         .filter_map(|step| match step {
             Step::Run { env, .. } | Step::Env { env } => env.get_mut(BUILD_CA),
+            Step::Label { .. } => None,
         })
         .collect();
     if asking.is_empty() {
@@ -477,6 +487,16 @@ impl Vm for Booted {
             ..Start::default()
         };
         bottle_agent_client::run_to_stderr(&self.socket, start, stdin)
+    }
+
+    fn output(&self, run: Run) -> io::Result<Vec<u8>> {
+        let start = Start {
+            argv: run.argv,
+            env: run.env,
+            cwd: Some(run.cwd),
+            ..Start::default()
+        };
+        bottle_agent_client::output(&self.socket, start)
     }
 
     fn stop(&self) -> io::Result<()> {

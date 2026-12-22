@@ -139,6 +139,16 @@ impl Vm for Running {
         bottle_agent_client::run_to_stderr(&self.socket, start, stdin)
     }
 
+    fn output(&self, run: Run) -> std::io::Result<Vec<u8>> {
+        let start = Start {
+            argv: run.argv,
+            env: run.env,
+            cwd: Some(run.cwd),
+            ..Start::default()
+        };
+        bottle_agent_client::output(&self.socket, start)
+    }
+
     fn stop(&self) -> std::io::Result<()> {
         bottle_agent_client::stop(&self.socket).map_err(|e| std::io::Error::other(e.to_string()))
     }
@@ -471,4 +481,79 @@ fn kill(pid: u32) {
     if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
         let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
     }
+}
+
+#[test]
+fn a_stage_is_updated_in_a_copy_on_the_same_stages() {
+    if !root() {
+        eprintln!("skipped: needs root (see the top of vm/disk/tests/build.rs)");
+        return;
+    }
+    let f = Fixture::new();
+    let sh = |script: &str| Step::Run {
+        run: vec!["sh".into(), "-c".into(), script.into()],
+        env: BTreeMap::new(),
+        cwd: None,
+    };
+    let said = |script: &str| Step::Label {
+        label: "said".into(),
+        run: vec!["sh".into(), "-c".into(), script.into()],
+    };
+    let first = Recipe {
+        from: Some("host".into()),
+        steps: vec![
+            Step::Env {
+                env: [("GREETING".into(), "hello".into())].into(),
+            },
+            sh("echo 1 > /version && echo old > /dropped && echo kept > /kept"),
+            said("echo; echo $GREETING $(cat /version)"),
+        ],
+        cmd: Some(vec!["bash".into()]),
+        labels: [("a".into(), "1".into()), ("b".into(), "1".into())].into(),
+        ..Recipe::default()
+    };
+    let old = f.store.build(&first, &Namespaces).unwrap();
+    assert_eq!(f.store.stage(&old).unwrap().labels["said"], "hello 1");
+    let update = Recipe {
+        update: Some(old.clone()),
+        steps: vec![
+            sh("echo 2 > /version && rm /dropped"),
+            said("echo $GREETING $(cat /version)"),
+        ],
+        labels: [("b".into(), "2".into())].into(),
+        ..Recipe::default()
+    };
+    let new = f.store.build(&update, &Namespaces).unwrap();
+    assert_ne!(new, old);
+    let stage = f.store.stage(&new).unwrap();
+    // On what the old one is on, not on it; its config the old one's.
+    assert_eq!(stage.lowers, ["host"]);
+    assert_eq!(stage.cmd, Some(vec!["bash".to_string()]));
+    assert_eq!(stage.env["GREETING"], "hello");
+    let label = |name: &str| stage.labels[name].as_str();
+    assert_eq!(
+        (label("a"), label("b"), label("said")),
+        ("1", "2", "hello 2")
+    );
+    let read = |root: &Path, file: &str| fs::read_to_string(root.join(file)).ok();
+    f.look(&new, |root| {
+        assert_eq!(read(root, "version").as_deref(), Some("2\n"));
+        assert_eq!(read(root, "kept").as_deref(), Some("kept\n"));
+        assert_eq!(read(root, "dropped"), None);
+    });
+    f.look(&old, |root| {
+        assert_eq!(read(root, "version").as_deref(), Some("1\n"));
+        assert_eq!(read(root, "dropped").as_deref(), Some("old\n"));
+    });
+    // One that fails makes nothing, and leaves no disk of its own.
+    let fails = Recipe {
+        steps: vec![sh("exit 3")],
+        ..update
+    };
+    assert!(f.store.build(&fails, &Namespaces).is_err());
+    let mut names = f.store.names().unwrap();
+    names.retain(|n| n != "host");
+    let mut both = vec![old, new];
+    both.sort();
+    assert_eq!(names, both);
 }

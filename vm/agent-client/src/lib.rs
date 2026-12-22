@@ -141,6 +141,27 @@ fn send_stdin(mut stdin: impl Read, outgoing: &Mutex<UnixStream>) {
     }
 }
 
+/// Runs `start` to its end, with no input: what it said on its stdout, its stderr to this process's.
+/// An error unless it exits 0, saying how it ended.
+pub fn output(socket: &Path, start: Start) -> io::Result<Vec<u8>> {
+    let argv = start.argv.clone();
+    let (_, controls) = std::sync::mpsc::channel();
+    let mut said = Vec::new();
+    let exit = run(
+        socket,
+        start,
+        io::empty(),
+        &mut said,
+        &mut io::stderr(),
+        controls,
+    )
+    .map_err(|e| io::Error::other(format!("{argv:?}: {e}")))?;
+    match exit {
+        Exit::Code(0) => Ok(said),
+        exit => Err(io::Error::other(format!("{argv:?}: {exit:?}"))),
+    }
+}
+
 /// Runs `start` to its end, `stdin` its input, its output (both streams) to this process's stderr:
 /// what a command run for its effect shows as it goes. An error unless it exits 0, saying how it
 /// ended.

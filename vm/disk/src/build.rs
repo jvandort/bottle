@@ -6,6 +6,10 @@
 //! Stages live in a store, a directory: each `<name>.ext4`, and `<name>.json`, what's below it and
 //! how its image runs ([`Stage`]). A stage is named for what made it, so a build of the same, on the
 //! same, is the stage there already.
+//!
+//! A stage can be updated too: what's run then runs on a copy of its disk, on the stages it's on,
+//! and the copy is the new stage. The stages below don't grow in number, and the old one is as it
+//! was, for the machines on it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -53,6 +57,8 @@ pub trait Vm {
     /// Runs `run` to its end, `stdin` its input, its output what the build shows as it goes. An
     /// error unless it exits 0, saying how it ended.
     fn run(&self, run: Run, stdin: Box<dyn Read + Send>) -> io::Result<()>;
+    /// Runs `run` to its end, with no input: what it said on its stdout. An error as `run`'s.
+    fn output(&self, run: Run) -> io::Result<Vec<u8>>;
     /// Has the VM stop: what it wrote made clean on its disks.
     fn stop(&self) -> io::Result<()>;
     /// Waits for the VM to end, once it's been told to stop.
@@ -188,7 +194,8 @@ impl Store {
                 "{reference} isn't in the store: a pulled image is imported first, and built from"
             )));
         }
-        let parent = match &recipe.from {
+        // The image it's built on, or updates.
+        let parent = match recipe.update.as_ref().or(recipe.from.as_ref()) {
             Some(name) => Some((name.clone(), self.stage(name)?)),
             None => None,
         };
@@ -199,13 +206,15 @@ impl Store {
         let (mut lowers, mut env) = match &parent {
             Some((name, stage)) => {
                 let mut lowers = stage.lowers.clone();
-                lowers.push(name.clone());
+                if recipe.update.is_none() {
+                    lowers.push(name.clone());
+                }
                 (lowers, stage.env.clone())
             }
             None => (Vec::new(), BTreeMap::new()),
         };
         let disks: Vec<PathBuf> = lowers.iter().map(|n| self.disk(n)).collect();
-        let labels = parent
+        let mut labels: BTreeMap<String, String> = parent
             .as_ref()
             .map(|(_, s)| s.labels.clone())
             .unwrap_or_default()
@@ -220,7 +229,8 @@ impl Store {
             .cmd
             .clone()
             .or_else(|| parent.as_ref().and_then(|(_, s)| s.cmd.clone()));
-        self.make(&name, &disks, launch, recipe.mount.as_ref(), |vm| {
+        let start = recipe.update.as_ref().map(|name| self.disk(name));
+        self.make(&name, &disks, start, launch, recipe.mount.as_ref(), |vm| {
             for step in &recipe.steps {
                 match step {
                     Step::Run {
@@ -235,6 +245,15 @@ impl Store {
                         command(vm, argv, all.collect(), cwd.as_deref())?;
                     }
                     Step::Env { env: set } => env.extend(set.clone()),
+                    Step::Label { label, run: argv } => {
+                        let said = vm.output(Run {
+                            argv: argv.clone(),
+                            env: env.clone().into_iter().collect(),
+                            cwd: "/".into(),
+                        })?;
+                        let said = String::from_utf8_lossy(&said).trim().to_string();
+                        labels.insert(label.clone(), said);
+                    }
                 }
             }
             Ok(())
@@ -270,7 +289,7 @@ impl Store {
             return Ok(name);
         }
         let open = &layer;
-        self.make(&name, &[], launch, None, |vm| {
+        self.make(&name, &[], None, launch, None, |vm| {
             for layer in &image.layers {
                 thread::scope(|scope| -> io::Result<()> {
                     let (reader, mut writer) = io::pipe()?;
@@ -318,7 +337,7 @@ impl Store {
             }
             None => None,
         };
-        let inputs = serde_json::json!({
+        let mut inputs = serde_json::json!({
             "from": recipe.from,
             "mount": mount,
             "steps": recipe.steps,
@@ -326,15 +345,20 @@ impl Store {
             "cmd": recipe.cmd,
             "labels": recipe.labels,
         });
+        // Only where there is one: every other stage's name is what it was.
+        if let Some(updated) = &recipe.update {
+            inputs["update"] = updated.clone().into();
+        }
         Ok(hex(&Sha256::digest(format!("{FORMAT}\n{inputs}\n").as_bytes()))[..32].to_string())
     }
 
-    /// Makes stage `name`'s disk: a fresh one, on `lowers`, in a VM `launch` boots, `steps` run
+    /// Makes stage `name`'s disk: a fresh one, or a copy of `start`, on `lowers`, in a VM `launch` boots, `steps` run
     /// through its agent; in place once the VM has stopped clean, not before.
     fn make(
         &self,
         name: &str,
         lowers: &[PathBuf],
+        start: Option<PathBuf>,
         launch: &dyn Launch,
         mount: Option<&Mount>,
         steps: impl FnOnce(&dyn Vm) -> io::Result<()>,
@@ -343,8 +367,12 @@ impl Store {
             .dir
             .join(format!(".{name}.ext4.{}", std::process::id()));
         let _ = fs::remove_file(&partial);
-        crate::mke2fs::empty(&self.mke2fs, &partial, DISK_BYTES)?;
         let result = (|| {
+            match &start {
+                Some(disk) => crate::copy::disk(disk, &partial)
+                    .map_err(|e| other(format!("copying {}: {e}", disk.display())))?,
+                None => crate::mke2fs::empty(&self.mke2fs, &partial, DISK_BYTES)?,
+            }
             let vm = launch.launch(lowers, &partial, mount)?;
             let ran = steps(vm.as_ref());
             // Stopped either way, so the VM doesn't outlive the build.
@@ -502,7 +530,8 @@ mod tests {
                 "steps": [
                 {"run": ["./install.sh"], "env": {"A": "1"}, "cwd": "/run/features/python"},
                 {"run": ["true"]},
-                {"env": {"LANG": "C.UTF-8"}}
+                {"env": {"LANG": "C.UTF-8"}},
+                {"label": "packages", "run": ["dpkg-query", "-W"]}
             ], "cmd": ["sh"]}"#,
         )
         .unwrap();
@@ -529,6 +558,10 @@ mod tests {
                 },
                 Step::Env {
                     env: [("LANG".into(), "C.UTF-8".into())].into()
+                },
+                Step::Label {
+                    label: "packages".into(),
+                    run: vec!["dpkg-query".into(), "-W".into()],
                 },
             ]
         );
