@@ -9,7 +9,7 @@ use crate::quoted;
 
 use super::feature::{Apt, Feature, FeatureOption, OptionValue};
 use super::names::{is_env_name, is_id, option_env_name, or_none, references, unsupported};
-use super::sections::{apt, cache, credential};
+use super::sections::{apt, build_cache, cache, credential};
 use super::{BASE, BOTTLE_KEYS, METADATA_KEYS, OPTION_KEYS, SUPPORTED_KEYS, dir};
 
 use super::Result;
@@ -99,6 +99,7 @@ pub fn load(id: &str) -> Result<Feature> {
         options,
         credentials: vec![],
         cache: None,
+        build_cache: vec![],
         apt: Apt::default(),
         required_options: vec![],
         context: String::new(),
@@ -265,6 +266,9 @@ pub(super) fn customizations(feature: &mut Feature, customizations: &Value) -> R
     }
     if let Some(c) = bottle.get("cache") {
         feature.cache = Some(cache(c)?);
+    }
+    if let Some(c) = bottle.get("buildCache") {
+        feature.build_cache = build_cache(c)?;
     }
     if let Some(a) = bottle.get("apt") {
         feature.apt = apt(a, &feature.options)?;

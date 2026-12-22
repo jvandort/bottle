@@ -912,6 +912,103 @@ fn a_cache() {
 }
 
 #[test]
+fn a_build_cache_is_kept_in_builds_alone_a_hosts_together() {
+    let f = Features::empty();
+    f.feature("base", json!({}));
+    let named = |entries: Value| json!({"customizations": {"bottle": {"buildCache": entries}}});
+    f.feature(
+        "a",
+        named(json!([{"host": "github.com", "paths": ["/a/a/releases/download/*"]}])),
+    );
+    f.feature(
+        "b",
+        named(json!([
+            {"host": "github.com", "paths": ["/b/b/releases/download/*"]},
+            {"host": "whole.example", "paths": ["/x/*"]}])),
+    );
+    f.feature(
+        "c",
+        json!({"customizations": {"bottle": {"cache": {"hosts": ["whole.example"]}}}}),
+    );
+    assert_eq!(
+        load_json("a").unwrap()["build_cache"],
+        json!([{"host": "github.com", "paths": ["/a/a/releases/download/*"]}])
+    );
+    let of = |cached: Vec<bottle_formats::policy::Cached>, host: &str| {
+        let found: Vec<_> = cached.into_iter().filter(|c| c.host == host).collect();
+        assert!(found.len() < 2, "{found:?}");
+        found.into_iter().next()
+    };
+    let github = of(images::build_cached().unwrap(), "github.com").unwrap();
+    assert_eq!(
+        github.include,
+        ["/a/a/releases/download/*", "/b/b/releases/download/*"]
+    );
+    assert!(github.immutable);
+    // Cached whole by another: as it says.
+    let whole = of(images::build_cached().unwrap(), "whole.example").unwrap();
+    assert!(whole.include.is_empty() && !whole.immutable);
+    let bottles = images::cached_for(&resolve(&strings(&["a", "b", "c"])).unwrap());
+    assert_eq!(of(bottles, "github.com"), None);
+
+    for (entries, said) in [
+        (json!({}), "must be a list of objects"),
+        (json!(["github.com"]), "must be a list of objects"),
+        (json!([{"paths": ["/x"]}]), "must be a list of objects"),
+        (
+            json!([{"host": "*.example.com", "paths": ["/x"]}]),
+            "must be a lowercase host name",
+        ),
+        (
+            json!([{"host": "https://x.example", "paths": ["/x"]}]),
+            "must be a lowercase host name",
+        ),
+        (
+            json!([{"host": "x.example"}]),
+            "paths must be a non-empty list",
+        ),
+        (
+            json!([{"host": "x.example", "paths": []}]),
+            "paths must be a non-empty list",
+        ),
+        (
+            json!([{"host": "x.example", "paths": ["*"]}]),
+            "each starting with /",
+        ),
+        (
+            json!([{"host": "x.example", "paths": ["/x"], "ttl": 1}]),
+            "unsupported: ttl",
+        ),
+    ] {
+        invalid(said, named(entries));
+    }
+}
+
+#[test]
+fn what_shipped_features_download_from_github_is_kept_for_the_next_build() {
+    // Each install.sh's URLs, against what's kept: one that changes leaves the other behind.
+    let github = images::build_cached()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.host == "github.com")
+        .unwrap();
+    let mut from = 0;
+    for id in available() {
+        let script = crate::features::dir().join(&id).join("install.sh");
+        let script = fs::read_to_string(script).unwrap_or_default();
+        for rest in script.split("https://github.com/").skip(1) {
+            let Some((repo, _)) = rest.split_once("/releases") else {
+                continue;
+            };
+            from += 1;
+            let kept = format!("/{repo}/releases/download/*");
+            assert!(github.include.contains(&kept), "{id}: {kept}");
+        }
+    }
+    assert!(from >= 2, "{from}");
+}
+
+#[test]
 fn a_cache_is_hosts_and_paths() {
     for (cache, said) in [
         (json!([]), "cache must be an object"),

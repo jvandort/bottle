@@ -7,13 +7,15 @@ use serde_json::Value;
 use crate::quoted;
 use crate::routes::Route;
 
-use super::feature::{Apt, Cache, Credential, FeatureOption, Inject, Repository, Rewrite};
+use super::feature::{
+    Apt, BuildCache, Cache, Credential, FeatureOption, Inject, Repository, Rewrite,
+};
 use super::names::{
     is_env_name, is_header_name, is_id, is_package, or_none, references, unsupported,
 };
 use super::{
-    APT_KEYS, BASE64, CACHE_KEYS, CREDENTIAL_KEYS, CREDENTIAL_PLACEHOLDER, INJECT_KEYS, RAW,
-    REPOSITORY_KEYS, REWRITE_KEYS,
+    APT_KEYS, BASE64, BUILD_CACHE_KEYS, CACHE_KEYS, CREDENTIAL_KEYS, CREDENTIAL_PLACEHOLDER,
+    INJECT_KEYS, RAW, REPOSITORY_KEYS, REWRITE_KEYS,
 };
 
 use super::Result;
@@ -330,6 +332,48 @@ pub(super) fn cache(cache: &Value) -> Result<Cache> {
         }
     };
     Ok(Cache { hosts, exclude })
+}
+
+pub(super) fn build_cache(spec: &Value) -> Result<Vec<BuildCache>> {
+    let place = "customizations.bottle.buildCache";
+    let each = || format!("{place} must be a list of objects, each a host and its paths");
+    spec.as_array()
+        .ok_or_else(each)?
+        .iter()
+        .map(|entry| {
+            let entry = entry.as_object().ok_or_else(each)?;
+            let extra = unsupported(entry, &BUILD_CACHE_KEYS);
+            if !extra.is_empty() {
+                return Err(format!("{place}: unsupported: {}", extra.join(", ")));
+            }
+            let host = entry.get("host").and_then(Value::as_str).ok_or_else(each)?;
+            if !is_cache_host(host) || host.starts_with('*') {
+                return Err(format!(
+                    "{place}: {} must be a lowercase host name",
+                    quoted(host)
+                ));
+            }
+            let paths: Option<Vec<String>> = entry
+                .get("paths")
+                .and_then(Value::as_array)
+                .filter(|paths| !paths.is_empty())
+                .and_then(|paths| {
+                    paths
+                        .iter()
+                        .map(|p| p.as_str().filter(|p| p.starts_with('/')).map(String::from))
+                        .collect()
+                });
+            let paths = paths.ok_or_else(|| {
+                format!(
+                    "{place}: paths must be a non-empty list of path patterns, each starting with /"
+                )
+            })?;
+            Ok(BuildCache {
+                host: host.into(),
+                paths,
+            })
+        })
+        .collect()
 }
 
 pub(super) fn apt(spec: &Value, options: &BTreeMap<String, FeatureOption>) -> Result<Apt> {

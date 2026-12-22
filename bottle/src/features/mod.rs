@@ -102,6 +102,14 @@
 //!   "customizations": {"bottle": {"cache": {
 //!       "hosts": ["files.example.com"], "exclude": ["*/index.json"]}}}
 //!
+//! buildCache is what its install.sh downloads that's worth keeping for the next build, and
+//! that a bottle's requests aren't to be answered with: a host, and patterns of the paths there
+//! whose files never change, as a version's don't. They're kept whatever the host says about
+//! keeping them. A cached host's are kept in a build already, and needn't be here.
+//!
+//!   "customizations": {"bottle": {"buildCache": [
+//!       {"host": "github.com", "paths": ["/example/tool/releases/download/*"]}]}}
+//!
 //! apt is what the feature installs with apt (images.rs): packages, from
 //! Debian's repositories and any the feature declares. An image's build installs
 //! every repository its features declare, then all their packages, in one step
@@ -207,8 +215,16 @@ const SUPPORTED_KEYS: [&str; 7] = [
     "installsAfter",
     "customizations",
 ];
-const BOTTLE_KEYS: [&str; 5] = ["credentials", "cache", "requiredOptions", "context", "apt"];
+const BOTTLE_KEYS: [&str; 6] = [
+    "credentials",
+    "cache",
+    "buildCache",
+    "requiredOptions",
+    "context",
+    "apt",
+];
 const CACHE_KEYS: [&str; 2] = ["hosts", "exclude"];
+const BUILD_CACHE_KEYS: [&str; 2] = ["host", "paths"];
 const APT_KEYS: [&str; 3] = ["architectures", "repositories", "packages"];
 const REPOSITORY_KEYS: [&str; 4] = ["uri", "suite", "components", "key"];
 const CREDENTIAL_KEYS: [&str; 3] = ["description", "inject", "properties"];

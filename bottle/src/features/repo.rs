@@ -218,6 +218,7 @@ impl RepoFeature {
             installs_after: vec![],
             credentials: vec![],
             cache: None,
+            build_cache: vec![],
             apt: self.apt.clone(),
             required_options: vec![],
             context: String::new(),

@@ -9,6 +9,14 @@
   "customizations": {
     "bottle": {
       "context": "`rg`, `fd`, `jq`, `curl`, `vim`, `less`, `unzip`, `tmux`, and `shpool` are installed.",
+      "buildCache": [
+        {
+          "host": "github.com",
+          "paths": [
+            "/shell-pool/shpool/releases/download/*"
+          ]
+        }
+      ],
       "apt": {
         "packages": [
           "ca-certificates",

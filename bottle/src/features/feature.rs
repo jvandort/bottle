@@ -87,6 +87,13 @@ pub struct Credential {
     pub properties: Option<String>,
 }
 
+/// Files a build of an image keeps: those at a host's `paths` (patterns), which never change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildCache {
+    pub host: String,
+    pub paths: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Cache {
     pub hosts: Vec<String>,
@@ -123,6 +130,7 @@ pub struct Feature {
     pub installs_after: Vec<String>,
     pub credentials: Vec<Credential>,
     pub cache: Option<Cache>,
+    pub build_cache: Vec<BuildCache>,
     pub apt: Apt,
     pub required_options: Vec<String>,
     /// What to tell the agent about it, with ${option} where an option's value goes.
@@ -404,6 +412,8 @@ impl Feature {
             "installs_after": self.installs_after,
             "credentials": self.credentials.iter().map(credential_json).collect::<Vec<_>>(),
             "cache": self.cache.as_ref().map(|c| json!({"hosts": c.hosts, "exclude": c.exclude})),
+            "build_cache": self.build_cache.iter()
+                .map(|c| json!({"host": c.host, "paths": c.paths})).collect::<Vec<_>>(),
             "apt": {
                 "repositories": self.apt.repositories.iter().map(|r| json!({
                     "uri": r.uri, "suite": r.suite, "components": r.components, "key": r.key,

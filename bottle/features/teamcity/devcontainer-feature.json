@@ -42,6 +42,14 @@
         }
       },
       "context": "The `teamcity` command is available, set up for ${server} and already authenticated by the host. Read-only (GET requests only): ${readOnly}.",
+      "buildCache": [
+        {
+          "host": "github.com",
+          "paths": [
+            "/JetBrains/teamcity-cli/releases/download/*"
+          ]
+        }
+      ],
       "apt": {
         "packages": [
           "ca-certificates",

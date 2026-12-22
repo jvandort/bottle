@@ -652,15 +652,14 @@ subset of the format: `id`, `version`, metadata, `options` (string and boolean),
 `customizations.bottle` (the credentials a feature needs, the hosts each one is
 attached to, the stand-in it wants and the routes it's refused, allowed or
 rewritten on, `cache`, the hosts whose downloads are
-kept, `apt`, the repositories, architectures, and packages it installs, all features' together
+kept, `buildCache`, the hosts and paths whose files never change, kept for image builds alone, `apt`, the repositories, architectures, and packages it installs, all features' together
 in one step before their `install.sh`, `requiredOptions`, the options a user
 has to set, and `context`, a sentence or two for the agent about what the
 feature gives it, added to `~/BOTTLE.md` with `${option}` filled in).
 Anything else in a definition is an error. Remote features aren't supported.
 As an image is built, each `install.sh` is announced (`Installing feature jvm`).
-What it downloads from a host any feature caches is kept for the next build, and
-so are the files of a GitHub release, if it asks for them by version
-(`/releases/download/<tag>/`).
+What it downloads from what any feature's `cache` or `buildCache` names is kept
+for the next build.
 
 A repo can have one feature of its own, in `.bottle/feature/`
 (`devcontainer-feature.json`, and an `install.sh` if apt can't do all it

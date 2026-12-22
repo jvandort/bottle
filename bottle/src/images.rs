@@ -626,21 +626,30 @@ pub fn cached_for(features: &[Feature]) -> Vec<Cached> {
 /// is the caching CA bottle-vm answers its https ones with. apt trusts it for its repositories'
 /// hosts (install_script), and an install.sh for the rest (TRUST_BUILD_CA).
 ///
-/// And, in a build alone, the files of GitHub's releases, by their version: in a bottle, github.com
-/// is its credential's.
+/// And, in a build alone, what features name for one (buildCache). A host has one entry, the first:
+/// what's named on one that's cached whole is kept as the rest of it is.
 pub fn build_cached() -> Result<Vec<Cached>> {
     let all = std::iter::once(BASE.to_string())
         .chain(features::available())
         .map(|id| features::load(&id))
         .collect::<Result<Vec<_>>>()?;
     let mut cached = cached_for(&all);
-    cached.push(Cached {
-        host: "github.com".into(),
-        exclude: vec![],
-        include: vec!["/*/*/releases/download/*".into()],
-        ports: vec![HTTPS_PORT],
-        immutable: true,
-    });
+    for named in all.iter().flat_map(|f| &f.build_cache) {
+        match cached
+            .iter_mut()
+            .find(|c| c.host == named.host && c.ports.contains(&HTTPS_PORT))
+        {
+            Some(there) if there.include.is_empty() => {}
+            Some(there) => there.include.extend(named.paths.clone()),
+            None => cached.push(Cached {
+                host: named.host.clone(),
+                exclude: vec![],
+                include: named.paths.clone(),
+                ports: vec![HTTPS_PORT],
+                immutable: true,
+            }),
+        }
+    }
     Ok(cached)
 }
 
@@ -679,14 +688,6 @@ mod tests {
                 && built.contains(&"static.rust-lang.org".to_string())
                 && built.contains(&"deb.debian.org".to_string())
         );
-        // GitHub's releases in a build alone: in a bottle, it's the credential's.
-        let github = "github.com".to_string();
-        assert!(built.contains(&github));
-        let every: Vec<Feature> = features::available()
-            .iter()
-            .map(|id| features::load(id).unwrap())
-            .collect();
-        assert!(!hosts(cached_for(&every)).contains(&github));
     }
 
     #[test]
