@@ -182,6 +182,51 @@ fn a_resume_checks_out_only_what_its_snapshot_lacks() {
     assert_eq!(status(&f, &f.workspace("fix-it")), Vec::<String>::new());
 }
 
+/// A merge under way has files git can't give back from the index.
+#[test]
+fn a_merge_under_way_comes_back_as_it_was() {
+    let f = started();
+    let there = f.workspace("fix-it");
+    fs::write(there.join("other.txt"), "other\n").unwrap();
+    git_in(&there, &["add", "other.txt"]);
+    let commit = |text: &str| {
+        fs::write(there.join("both.txt"), text).unwrap();
+        git_in(&there, &["add", "both.txt"]);
+        let as_someone = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        git_in(
+            &there,
+            &[&as_someone[..], &["commit", "-qm", text.trim()]].concat(),
+        );
+    };
+    commit("base\n");
+    git_in(&there, &["checkout", "-q", "-b", "theirs"]);
+    commit("theirs\n");
+    git_in(&there, &["checkout", "-q", "-"]);
+    commit("ours\n");
+    let merge = Command::new("git")
+        .arg("-C")
+        .arg(&there)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["merge", "-q", "theirs"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let (before, both) = (
+        status(&f, &there),
+        fs::read_to_string(there.join("both.txt")).unwrap(),
+    );
+    assert_eq!(before, ["UU both.txt"]);
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["claude", "fix-it"]);
+    let there = f.workspace("fix-it");
+    assert_eq!(status(&f, &there), before);
+    assert_eq!(fs::read_to_string(there.join("both.txt")).unwrap(), both);
+    assert_eq!(
+        fs::read_to_string(there.join("other.txt")).unwrap(),
+        "other\n"
+    );
+}
+
 /// `git status --porcelain` in `dir`, unstripped: its first column counts.
 fn status(f: &Bottle, dir: &std::path::Path) -> Vec<String> {
     let out = Command::new("git")

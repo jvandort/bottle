@@ -281,6 +281,14 @@ fn the_notes_are_fetched_not_mounted() {
             .unwrap();
         assert!(fetch < reset, "{text}");
     }
+    // At once, in the background, and waited for: one that fails fails the script.
+    assert_eq!(text.matches("fetching=\"$fetching $!\"").count(), 3);
+    let waits = text.find("wait \"$pid\"").unwrap();
+    let last = text.rfind("fetching=\"$fetching $!\"").unwrap();
+    let workspace = text
+        .find("git -C /workspace -c checkout.workers=0")
+        .unwrap();
+    assert!(last < workspace && workspace < waits, "{text}");
     // And it's there, its history and all.
     assert!(
         !f.ok(&[

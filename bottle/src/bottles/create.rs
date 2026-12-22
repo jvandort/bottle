@@ -532,16 +532,31 @@ pub(super) fn init_mounts(
         )
         .map_err(|e| format!("making {paths} failed: {e}"))?;
     }
-    let mut script = vec!["set -e".to_string(), crate::timing::AT.into(), "at".into()];
+    let mut script = vec!["set -e".to_string(), crate::timing::AT.into()];
     let at = |what: &str, path: &str| format!("at {}", q(&format!("{what} {path}")));
     // The script's stdin: the refs of each that needn't fetch, one after another.
     let mut input = String::new();
     for mount in &bottle.mounts {
+        script.push(format!(
+            "git config --global --add safe.directory {}",
+            q(&mount.path)
+        ));
+    }
+    // Each that fetches is on its own, at once, the others checked out meanwhile: their stdin is the
+    // script's, which what's in the background hasn't.
+    let (fetching, borrowing): (Vec<&Mount>, Vec<&Mount>) = bottle
+        .mounts
+        .iter()
+        .filter(|m| !restored.contains(&m.path))
+        .partition(|m| m.objects.is_none());
+    script.push("fetching=".into());
+    for mount in fetching.into_iter().chain(borrowing) {
         let (path, commit) = (q(&mount.path), q(&mount.commit));
-        script.push(format!("git config --global --add safe.directory {path}"));
-        if restored.contains(&mount.path) {
-            continue;
+        let background = mount.objects.is_none();
+        if background {
+            script.push("(".into());
         }
+        script.push("at".into());
         let point_head = match &mount.branch {
             Some(branch) => {
                 let branch = q(branch);
@@ -617,7 +632,12 @@ pub(super) fn init_mounts(
         ) {
             script.push(tracking);
         }
+        if background {
+            script.push(") &\nfetching=\"$fetching $!\"".into());
+        }
     }
+    // Any that failed fails the script.
+    script.push("for pid in $fetching; do wait \"$pid\"; done".into());
     script.push(format!(
         "printf '%s' {} > \"$HOME/{CONTEXT_FILE}\"",
         q(&context(bottle)?)

@@ -143,29 +143,34 @@ fn slow() -> f64 {
         .unwrap_or(0.2)
 }
 
-/// A shell function for a script that runs in a bottle, to say when each of its steps ended: `at
-/// STEP`, and `at` alone as it starts. Its stdout is then for `inside`.
-pub const AT: &str = "at() { echo \"$(date +%s%N) $1\"; }";
+/// A shell function for a script that runs in a bottle, to say when each of its steps started and
+/// ended: `at STEP` as one ends, and `at` alone as the first starts, in each subshell that has steps
+/// of its own, which may run at once. Its stdout is then for `inside`.
+pub const AT: &str =
+    "at() { at_now=$(date +%s%N); [ -z \"$1\" ] || echo \"$at_was $at_now $1\"; at_was=$at_now; }";
 
 /// The steps of a script that just ran in a bottle, from what it `said` (AT), listed like bottle's
 /// own, among them. When each started is by the process that ran it, as the bottle's clock isn't
 /// this machine's.
 pub fn inside(said: &str) {
-    let ended: Vec<(u128, &str)> = said
+    let mut steps: Vec<(u128, u128, &str)> = said
         .lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter_map(|(at, step)| Some((at.parse().ok()?, step)))
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let mut time = || parts.next()?.parse().ok();
+            Some((time()?, time()?, parts.next()?))
+        })
         .collect();
+    steps.sort();
     with(|t| {
         let Some(ran) = t.calls.iter().rfind(|c| !c.step).map(|c| c.at) else {
             return;
         };
-        for pair in ended.windows(2) {
-            let ((from, _), (to, step)) = (pair[0], pair[1]);
+        for &(from, to, step) in &steps {
             let seconds = |a: u128, b: u128| b.saturating_sub(a) as f64 / 1e9;
             if t.calls.len() < LISTED {
                 t.calls.push(Call {
-                    at: ran + seconds(ended[0].0, from),
+                    at: ran + seconds(steps[0].0, from),
                     took: seconds(from, to),
                     what: format!("(in the bottle: {step})"),
                     step: true,

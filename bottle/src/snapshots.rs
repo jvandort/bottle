@@ -142,24 +142,27 @@ pub fn workspace_in(workspace: &str) -> String {
 /// Gives back the files of the checkout at `workspace`, and of its worktrees, that its archive left
 /// to the index, once it's restored and repointed (the objects are the new bottle's), and deletes
 /// again the ones it had deleted. A root without its list is from before, and has every file.
+///
+/// Only the missing files are written, so it exits 0 and git keeps what -u notes of each: with -a,
+/// one there already fails it, and every file has to be read again to refresh the index. One it
+/// can't write, of a merge under way, does too.
 pub fn rebuild(workspace: &str) -> String {
     format!("p={}\n{}\n{REBUILD}", q(workspace), crate::timing::AT)
 }
 
 const REBUILD: &str = r#"cd "$p" 2>/dev/null && [ -e .git ] || exit 0
-at
 rebuild() {
   ( cd "$1" || exit 0
     d=$(git rev-parse --absolute-git-dir) || exit 0
     l=$d/bottle-deleted
     [ -f "$l" ] || l=$d/folio-deleted
     [ -f "$l" ] || exit 0
-    git -c checkout.workers=0 checkout-index -a -q 2>/dev/null
+    at
+    git ls-files -z -d | git -c checkout.workers=0 checkout-index -u -q -z --stdin 2>/dev/null ||
+      git update-index -q --refresh >/dev/null 2>&1
     at "writing the files of $1"
     xargs -0 rm -f -- < "$l"
     rm -f "$l"
-    git update-index -q --refresh >/dev/null 2>&1
-    at "refreshing the index of $1"
     exit 0 )
 }
 rebuild "$p"
