@@ -143,10 +143,11 @@ pub fn workspace_in(workspace: &str) -> String {
 /// to the index, once it's restored and repointed (the objects are the new bottle's), and deletes
 /// again the ones it had deleted. A root without its list is from before, and has every file.
 pub fn rebuild(workspace: &str) -> String {
-    format!("p={}\n{REBUILD}", q(workspace))
+    format!("p={}\n{}\n{REBUILD}", q(workspace), crate::timing::AT)
 }
 
 const REBUILD: &str = r#"cd "$p" 2>/dev/null && [ -e .git ] || exit 0
+at
 rebuild() {
   ( cd "$1" || exit 0
     d=$(git rev-parse --absolute-git-dir) || exit 0
@@ -154,9 +155,11 @@ rebuild() {
     [ -f "$l" ] || l=$d/folio-deleted
     [ -f "$l" ] || exit 0
     git checkout-index -a -q 2>/dev/null
+    at "writing the files of $1"
     xargs -0 rm -f -- < "$l"
     rm -f "$l"
     git update-index -q --refresh >/dev/null 2>&1
+    at "refreshing the index of $1"
     exit 0 )
 }
 rebuild "$p"
@@ -281,7 +284,10 @@ mod tests {
             workspace_out("/workspace", Some(8)),
             format!("p=/workspace\nm=8\n{WORKSPACE_OUT}")
         );
-        assert_eq!(rebuild("/my work"), format!("p='/my work'\n{REBUILD}"));
+        assert_eq!(
+            rebuild("/my work"),
+            format!("p='/my work'\n{}\n{REBUILD}", crate::timing::AT)
+        );
         assert_eq!(
             claude_out(),
             "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -czf - --exclude='./CLAUDE.md' --exclude='./plugins' --exclude='./cache' --exclude='./telemetry' --exclude='./policy-limits*' --exclude='./remote-settings.json' --exclude='./backups' ."

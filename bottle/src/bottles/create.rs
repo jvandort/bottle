@@ -464,7 +464,8 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
         )
         .map_err(|e| format!("making {paths} failed: {e}"))?;
     }
-    let mut script = vec!["set -e".to_string()];
+    let mut script = vec!["set -e".to_string(), crate::timing::AT.into(), "at".into()];
+    let at = |what: &str, path: &str| format!("at {}", q(&format!("{what} {path}")));
     for mount in &bottle.mounts {
         let (path, commit) = (q(&mount.path), q(&mount.commit));
         script.push(format!("git config --global --add safe.directory {path}"));
@@ -493,6 +494,7 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
                 q(objects)
             ));
             script.extend(checkout.clone());
+            script.push(at("checking out", &mount.path));
         }
         let names: Vec<&str> = mount.remotes.iter().map(|r| r.name.as_str()).collect();
         for name in &names {
@@ -506,14 +508,15 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
                 "git -C {path} config checkout.defaultRemote {ORIGIN}"
             ));
         }
-        if !names.is_empty() {
-            script.push(format!(
-                "git -C {path} fetch -q --multiple {}",
-                names.join(" ")
-            ));
+        // One at a time, as --multiple would, so each is timed: origin's has your repo fetch its own
+        // first.
+        for name in &names {
+            script.push(format!("git -C {path} fetch -q {name}"));
+            script.push(at(&format!("fetching {name} in"), &mount.path));
         }
         if mount.objects.is_none() {
             script.extend(checkout);
+            script.push(at("checking out", &mount.path));
         }
         if let Some(tracking) = tracks(
             &mount.path,
@@ -533,6 +536,6 @@ pub(super) fn init_mounts(bottle: &Bottle, restored: &[String]) -> Result<(), St
         paths.clone()
     };
     exec(bottle, &sh(&script.join("\n")), Some(USER), None)
-        .map(|_| ())
+        .map(|said| crate::timing::inside(&said))
         .map_err(|e| format!("checking out {checked_out} failed: {e}"))
 }

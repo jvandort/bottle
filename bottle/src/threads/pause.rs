@@ -382,7 +382,7 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
             }
             engine.run(&thread.bottle, &sh(script), None, true)?;
             // Then what the archive left to the index, from those objects.
-            step(&format!("Rebuilding {}'s index", mount.path), || {
+            let rebuilt = step(&format!("Rebuilding {}'s index", mount.path), || {
                 engine.run(
                     &thread.bottle,
                     &sh(snapshots::rebuild(&mount.path)),
@@ -390,6 +390,7 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
                     true,
                 )
             })?;
+            crate::timing::inside(&rebuilt.stdout);
         }
         step("Restoring Claude's conversation", || {
             engine.run_from_file(

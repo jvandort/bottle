@@ -162,7 +162,10 @@ fn its_workspace_borrows_the_repos_objects_and_serves_its_lane() {
         "echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates",
         "git -C /workspace remote add origin http://git.bottle.internal/workspace/origin",
         "git -C /workspace remote add agent http://git.bottle.internal/workspace/agent",
-        "git -C /workspace fetch -q --multiple origin host agent user",
+        "git -C /workspace fetch -q origin\n",
+        "git -C /workspace fetch -q host\n",
+        "git -C /workspace fetch -q agent\n",
+        "git -C /workspace fetch -q user\n",
         "> \"$HOME/BOTTLE.md\"",
         "running in bottle `",
     ] {
@@ -532,6 +535,14 @@ fn a_slow_command_says_where_its_time_went() {
         .take_while(|l| l.starts_with("timing   +"))
         .collect();
     assert!(listed.iter().any(|l| l.contains("s git ")), "{listed:?}");
+    // What a script in a bottle spent its time on.
+    f.with(&["new", "slow"], &[("BOTTLE_SLOW", "0")]);
+    let made = self::log(&f);
+    for step in ["checking out", "fetching origin in"] {
+        let listed = format!("s (in the bottle: {step} ");
+        let of_workspace = |l: &String| l.contains(&listed) && l.ends_with("/workspace)");
+        assert!(made.iter().any(of_workspace), "{made:?}");
+    }
     // A long command line is cut short.
     assert!(log.iter().all(|l| l.chars().count() < 400), "{log:?}");
     // A server isn't timed: it would only grow.

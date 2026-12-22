@@ -478,6 +478,10 @@ fn a_resume_says_what_its_doing_and_where_its_time_went() {
     for step in steps {
         assert!(timing.contains(&format!("s ({step})")), "{step}: {timing}");
     }
+    assert!(
+        timing.contains("s (in the bottle: writing the files of "),
+        "{timing}"
+    );
     // Off a terminal, none of it's said.
     f.ok(&["pause", "fix-it"]);
     let out = f.bottle(&["claude", "fix-it"]);

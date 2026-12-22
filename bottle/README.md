@@ -815,7 +815,9 @@ command records nothing more. So when bottle feels slow, see what it says:
     grep -A30 ' timing ' ~/.bottle/logs/bottle.log | tail -40
 
 Making, starting or resuming a bottle on a terminal also shows each step as it
-goes, with how long it's taken. The same steps are in the log, in parentheses.
+goes, with how long it's taken. The same steps are in the log, in parentheses,
+and within them what the bottle spent the time on, such as each fetch of a new
+bottle's repos.
 
 Leave the thread out, on a terminal, and you choose it from a list: the
 repo's threads, most recently active first, with their state. Move with j/k

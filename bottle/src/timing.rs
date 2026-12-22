@@ -5,7 +5,7 @@
 //! with how long it took and how much of that was its processes, then each process, with when it
 //! started and how long it took. Processes run at once each count, so theirs can add up to more
 //! than the whole. Steps of bottle's own are listed too, in parentheses, each over the processes
-//! it ran. Time in neither is bottle's own, or a process run some other way. Time spent
+//! it ran, and those of a script that ran in a bottle, as it timed them (inside). Time in neither is bottle's own, or a process run some other way. Time spent
 //! waiting for you to answer isn't counted at all.
 //!
 //! Always on, like curate's, because the slow ones are the ones you didn't expect. A fast command
@@ -141,6 +141,38 @@ fn slow() -> f64 {
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0.2)
+}
+
+/// A shell function for a script that runs in a bottle, to say when each of its steps ended: `at
+/// STEP`, and `at` alone as it starts. Its stdout is then for `inside`.
+pub const AT: &str = "at() { echo \"$(date +%s%N) $1\"; }";
+
+/// The steps of a script that just ran in a bottle, from what it `said` (AT), listed like bottle's
+/// own, among them. When each started is by the process that ran it, as the bottle's clock isn't
+/// this machine's.
+pub fn inside(said: &str) {
+    let ended: Vec<(u128, &str)> = said
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(at, step)| Some((at.parse().ok()?, step)))
+        .collect();
+    with(|t| {
+        let Some(ran) = t.calls.iter().rfind(|c| !c.step).map(|c| c.at) else {
+            return;
+        };
+        for pair in ended.windows(2) {
+            let ((from, _), (to, step)) = (pair[0], pair[1]);
+            let seconds = |a: u128, b: u128| b.saturating_sub(a) as f64 / 1e9;
+            if t.calls.len() < LISTED {
+                t.calls.push(Call {
+                    at: ran + seconds(ended[0].0, from),
+                    took: seconds(from, to),
+                    what: format!("(in the bottle: {step})"),
+                    step: true,
+                });
+            }
+        }
+    });
 }
 
 /// Report `what`, everything since the last report, if it was slow, and start over.
