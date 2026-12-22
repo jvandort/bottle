@@ -26,7 +26,7 @@ use std::io::Write;
 
 use crate::args::Args;
 use crate::base::{ask_if_left_behind, left_behind, left_behind_note, onto};
-use crate::carry::names_for;
+use crate::carry::{MAINLINES, names_for};
 use crate::error::{Refused, Result};
 use crate::gitcmd::{commit_tree, merge_tree, metadata};
 use crate::modes::switch_mode;
@@ -482,6 +482,8 @@ fn destination(
             "into which branch? `--into <branch>`, new or one that fast-forwards or has moved on since the base".into(),
         ));
     }
+    // origin's branch is a guess at yours of that name.
+    let local = |name: &str| name.strip_prefix("origin/").unwrap_or(name).to_string();
     let guesses: BTreeSet<String> = names_for(
         repo,
         &session.base,
@@ -491,7 +493,7 @@ fn destination(
         None,
     )?
     .iter()
-    .map(|n| n.split('~').next().unwrap_or("").to_string())
+    .map(|n| local(n.split('~').next().unwrap_or("")))
     .collect();
     let mut rows = vec![Row::new(vec!["<new branch…>".into()], None).prompt("new branch: ")];
     let mut replays = BTreeSet::new();
@@ -565,6 +567,26 @@ fn destination(
         );
     }
 
+    // Starting on the best guess: a mainline if it's one, over a branch left where the base is.
+    let head = repo
+        .git(["rev-parse", "--abbrev-ref", "origin/HEAD"])
+        .out_anyway();
+    let mainlines: Vec<String> = std::iter::once(head.as_str())
+        .chain(MAINLINES)
+        .map(local)
+        .collect();
+    let at = |name: &str| {
+        let reference = format!("refs/heads/{name}");
+        rows.iter()
+            .position(|r| r.value.as_deref() == Some(reference.as_str()))
+    };
+    let cursor = mainlines
+        .iter()
+        .filter(|m| guesses.contains(*m))
+        .find_map(|m| at(m))
+        .or_else(|| guesses.iter().filter_map(|g| at(g)).min())
+        .unwrap_or(0);
+
     let typed = |text: &str| check(text.trim());
     let header = [
         format!("Integrate {} into:", named(&session.working)),
@@ -573,7 +595,7 @@ fn destination(
     let picked = choose(
         &header,
         rows,
-        0,
+        cursor,
         Some(&typed),
         "cancelled; nothing was changed",
     )?;

@@ -224,7 +224,7 @@ mod adopting {
         let r = f.i.repo();
         let out =
             f.i.t
-                .on_a_terminal(&["integrate"], &["\r", "\r", "mine", "\r"]);
+                .on_a_terminal(&["integrate"], &["\r", "g", "\r", "mine", "\r"]);
         assert!(
             out.contains("2 commit(s) by genie <genie@bottle.host> are not yours"),
             "{out}"
@@ -257,9 +257,24 @@ mod adopting {
     #[test]
     fn on_a_terminal_main_is_the_best_guess() {
         let f = set_up();
-        let out = f.i.t.on_a_terminal(&["integrate"], &["\r", "j", "\r"]);
+        let out = f.i.t.on_a_terminal(&["integrate"], &["\r", "\r"]);
         assert!(out.contains("best guess"), "{out}");
         assert_eq!(f.i.repo().log("main"), ["Add c", "Add b", "base"]);
+    }
+
+    #[test]
+    fn on_a_terminal_a_branch_the_base_is_only_on_is_where_it_starts() {
+        let f = set_up();
+        let r = f.i.repo();
+        let base = &f.i.base;
+        // main without the base, so what's left there is the only guess.
+        let tree = r.tree_of(base);
+        let elsewhere = r.git(&["commit-tree", &tree, "-m", "elsewhere"]);
+        r.git(&["branch", "stacked-on", base]);
+        r.git(&["update-ref", "refs/heads/main", &elsewhere]);
+        let out = f.i.t.on_a_terminal(&["integrate"], &["\r", "\r"]);
+        assert!(out.contains("best guess"), "{out}");
+        assert_eq!(r.log("stacked-on"), ["Add c", "Add b", "base"]);
     }
 }
 
@@ -395,7 +410,7 @@ mod committed_by_others {
         let r = f.i.repo();
         let out =
             f.i.t
-                .on_a_terminal(&["integrate"], &["\r", "\r", "mine", "\r"]);
+                .on_a_terminal(&["integrate"], &["\r", "g", "\r", "mine", "\r"]);
         assert!(
             out.contains("2 commit(s) by genie <genie@bottle.host> are not yours"),
             "{out}"
@@ -866,12 +881,24 @@ mod replaying {
     }
 
     #[test]
-    fn on_a_terminal_picking_it_from_the_list_is_the_say_so() {
+    fn on_a_terminal_main_is_the_guess_when_the_base_is_on_origins() {
         let f = set_up();
-        // Past wip, at the base.
+        let r = f.i.repo();
+        r.git(&["update-ref", "refs/remotes/origin/main", &f.i.base]);
         let out =
             f.i.t
-                .on_a_terminal(&["integrate", "--adopt", "genie"], &["j", "j", "\r"]);
+                .on_a_terminal(&["integrate", "--adopt", "genie"], &["\r"]);
+        assert!(out.contains("replays onto it, best guess"), "{out}");
+        assert_eq!(r.log("main"), ["Add c", "Add b", "Elsewhere", "base"]);
+    }
+
+    #[test]
+    fn on_a_terminal_picking_it_from_the_list_is_the_say_so() {
+        let f = set_up();
+        // It starts there, past wip, which is at the base.
+        let out =
+            f.i.t
+                .on_a_terminal(&["integrate", "--adopt", "genie"], &["\r"]);
         assert!(out.contains("replays onto it, best guess"), "{out}");
         assert!(!out.contains("Replay the commits onto it"), "{out}");
         assert_eq!(

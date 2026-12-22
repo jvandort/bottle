@@ -352,8 +352,8 @@ made. Off a terminal, `--adopt <author>` and `--no-adopt <author>` have to name
 every one.
 
 Then where: `<new branch…>`, first, starts a branch at the review's base, and
-below it is every branch the line can fast-forward, with the one the base came
-from marked. `--into <branch>` says without asking. Nothing changes until both
+below it is every branch the line can fast-forward. The best guess, the branch
+the base came from, is marked, and the list starts on it. `--into <branch>` says without asking. Nothing changes until both
 questions are answered.
 
 A branch that has moved on since the review's base -- `main`, once you've
