@@ -260,6 +260,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
                 Ok(network) => network,
                 Err(code) => return code,
             };
+            eprintln!("installing {tag}");
             let mut state = State::open();
             let builds = state.value["builds"].as_array_mut().unwrap();
             builds.push(json!({"tag": tag, "recipe": recipe, "network": network}));

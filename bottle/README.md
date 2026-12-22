@@ -815,6 +815,9 @@ command records nothing more. So when bottle feels slow, see what it says:
 
     grep -A30 ' timing ' ~/.bottle/logs/bottle.log | tail -40
 
+Building an image shows what its steps say, each line with how long the build
+had taken by then (`[12.3s]`).
+
 Making, starting or resuming a bottle on a terminal also shows each step as it
 goes, with how long it's taken. The same steps are in the log, in parentheses,
 and within them what the bottle spent the time on, such as each fetch of a new

@@ -13,9 +13,10 @@
 //! machine's is $BOTTLE_VM's, else `bottle-vm` on PATH.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Instant;
 
 use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
@@ -145,8 +146,8 @@ impl Cli {
     }
 
     /// `bottle-vm image build` of `recipe`, `context` mounted where its mount says, by
-    /// `network`'s policy, tagged `tag`: its progress on this process's stderr, the disks it made
-    /// on stdout.
+    /// `network`'s policy, tagged `tag`: its progress on this process's stderr, each line with how
+    /// long the build had taken as it began (stamp), the disks it made on stdout.
     pub fn build(
         &self,
         recipe: &Recipe,
@@ -189,12 +190,47 @@ impl Cli {
         crate::interrupt::guard(&mut cli)?;
         cli.args(&command[1..])
             .stdin(Stdio::null())
-            .stderr(Stdio::inherit());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         crate::progress::leave();
         let line = crate::timing::line(command.iter().map(std::ffi::OsStr::new));
-        let output = crate::timing::timed(|| line, || cli.output()).map_err(|_| self.missing());
+        let began = Instant::now();
+        let build = || {
+            let mut child = cli.spawn()?;
+            let said = child.stderr.take().unwrap();
+            let stamping = std::thread::spawn(move || stamp(said, std::io::stderr(), began));
+            let output = child.wait_with_output();
+            let _ = stamping.join();
+            output
+        };
+        let output = crate::timing::timed(|| line, build).map_err(|_| self.missing());
         let _ = std::fs::remove_dir_all(&here);
         output
+    }
+}
+
+/// What a build says, passed on as it comes, each line after how long it was since `began` when the
+/// line did: "[12.3s] ".
+fn stamp(mut said: impl Read, mut to: impl Write, began: Instant) {
+    let mut chunk = [0u8; 8192];
+    let mut fresh = true;
+    loop {
+        let read = match said.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        let mut out = Vec::with_capacity(read + 16);
+        for part in chunk[..read].split_inclusive(|&b| b == b'\n') {
+            if fresh {
+                out.extend(format!("[{:.1}s] ", began.elapsed().as_secs_f64()).bytes());
+            }
+            out.extend(part);
+            fresh = part.ends_with(b"\n");
+        }
+        // Read on even if it can't be written: the build would wait on a full pipe.
+        let _ = to.write_all(&out).and_then(|()| to.flush());
     }
 }
 
@@ -437,6 +473,38 @@ pub fn images_cli(cli: &Cli, args: &[&str]) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::tempdir;
+
+    #[test]
+    fn a_builds_lines_say_when_they_began_however_they_come() {
+        /// Each of what's left to say, a read each.
+        struct Pieces(Vec<&'static str>);
+        impl Read for Pieces {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                if self.0.is_empty() {
+                    return Ok(0);
+                }
+                let piece = self.0.remove(0).as_bytes();
+                into[..piece.len()].copy_from_slice(piece);
+                Ok(piece.len())
+            }
+        }
+        let began = Instant::now() - std::time::Duration::from_millis(12_300);
+        let mut out = Vec::new();
+        let said = Pieces(vec!["Fetch", "ing\nDone\n\n", "no newline"]);
+        stamp(said, &mut out, began);
+        let out = String::from_utf8(out).unwrap();
+        // However long this took to run.
+        let lines: Vec<&str> = out
+            .split('\n')
+            .map(|l| {
+                let (time, rest) = l.strip_prefix('[').unwrap().split_once("s] ").unwrap();
+                assert!(time.parse::<f64>().unwrap() >= 12.3, "{l}");
+                assert_eq!(time.split_once('.').unwrap().1.len(), 1, "{l}");
+                rest
+            })
+            .collect();
+        assert_eq!(lines, ["Fetching", "Done", "", "no newline"]);
+    }
 
     #[test]
     fn the_binary_is_bottle_vms_unless_named_and_a_runners_is_through_this_program() {

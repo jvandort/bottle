@@ -1618,6 +1618,19 @@ fn base_isnt_a_feature_to_ask_for() {
 }
 
 #[test]
+fn a_builds_output_says_when_each_line_came() {
+    let f = Bottle::new();
+    let out = f.bottle(&["new", "t"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let stamped = |l: &str| {
+        l.strip_prefix('[')
+            .and_then(|l| l.split_once("s] installing "))
+            .is_some_and(|(time, _)| time.parse::<f64>().is_ok())
+    };
+    assert!(out.stderr.lines().any(stamped), "{}", out.stderr);
+}
+
+#[test]
 fn a_build_that_fails_makes_nothing() {
     let f = Bottle::new();
     let out = f.with(&["new", "t"], &[("FAKE_CLI_FAIL", "build")]);
