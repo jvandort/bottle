@@ -63,6 +63,9 @@ use crate::FAILED;
 const USAGE: &str = "serve --control PATH --service NAME=PATH... [--restore]";
 /// How long a routed connection has to say what it is.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest a relay's read of a bottle's side sleeps before it looks again: macOS can fail to
+/// wake one for the stream's end (vm/agent-proto/src/wakeup.rs says how, for bottle-vm's reads).
+const RECHECK: Duration = Duration::from_secs(1);
 /// The open files bottle serve asks for: two for each flow it carries (the bottle's side and the far
 /// end's), and the processes it runs.
 const OPEN_FILES: u64 = 65536;
@@ -142,6 +145,7 @@ pub fn relay<W: Write + Send + 'static>(
     mut from: impl Read,
     mut back: UnixStream,
 ) -> (u64, u64) {
+    let _ = client.set_read_timeout(Some(RECHECK));
     let sending = thread::spawn(move || {
         let sent = pass(&mut client, &mut to);
         drop(to);
@@ -153,12 +157,18 @@ pub fn relay<W: Write + Send + 'static>(
 }
 
 /// Passes on what `from` reads as it comes, until it ends: the bytes passed. Not io::copy, whose
-/// splice between a socket and a pipe waits to fill its buffer, where ssh waits for each line.
+/// splice between a socket and a pipe waits to fill its buffer, where ssh waits for each line. A
+/// read that times out is read again (see RECHECK).
 fn pass(from: &mut impl Read, to: &mut impl Write) -> u64 {
     let mut buf = vec![0; 64 * 1024];
     let mut passed = 0;
     loop {
         match from.read(&mut buf) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
             Ok(0) | Err(_) => return passed,
             Ok(n) => {
                 if to.write_all(&buf[..n]).and_then(|()| to.flush()).is_err() {
@@ -790,5 +800,24 @@ mod tests {
         // macOS: an unlimited hard limit, and kern.maxfilesperproc below what's asked for.
         assert_eq!(raised(256, None, |n| n <= 24576), 16384);
         assert_eq!(raised(100_000, None, |_| panic!("never lowered")), 100_000);
+    }
+
+    #[test]
+    fn a_relay_outlasts_a_bottle_thats_quiet_for_longer_than_a_read_waits() {
+        let (mut bottle, client) = UnixStream::pair().unwrap();
+        let (to, mut far) = UnixStream::pair().unwrap();
+        let (back, from) = (client.try_clone().unwrap(), to.try_clone().unwrap());
+        let relaying = thread::spawn(move || relay(client, to, from, back));
+        thread::sleep(RECHECK + Duration::from_millis(300));
+        bottle.write_all(b"late").unwrap();
+        let mut got = [0; 4];
+        far.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"late");
+        far.write_all(b"answer").unwrap();
+        drop(far);
+        let mut answer = Vec::new();
+        bottle.read_to_end(&mut answer).unwrap();
+        assert_eq!(answer, b"answer");
+        assert_eq!(relaying.join().unwrap(), (4, 6));
     }
 }
