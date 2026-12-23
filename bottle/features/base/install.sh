@@ -6,7 +6,8 @@
 #   - /workspace, owned by genie: the checkout
 #   - git: setting up /workspace, pushing work back to the host, and
 #     `bottle pause`'s check for unpushed work
-#   - sshd, for IDEs
+#   - sshd, which bottle serve starts per connection (sshd -i) for one bottle
+#     to ssh to another it's granted
 #   - ca-certificates, so the entrypoint can trust the machine's CA, which
 #     bottle-vm gives at /run/bottle/ca.crt, when the bottle starts;
 #     NODE_EXTRA_CA_CERTS points at the store's bundle, so Node tools (Claude
@@ -16,8 +17,8 @@
 #
 # A feature like the others, installed first and on its own, on Debian 13 by
 # name (DEBIAN in bottle/src/images.rs), so every bottle shares it. What a bottle
-# runs when it starts, bottle-entrypoint and sshd, is bottle's own (ENTRYPOINT
-# and CMD there).
+# runs when it starts, bottle-entrypoint, is bottle's own (ENTRYPOINT and CMD
+# there).
 #
 # Its containerEnv: LANG, and NODE_EXTRA_CA_CERTS. Node trusts its own roots,
 # and NODE_EXTRA_CA_CERTS: the system bundle, which update-ca-certificates

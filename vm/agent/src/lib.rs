@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 pub mod init;
+pub mod memory;
 pub mod net;
 pub mod reaper;
 pub mod socket;
@@ -158,8 +159,9 @@ fn handle(conn: Socket, reaper: &Reaper, upper: &Option<File>) -> io::Result<()>
         let _ = pump.join();
     }
     let sent = send(ToHost::Exit(exit));
-    // Nothing more: the host closes once it's read the exit, which ends the feeder. Closed here
-    // with what the host sent unread, the host would read a reset, not the end.
+    // Nothing more: the host closes once it's read the exit, which ends the feeder; it doesn't
+    // wait for this end, which macOS can fail to wake it for (bottle_agent_proto::wakeup). Closed
+    // here with what the host sent unread, the host would read a reset, not the end.
     conn.shutdown_write();
     let _ = feeder.join();
     drop(running.pidfd);

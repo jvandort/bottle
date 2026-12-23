@@ -80,6 +80,11 @@ fn run() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+        // The VM's own processes, kept usable whatever else runs out of memory, now that the
+        // bottle's root and its cgroups are mounted.
+        if bottle_agent::BOOTED.load(std::sync::atomic::Ordering::Relaxed) {
+            bottle_agent::memory::keep();
+        }
     }
     let listener = match args
         .iter()

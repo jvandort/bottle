@@ -3,7 +3,7 @@ set -eu
 
 # Runs under tini on every bottle start (ENTRYPOINT in bottle/src/images.rs). Keep it fast.
 
-# sshd setup needs root; skip it when the container runs as another user (`run --user`).
+# Setup needs root; skip it when run as another user.
 if [ "$(id -u)" = 0 ]; then
   # Generate an SSH key on first boot only.
   [ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
@@ -30,5 +30,5 @@ if [ "$(id -u)" = 0 ]; then
   done
 fi
 
-# Run the command: sshd by default (CMD in bottle/src/images.rs), or whatever was passed to `run`.
+# Run the command: nothing by default (CMD in bottle/src/images.rs); sshd runs per connection.
 exec "$@"

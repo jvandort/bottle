@@ -27,14 +27,15 @@ use crate::features::{self, BASE, Feature, Repository};
 
 /// Debian 13 by name: a build takes trixie's latest point release and security fixes.
 pub const DEBIAN: &str = "debian:trixie-slim";
-/// What a bottle runs when it starts: the base feature's entrypoint, under tini, and sshd.
+/// What a bottle runs when it starts: the base feature's entrypoint, under tini, which sets the
+/// bottle up and ends. Nothing stays running: sshd is started per connection, by bottle serve.
 pub const ENTRYPOINT: [&str; 4] = [
     "/usr/bin/tini",
     "-s",
     "--",
     "/usr/local/bin/bottle-entrypoint",
 ];
-pub const CMD: [&str; 3] = ["/usr/sbin/sshd", "-D", "-e"];
+pub const CMD: [&str; 1] = ["true"];
 /// What the images of features' packages are called, in REPOSITORY.
 pub const PACKAGES: &str = "packages";
 /// What bottle's images are called.

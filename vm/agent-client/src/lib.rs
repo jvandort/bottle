@@ -10,6 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use bottle_agent_proto::wakeup::{Rechecking, recheck};
 pub use bottle_agent_proto::{Exit, Start, WinSize};
 use bottle_agent_proto::{ToGuest, ToHost};
 
@@ -57,6 +58,11 @@ impl From<io::Error> for Error {
 /// Stdin is read on a thread of its own, until it ends, and that end passed on; what comes from
 /// `controls` is passed on as it comes. Neither thread is waited for: one blocked reading a
 /// terminal would hold the exit up.
+///
+/// The exit is the last the agent sends, after all of the output, so it's where this stops: it
+/// doesn't wait for the stream's end, which macOS can fail to wake a read for (see
+/// bottle_agent_proto::wakeup), and it closes the connection, which is what the agent waits for.
+/// Reads are rechecked all the same, for the agent's end without an exit.
 pub fn run(
     socket: &Path,
     start: Start,
@@ -66,6 +72,7 @@ pub fn run(
     controls: Receiver<Control>,
 ) -> Result<Exit, Error> {
     let mut conn = UnixStream::connect(socket)?;
+    recheck(&conn)?;
     ToGuest::Start(start).write(&mut conn)?;
     let outgoing = Arc::new(Mutex::new(conn.try_clone()?));
     {
@@ -89,7 +96,19 @@ pub fn run(
             }
         });
     }
-    let mut exit = None;
+    let exit = receive(&conn, stdout, stderr);
+    // Closed for the threads' clones too, which may live on: the agent's waiting for it.
+    let _ = conn.shutdown(std::net::Shutdown::Both);
+    exit
+}
+
+/// What the agent sends on `conn`, the command's output to `stdout` and `stderr`, up to its exit.
+fn receive(
+    conn: &UnixStream,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> Result<Exit, Error> {
+    let mut conn = Rechecking(conn);
     while let Some(message) = ToHost::read(&mut conn)? {
         match message {
             ToHost::Started { .. } => {}
@@ -101,19 +120,20 @@ pub fn run(
                 stderr.write_all(&data)?;
                 stderr.flush()?;
             }
-            ToHost::Exit(e) => exit = Some(e),
+            ToHost::Exit(e) => return Ok(e),
             ToHost::Error(message) => return Err(Error::Agent(message)),
         }
     }
-    exit.ok_or(Error::NoExit)
+    Err(Error::NoExit)
 }
 
 /// Stops the VM whose agent listens at `socket` (see ToGuest::Stop): once this returns, the
 /// bottle's disk is clean, and the VM is ending.
 pub fn stop(socket: &Path) -> Result<(), Error> {
     let mut conn = UnixStream::connect(socket)?;
+    recheck(&conn)?;
     ToGuest::Stop.write(&mut conn)?;
-    match ToHost::read(&mut conn)? {
+    match ToHost::read(&mut Rechecking(&conn))? {
         Some(ToHost::Exit(Exit::Code(0))) => Ok(()),
         Some(ToHost::Error(message)) => Err(Error::Agent(message)),
         _ => Err(Error::NoExit),

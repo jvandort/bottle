@@ -24,6 +24,7 @@ use crate::policy::{Decide, Local, Policy};
 
 pub use bottle_agent_proto::net::PORT;
 use bottle_agent_proto::net::{CONNECTED, REFUSED, Request, Resolved};
+use bottle_agent_proto::wakeup::{self, Rechecking};
 
 /// The most of a connection's first bytes read at once to decide it, and how long they're waited
 /// for, when its policy needs them: a protocol whose server speaks first sends none.
@@ -363,8 +364,11 @@ fn unwrapped(
         }
         Ok(out)
     };
-    let (mut guest_r, guest_w) = (guest.try_clone()?, guest);
-    let (mut service_r, mut service_w) = (service.try_clone()?, service);
+    // Both ends rechecked for (see bottle_agent_proto::wakeup).
+    wakeup::recheck(&guest)?;
+    wakeup::recheck(&service)?;
+    let (mut guest_r, guest_w) = (Rechecking(guest.try_clone()?), guest);
+    let (mut service_r, mut service_w) = (Rechecking(service.try_clone()?), service);
     let up = {
         let (tls, mut guest_w) = (Arc::clone(&tls), guest_w.try_clone()?);
         thread::spawn(move || -> io::Result<()> {
@@ -495,14 +499,18 @@ fn first_bytes(conn: &mut UnixStream) -> io::Result<Vec<u8>> {
     Ok(first)
 }
 
-/// Passes bytes both ways until both have ended, each end's end passed on as a shutdown.
+/// Passes bytes both ways until both have ended, each end's end passed on as a shutdown. Unix
+/// sockets' ends are rechecked for (see bottle_agent_proto::wakeup): the bottle's, which libkrun
+/// writes, and a service's.
 fn splice<Far: Stream>(conn: UnixStream, far: Far) -> io::Result<()> {
-    let (mut conn_r, mut far_w) = (conn.try_clone()?, far.clone_stream()?);
+    wakeup::recheck(&conn)?;
+    far.recheck()?;
+    let (mut conn_r, mut far_w) = (Rechecking(conn.try_clone()?), far.clone_stream()?);
     let up = thread::spawn(move || {
         let _ = io::copy(&mut conn_r, &mut far_w);
         let _ = far_w.shut_write();
     });
-    let (mut far_r, mut conn_w) = (far, conn);
+    let (mut far_r, mut conn_w) = (Rechecking(far), conn);
     let _ = io::copy(&mut far_r, &mut conn_w);
     let _ = conn_w.shutdown(Shutdown::Write);
     let _ = up.join();
@@ -513,6 +521,9 @@ fn splice<Far: Stream>(conn: UnixStream, far: Far) -> io::Result<()> {
 trait Stream: Read + Write + Send + Sized + 'static {
     fn clone_stream(&self) -> io::Result<Self>;
     fn shut_write(&self) -> io::Result<()>;
+    /// Has its reads time out, to be rechecked, if it's a unix socket (see
+    /// bottle_agent_proto::wakeup).
+    fn recheck(&self) -> io::Result<()>;
 }
 
 impl Stream for TcpStream {
@@ -522,6 +533,9 @@ impl Stream for TcpStream {
     fn shut_write(&self) -> io::Result<()> {
         self.shutdown(Shutdown::Write)
     }
+    fn recheck(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Stream for UnixStream {
@@ -530,6 +544,9 @@ impl Stream for UnixStream {
     }
     fn shut_write(&self) -> io::Result<()> {
         self.shutdown(Shutdown::Write)
+    }
+    fn recheck(&self) -> io::Result<()> {
+        wakeup::recheck(self)
     }
 }
 

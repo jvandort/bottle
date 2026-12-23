@@ -2,9 +2,11 @@
 //!
 //! The host opens a connection and sends [`ToGuest::Start`]; then stdin, window sizes and signals go
 //! one way, output the other, until the guest sends [`ToHost::Exit`], once the command has exited
-//! and all of its output is sent, and closes. Each message is a frame: its kind (one byte), the
+//! and all of its output is sent, and shuts its side; the host closes once it's read the exit. Each message is a frame: its kind (one byte), the
 //! length of its payload (four bytes, big-endian), and the payload, which is raw bytes for stdin
 //! and output and JSON for the rest.
+
+pub mod wakeup;
 
 use std::io::{self, Read, Write};
 

@@ -870,6 +870,12 @@ every thread's sessions run in: it can't be taken away, and a spec saved
 without it gets it. A repo with no spec gets just that, and 2G of memory; add
 `claude` for Claude.
 
+When what Claude runs takes all of a bottle's memory, Claude and your sessions
+(shpool) stay responsive: the kernel leaves the memory they use alone (up to a
+quarter of the bottle's) and gives them the CPUs first. Nothing is held back
+for them: what runs out is what Claude runs, and the kernel's OOM killer picks
+among that, as it would anyway.
+
 ```sh
 bottle configure --feature claude --feature jvm:version=21 --memory 8G --disk 50G
 bottle configure --no-feature jvm
