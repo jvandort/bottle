@@ -844,6 +844,17 @@ goes, with how long it's taken. The same steps are in the log, in parentheses,
 and within them what the bottle spent the time on, such as each fetch of a new
 bottle's repos.
 
+A thread is named THREAD in its own repo. From anywhere else, in another repo or
+none, it's REPO/THREAD, in every command that takes a thread:
+
+    bottle exec bottle/perf -- git status
+    bottle cp build.log bottle/perf:/tmp/
+
+REPO is the repo's name, or its key as `bottle repo ls` shows it
+(`bottle-eef4d7e8`), which tells two repos of one name apart. If only one of them
+has the thread, the name is enough. In `cp`, a path here that looks like one is
+given as `./REPO/THREAD:PATH`.
+
 Leave the thread out, on a terminal, and you choose it from a list: the
 repo's threads, most recently active first, with their state. Move with j/k
 or the arrow keys, Enter to choose, q or Esc to leave. For `claude` and

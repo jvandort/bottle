@@ -10,7 +10,7 @@ use crate::specs::Spec;
 use crate::threads::{self, Settings, Thread};
 
 use super::thread_commands::thread_of;
-use super::{Outcome, arg, args, current, flag, usage_error};
+use super::{Named, Outcome, arg, args, flag, usage_error};
 
 pub(super) fn changes_spec(matches: &ArgMatches) -> bool {
     !args(matches, "feature").is_empty()
@@ -136,9 +136,10 @@ pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
 
 pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
     thread_first(matches, "configure");
-    let repo = current()?;
-    if let Some(name) = arg(matches, "thread") {
-        return thread_configure(engine, matches, &repo, &threads::load(&repo, name)?);
+    let named = Named::of(matches)?;
+    let repo = &named.repo;
+    if let Some(name) = &named.name {
+        return thread_configure(engine, matches, &named, &threads::load(repo, name)?);
     }
     if !changes(matches) {
         let shown = match repo.spec()? {
@@ -148,7 +149,7 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
                 spec_text(&repos::default_spec())
             ),
         };
-        println!("{shown}{}", runner_text(&repo)?);
+        println!("{shown}{}", runner_text(repo)?);
         return Ok(0);
     }
     let mut spec = Spec::default();
@@ -169,7 +170,7 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
             "Set {}'s spec: {}{}",
             repo.name,
             spec_text(&spec),
-            runner_text(&repo)?
+            runner_text(repo)?
         );
     } else {
         println!(
@@ -269,9 +270,10 @@ pub(super) fn sidecar_text(sidecar: &Settings) -> String {
 pub(super) fn thread_configure(
     engine: &Engine,
     matches: &ArgMatches,
-    repo: &Repo,
+    named: &Named,
     thread: &Thread,
 ) -> Outcome {
+    let repo = &named.repo;
     if !changes(matches) {
         let state = threads::states(engine, repo, std::slice::from_ref(thread))?[&thread.name]
             .status
@@ -290,15 +292,15 @@ pub(super) fn thread_configure(
         "Set thread {}: {}{}",
         thread.name,
         thread_text(repo, &thread.settings)?,
-        when(engine, repo, &thread)?
+        when(engine, named, &thread)?
     );
     Ok(0)
 }
 
 pub(super) fn sidecar_configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
     thread_first(matches, "sidecar configure");
-    let repo = current()?;
-    let Some(thread) = thread_of(engine, matches, &repo, "sidecar configure", false)? else {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "sidecar configure", false)? else {
         return Ok(0);
     };
     if !changes(matches) {
@@ -314,56 +316,57 @@ pub(super) fn sidecar_configure(engine: &Engine, matches: &ArgMatches) -> Outcom
     if flag(matches, "no-runner") {
         return Err(format!(
             "a sidecar is on a runner of its own; `bottle sidecar remove {}` takes it away",
-            thread.name
+            named.called(&thread.name)
         ));
     }
     if thread.sidecar.is_none() && arg(matches, "runner").is_none() {
         return Err(format!(
-            "thread {name} has no sidecar; give it one with `bottle sidecar configure {name} --runner RUNNER ...`",
-            name = thread.name
+            "thread {} has no sidecar; give it one with `bottle sidecar configure {} --runner RUNNER ...`",
+            thread.name,
+            named.called(&thread.name)
         ));
     }
     let current = thread.sidecar.clone().unwrap_or_default();
     let sidecar = settings_changed(&current, matches, "sidecar configure", "the sidecar")?;
-    let thread = threads::set_sidecar(&repo, &thread, Some(sidecar))?;
+    let thread = threads::set_sidecar(&named.repo, &thread, Some(sidecar))?;
     println!(
         "Set thread {}'s sidecar: {}{}",
         thread.name,
         sidecar_text(thread.sidecar.as_ref().unwrap()),
-        when(engine, &repo, &thread)?
+        when(engine, &named, &thread)?
     );
     Ok(0)
 }
 
 pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let Some(thread) = thread_of(engine, matches, &repo, "sidecar remove", false)? else {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "sidecar remove", false)? else {
         return Ok(0);
     };
     if thread.sidecar.is_none() {
         println!("Thread {} has no sidecar", thread.name);
         return Ok(0);
     }
-    let thread = threads::set_sidecar(&repo, &thread, None)?;
+    let thread = threads::set_sidecar(&named.repo, &thread, None)?;
     println!(
         "Took thread {}'s sidecar away{}",
         thread.name,
-        when(engine, &repo, &thread)?
+        when(engine, &named, &thread)?
     );
     Ok(0)
 }
 
 pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let Some(thread) = thread_of(engine, matches, &repo, "sidecar shell", false)? else {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "sidecar shell", false)? else {
         return Ok(0);
     };
-    match threads::sidecar_shell(engine, &repo, &thread)? {}
+    match threads::sidecar_shell(engine, &named.repo, &thread)? {}
 }
 
 /// When a change to it or its sidecar reaches the thread: at once, for one with no bottle.
-pub(super) fn when(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<String, String> {
-    let state = threads::states(engine, repo, std::slice::from_ref(thread))?[&thread.name]
+pub(super) fn when(engine: &Engine, named: &Named, thread: &Thread) -> Result<String, String> {
+    let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
         .status
         .state;
     if matches!(state, State::Paused | State::Missing) {
@@ -371,7 +374,7 @@ pub(super) fn when(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Stri
     }
     Ok(format!(
         ". It comes with the thread's next bottle: `bottle pause {name}`, then `bottle claude {name}`",
-        name = thread.name
+        name = named.called(&thread.name)
     ))
 }
 

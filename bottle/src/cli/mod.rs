@@ -153,6 +153,61 @@ fn current() -> Result<Repo, String> {
     repos::current(None)
 }
 
+/// The thread a command is given, and its repo: THREAD, of the repo the working directory is in, or
+/// REPO/THREAD, of any repo bottle knows, wherever it's run.
+struct Named {
+    repo: Repo,
+    /// None if none was given.
+    name: Option<String>,
+    /// REPO, as it was given.
+    given: Option<String>,
+}
+
+impl Named {
+    fn of(matches: &ArgMatches) -> Result<Named, String> {
+        match arg(matches, "thread") {
+            Some(thread) => Named::parse(thread),
+            None => Ok(Named {
+                repo: current()?,
+                name: None,
+                given: None,
+            }),
+        }
+    }
+
+    fn parse(thread: &str) -> Result<Named, String> {
+        let (repo, name, given) = match thread.split_once('/') {
+            Some((given, name)) => (threads::repo_of(given, name)?, name, Some(given.into())),
+            None => (current()?, thread, None),
+        };
+        Ok(Named {
+            repo,
+            name: Some(name.into()),
+            given,
+        })
+    }
+
+    /// The repo's thread `name`, as a command run where this one was would be given it.
+    fn called(&self, name: &str) -> String {
+        match &self.given {
+            Some(given) => format!("{given}/{name}"),
+            None => name.into(),
+        }
+    }
+
+    /// The command that fetches the branches of the repo's thread `name`, run where this one was.
+    fn fetch(&self, name: &str) -> String {
+        let there = match &self.given {
+            Some(_) => format!(
+                "-C {} ",
+                crate::shell::quote(&self.repo.path.to_string_lossy())
+            ),
+            None => String::new(),
+        };
+        format!("git {there}fetch bottle/{name}")
+    }
+}
+
 /// A usage error: the command's usage, then why, and exit 2, as clap's own are.
 fn usage_error(command: &str, message: &str) -> ! {
     let mut bottle = self::command();

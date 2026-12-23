@@ -53,7 +53,7 @@ pub use lifecycle::{
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
     Settings, Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_other_repos,
-    sidecar_base, snapshot_size, snapshot_taken,
+    repo_of, sidecar_base, snapshot_size, snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, bring_up, copy, exec};

@@ -12,10 +12,16 @@ use crate::threads::{self, Settings, Thread};
 use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos};
 
 use super::output::{ago, human_size};
-use super::{Outcome, arg, args, current, flag};
+use super::{Named, Outcome, arg, args, current, flag};
+
+/// The thread `given` names, THREAD or REPO/THREAD, which there must be.
+fn named_thread(given: &str) -> Result<(Named, Thread), String> {
+    let named = Named::parse(given)?;
+    let thread = threads::load(&named.repo, named.name.as_deref().unwrap_or_default())?;
+    Ok((named, thread))
+}
 
 pub(super) fn exec(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: &str) -> Outcome {
-    let repo = current()?;
     let mut argv = args(matches, "argv");
     if argv.first().map(String::as_str) == Some("--") {
         argv.remove(0);
@@ -25,25 +31,32 @@ pub(super) fn exec(engine: &Engine, matches: &ArgMatches, sidecar: bool, command
             "give the command to run: `bottle {command} THREAD -- COMMAND`"
         ));
     }
-    let thread = threads::load(&repo, arg(matches, "thread").unwrap())?;
-    match threads::exec(engine, &repo, &thread, &argv, sidecar, flag(matches, "tty"))? {}
+    let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
+    match threads::exec(
+        engine,
+        &named.repo,
+        &thread,
+        &argv,
+        sidecar,
+        flag(matches, "tty"),
+    )? {}
 }
 
 pub(super) fn cp(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: &str) -> Outcome {
-    let repo = current()?;
-    // THREAD:PATH, if what's before the first colon is a thread of the repo's; else a path here.
-    let side = |given: &str| -> Result<(Option<Thread>, String), String> {
-        if let Some((name, path)) = given.split_once(':')
-            && threads::exists(&repo, name)
+    // THREAD:PATH, if what's before the first colon is a thread of the repo's, or REPO/THREAD, REPO
+    // one bottle knows, whether or not it has the thread; else a path here.
+    let here = current();
+    let side = |given: &str| -> Result<(Option<(Named, Thread)>, String), String> {
+        let is_thread = |thread: &str| match thread.split_once('/') {
+            Some((repo, name)) => threads::is_name(name) && !repos::named(repo).is_empty(),
+            None => here.as_ref().is_ok_and(|r| threads::exists(r, thread)),
+        };
+        if let Some((thread, path)) = given.split_once(':')
+            && is_thread(thread)
         {
-            return Ok((
-                Some(threads::load(&repo, name)?),
-                if path.is_empty() {
-                    ".".into()
-                } else {
-                    path.into()
-                },
-            ));
+            let (named, thread) = named_thread(thread)?;
+            let path = if path.is_empty() { "." } else { path };
+            return Ok((Some((named, thread)), path.into()));
         }
         Ok((None, given.to_string()))
     };
@@ -52,6 +65,7 @@ pub(super) fn cp(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: 
         side(arg(matches, "dst").unwrap())?,
     );
     if src.0.is_none() && dst.0.is_none() {
+        here?;
         return Err(format!(
             "`bottle {command}` copies into or out of a thread's {}: name one, THREAD:PATH",
             if sidecar { "sidecar" } else { "bottle" }
@@ -59,40 +73,41 @@ pub(super) fn cp(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: 
     }
     let went = threads::copy(
         engine,
-        &repo,
-        (src.0.as_ref(), &src.1),
-        (dst.0.as_ref(), &dst.1),
+        (src.0.as_ref().map(|(n, t)| (&n.repo, t)), &src.1),
+        (dst.0.as_ref().map(|(n, t)| (&n.repo, t)), &dst.1),
         sidecar,
     )?;
     match &dst.0 {
-        Some(thread) => println!("{}:{went}", thread.name),
+        Some((named, thread)) => println!("{}:{went}", named.called(&thread.name)),
         None => println!("{went}"),
     }
     Ok(0)
 }
 
 pub(super) fn new(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let named = Named::of(matches)?;
     let thread = start(
         engine,
-        &current()?,
-        arg(matches, "thread").unwrap(),
+        &named,
+        named.name.as_deref().unwrap_or_default(),
         arg(matches, "from"),
         arg(matches, "runner"),
     )?;
     println!(
         "Work in it with: bottle claude {name}  (or bottle shell {name})",
-        name = thread.name
+        name = named.called(&thread.name)
     );
     Ok(0)
 }
 
 pub(super) fn start(
     engine: &Engine,
-    repo: &Repo,
+    named: &Named,
     name: &str,
     base: Option<&str>,
     runner: Option<&str>,
 ) -> Result<Thread, String> {
+    let repo = &named.repo;
     crate::log::say!(
         "threads",
         "Starting thread {name} in {}...",
@@ -100,9 +115,10 @@ pub(super) fn start(
     );
     let thread = threads::create(engine, repo, name, base, false, runner)?;
     println!(
-        "Started thread {name} in bottle {}. Its branches: git fetch bottle/{name}",
+        "Started thread {} in bottle {}. Its branches: {}",
+        thread.name,
         thread.bottle,
-        name = thread.name
+        named.fetch(&thread.name)
     );
     // Flushed: attaching next replaces this process, and with it anything still buffered.
     let _ = std::io::stdout().flush();
@@ -116,11 +132,13 @@ pub(super) fn interactive() -> bool {
 /// Whether to start thread `name`, which `bottle COMMAND name` named and isn't there: asked on a
 /// terminal, the repo's threads listed, in case it's one of them mistyped. Off a terminal there's
 /// no asking, so it's refused, pointing at `bottle new`.
-fn agreed_to_start(repo: &Repo, name: &str, command: &str) -> Result<bool, String> {
+fn agreed_to_start(named: &Named, name: &str, command: &str) -> Result<bool, String> {
+    let repo = &named.repo;
     if !interactive() {
         return Err(format!(
-            "{} has no thread {name}. Start it with `bottle new {name}`, then `bottle {command} {name}`.",
-            repo.path.display()
+            "{} has no thread {name}. Start it with `bottle new {called}`, then `bottle {command} {called}`.",
+            repo.path.display(),
+            called = named.called(name)
         ));
     }
     let names: Vec<String> = threads::all(repo)?.into_iter().map(|t| t.name).collect();
@@ -147,17 +165,18 @@ fn agreed_to_start(repo: &Repo, name: &str, command: &str) -> Result<bool, Strin
 pub(super) fn thread_of(
     engine: &Engine,
     matches: &ArgMatches,
-    repo: &Repo,
+    named: &Named,
     command: &str,
     new: bool,
 ) -> Result<Option<Thread>, String> {
-    if let Some(name) = arg(matches, "thread") {
+    let repo = &named.repo;
+    if let Some(name) = named.name.as_deref() {
         if new && !threads::exists(repo, name) {
             // A name mistyped would make a thread nobody wanted, so one is made only when asked
             // for. One that's not a thread's name at all, or an archived thread's, is refused as
             // ever, by start.
             let archived = threads::archived(repo)?.iter().any(|t| t.name == name);
-            if threads::is_name(name) && !archived && !agreed_to_start(repo, name, command)? {
+            if threads::is_name(name) && !archived && !agreed_to_start(named, name, command)? {
                 return Ok(None);
             }
             let runner = matches
@@ -165,7 +184,7 @@ pub(super) fn thread_of(
                 .ok()
                 .flatten()
                 .map(String::as_str);
-            return start(engine, repo, name, None, runner).map(Some);
+            return start(engine, named, name, None, runner).map(Some);
         }
         return threads::load(repo, name).map(Some);
     }
@@ -216,7 +235,7 @@ pub(super) fn thread_of(
         return threads::load(repo, &name).map(Some);
     }
     match prompt::input("The new thread's name: ").map(|n| n.trim().to_string()) {
-        Some(name) if !name.is_empty() => start(engine, repo, &name, None, None).map(Some),
+        Some(name) if !name.is_empty() => start(engine, named, &name, None, None).map(Some),
         _ => Ok(None),
     }
 }
@@ -227,23 +246,24 @@ pub(super) fn attach(
     session: &str,
     command: &str,
 ) -> Outcome {
-    let repo = current()?;
-    let Some(mut thread) = thread_of(engine, matches, &repo, command, true)? else {
+    let named = Named::of(matches)?;
+    let repo = &named.repo;
+    let Some(mut thread) = thread_of(engine, matches, &named, command, true)? else {
         return Ok(0);
     };
     // Its runner off, it's taken over, if it's agreed, onto the one asked for, else this machine.
     let to = arg(matches, "runner").unwrap_or(crate::runners::LOCAL);
-    if let Some(taken) = offer_takeover(engine, &repo, &thread, to)? {
-        match threads::attach(engine, &repo, &taken, session)? {}
+    if let Some(taken) = offer_takeover(engine, repo, &thread, to)? {
+        match threads::attach(engine, repo, &taken, session)? {}
     }
     if let Some(runner) = arg(matches, "runner") {
         let settings = Settings {
             runner: Some(runner.into()),
             ..thread.settings.clone()
         };
-        thread = threads::set_settings(engine, &repo, &thread, settings)?;
+        thread = threads::set_settings(engine, repo, &thread, settings)?;
     }
-    match threads::attach(engine, &repo, &thread, session)? {}
+    match threads::attach(engine, repo, &thread, session)? {}
 }
 
 /// `bottle claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this
@@ -261,15 +281,16 @@ pub(crate) fn claude(
 }
 
 pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let Some(thread) = thread_of(engine, matches, &repo, "pause", false)? else {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "pause", false)? else {
         return Ok(0);
     };
     crate::log::say!("threads", "Pausing thread {}...", thread.name);
-    threads::pause(engine, &repo, &thread, !flag(matches, "force"))?;
+    threads::pause(engine, &named.repo, &thread, !flag(matches, "force"))?;
     println!(
-        "Paused thread {name}. Resume it with: bottle claude {name}",
-        name = thread.name
+        "Paused thread {}. Resume it with: bottle claude {}",
+        thread.name,
+        named.called(&thread.name)
     );
     Ok(0)
 }
@@ -395,33 +416,31 @@ pub(super) fn menu(engine: &Engine) -> Outcome {
 }
 
 pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let old = arg(matches, "thread").unwrap();
-    let thread = threads::rename(
-        engine,
-        &repo,
-        &threads::load(&repo, old)?,
-        arg(matches, "new").unwrap(),
-    )?;
+    let (named, old) = named_thread(arg(matches, "thread").unwrap())?;
+    let thread = threads::rename(engine, &named.repo, &old, arg(matches, "new").unwrap())?;
     println!(
-        "Renamed thread {old} to {name}. Its branches: git fetch bottle/{name}; resume it with: bottle claude {name}",
-        name = thread.name
+        "Renamed thread {} to {}. Its branches: {}; resume it with: bottle claude {}",
+        old.name,
+        thread.name,
+        named.fetch(&thread.name),
+        named.called(&thread.name)
     );
     Ok(0)
 }
 
 pub(super) fn archive(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let Some(thread) = thread_of(engine, matches, &repo, "archive", false)? else {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "archive", false)? else {
         return Ok(0);
     };
-    if !archive_asking(engine, &repo, &thread)? {
+    if !archive_asking(engine, &named.repo, &thread)? {
         println!("Not archived.");
         return Ok(1);
     }
     println!(
-        "Archived thread {name}. Bring it back with: bottle unarchive {name}",
-        name = thread.name
+        "Archived thread {}. Bring it back with: bottle unarchive {}",
+        thread.name,
+        named.called(&thread.name)
     );
     Ok(0)
 }
@@ -457,11 +476,13 @@ pub(crate) fn archive_asking(
 }
 
 pub(super) fn unarchive(matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
-    let thread = threads::unarchive(&repo, arg(matches, "thread").unwrap())?;
+    let named = Named::of(matches)?;
+    let thread = threads::unarchive(&named.repo, named.name.as_deref().unwrap_or_default())?;
     println!(
-        "Unarchived thread {name}. Its branches: git fetch bottle/{name}; resume it with: bottle claude {name}",
-        name = thread.name
+        "Unarchived thread {}. Its branches: {}; resume it with: bottle claude {}",
+        thread.name,
+        named.fetch(&thread.name),
+        named.called(&thread.name)
     );
     Ok(0)
 }
@@ -523,11 +544,12 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
 }
 
 pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let repo = current()?;
+    let named = Named::of(matches)?;
+    let repo = &named.repo;
     // An archived thread too, by its name: deleting is the one thing done to it by name.
-    let thread = match arg(matches, "thread") {
-        Some(name) => threads::load_any(&repo, name)?,
-        None => match thread_of(engine, matches, &repo, "delete", false)? {
+    let thread = match &named.name {
+        Some(name) => threads::load_any(repo, name)?,
+        None => match thread_of(engine, matches, &named, "delete", false)? {
             Some(thread) => thread,
             None => return Ok(0),
         },
@@ -539,12 +561,12 @@ pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
                 thread.name
             ));
         }
-        if !delete_asking(engine, &repo, &thread)? {
+        if !delete_asking(engine, repo, &thread)? {
             println!("Not deleted.");
             return Ok(1);
         }
     } else {
-        threads::delete(engine, &repo, &thread)?;
+        threads::delete(engine, repo, &thread)?;
     }
     println!("Deleted thread {}", thread.name);
     Ok(0)

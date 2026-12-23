@@ -109,3 +109,102 @@ fn a_sidecar_has_the_same_commands() {
             .contains("thread's sidecar: name one")
     );
 }
+
+/// Another repo, `other`, with nothing of bottle's in it, to run bottle in.
+fn elsewhere(f: &Bottle) -> std::path::PathBuf {
+    f.make_repo("other")
+}
+
+#[test]
+fn a_thread_of_another_repo_is_named_with_it_wherever_its_run() {
+    let f = started();
+    let key = f.key();
+    let name = key.rsplit_once('-').unwrap().0;
+    let other = elsewhere(&f);
+    // In another repo, and in none; by its repo's name, and its key.
+    for (n, (cwd, repo)) in [(&other, name), (&f.tmp, name), (&other, key.as_str())]
+        .into_iter()
+        .enumerate()
+    {
+        let thread = format!("{repo}/fix-it");
+        let write = format!("echo {n} > /workspace/made");
+        f.ok_in(cwd, &["exec", &thread, "--", "sh", "-c", &write]);
+        let made = f.workspace("fix-it").join("made");
+        assert_eq!(fs::read_to_string(made).unwrap(), format!("{n}\n"));
+        // A path here is where bottle was run, not in the thread's repo.
+        let out = f.ok_in(cwd, &["cp", &format!("{thread}:made"), "here"]);
+        assert_eq!(out.trim(), "here");
+        assert_eq!(
+            fs::read_to_string(cwd.join("here")).unwrap(),
+            format!("{n}\n")
+        );
+        let out = f.ok_in(cwd, &["cp", "here", &format!("{thread}:back")]);
+        assert_eq!(out.trim(), format!("{thread}:/workspace/back"));
+    }
+    // What's to be done next is said as it'd work there.
+    let out = f.ok_in(&other, &["pause", "--force", &format!("{name}/fix-it")]);
+    assert!(
+        out.contains(&format!("bottle claude {name}/fix-it")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_copy_goes_between_two_repos_threads() {
+    let f = started();
+    let other = elsewhere(&f);
+    f.ok_in(&other, &["new", "theirs"]);
+    fs::write(f.workspace("fix-it").join("report.txt"), "a report").unwrap();
+    let key = f.key();
+    let from = format!("{key}/fix-it:report.txt");
+    f.ok_in(&other, &["cp", &from, "theirs:copied.txt"]);
+    let out = f.ok(&["exec", "other/theirs", "--", "cat", "/workspace/copied.txt"]);
+    assert_eq!(out, "a report");
+}
+
+#[test]
+fn a_repo_or_thread_there_isnt_is_said_to_be_missing() {
+    let f = started();
+    let other = elsewhere(&f);
+    let run = |args: &[&str]| {
+        let out = f.run(args, Some(&other), "", &[]);
+        assert_ne!(out.code, 0, "{args:?}");
+        out.stderr
+    };
+    let said = run(&["exec", "nowhere/fix-it", "--", "true"]);
+    assert!(said.contains("knows no repo named"), "{said}");
+    let missing = format!("{}/fix-ti", f.key());
+    let said = run(&["exec", &missing, "--", "true"]);
+    assert!(said.contains("no thread named"), "{said}");
+    // Not taken for a path here, which it would be copied to.
+    let said = run(&["cp", ".", &format!("{missing}:x")]);
+    assert!(said.contains("no thread named"), "{said}");
+}
+
+#[test]
+fn two_repos_of_one_name_are_told_apart_by_the_thread_or_their_keys() {
+    let f = started();
+    let key = f.key();
+    let name = key.rsplit_once('-').unwrap().0;
+    fs::create_dir_all(f.tmp.join("again")).unwrap();
+    let twin = f.make_repo(&format!("again/{name}"));
+    f.ok_in(&twin, &["new", "only-here"]);
+    let other = elsewhere(&f);
+    // Only one has each.
+    f.ok_in(&other, &["exec", &format!("{name}/fix-it"), "--", "true"]);
+    f.ok_in(
+        &other,
+        &["exec", &format!("{name}/only-here"), "--", "true"],
+    );
+    // Both have it.
+    f.ok_in(&twin, &["new", "fix-it"]);
+    let both = format!("{name}/fix-it");
+    let out = f.run(&["exec", &both, "--", "true"], Some(&other), "", &[]);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr.contains(&format!("{key}/fix-it")),
+        "{}",
+        out.stderr
+    );
+    f.ok_in(&other, &["exec", &format!("{key}/fix-it"), "--", "true"]);
+}

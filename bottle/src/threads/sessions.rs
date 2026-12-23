@@ -81,19 +81,18 @@ pub fn exec(
     engine.attach(&bottle_for(engine, repo, thread, sidecar)?, argv, Some(tty))
 }
 
-/// Copy as `cp -r` would, between here and threads' bottles (or their sidecars): each side a thread
-/// and a path in its bottle, a relative one from its first mount, or None and a path here. Where it
+/// Copy as `cp -r` would, between here and threads' bottles (or their sidecars): each side a thread,
+/// of any repo, and a path in its bottle, a relative one from its first mount, or None and a path here. Where it
 /// went.
 pub fn copy(
     engine: &Engine,
-    repo: &Repo,
-    src: (Option<&Thread>, &str),
-    dst: (Option<&Thread>, &str),
+    src: (Option<(&Repo, &Thread)>, &str),
+    dst: (Option<(&Repo, &Thread)>, &str),
     sidecar: bool,
 ) -> Result<String, String> {
-    let bottle = |thread: Option<&Thread>| {
+    let bottle = |thread: Option<(&Repo, &Thread)>| {
         thread
-            .map(|t| bottle_for(engine, repo, t, sidecar))
+            .map(|(repo, t)| bottle_for(engine, repo, t, sidecar))
             .transpose()
     };
     let (src_bottle, dst_bottle) = (bottle(src.0)?, bottle(dst.0)?);

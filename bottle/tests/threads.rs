@@ -118,7 +118,7 @@ fn the_repos_spec_is_checked_and_saved_first() {
 #[test]
 fn new_refuses_a_bad_name_or_a_taken_one() {
     let f = Bottle::new();
-    for name in ["Fix", "fix_it", "fix-", "fix--it", "fix/it"] {
+    for name in ["Fix", "fix_it", "fix-", "fix--it"] {
         let out = f.bottle(&["new", name]);
         assert_eq!(out.code, 1, "{name}");
         assert!(

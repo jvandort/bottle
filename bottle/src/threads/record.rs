@@ -148,6 +148,32 @@ pub(super) fn recorded(repo: &Repo, name: &str) -> Option<Thread> {
     read(&slot).ok()
 }
 
+/// The repo of the thread REPO/`name`, `given` its REPO (see repos::named). Of several with the
+/// name, it's the one that has such a thread, if only one does.
+pub fn repo_of(given: &str, name: &str) -> Result<Repo, String> {
+    let mut found = repos::named(given);
+    let has = |r: &Repo| store::current_slot(&directory(r, name)).is_some();
+    if is_name(name) && found.iter().filter(|r| has(r)).count() == 1 {
+        found.retain(has);
+    }
+    match found.as_slice() {
+        [repo] => Ok(repo.clone()),
+        [] => Err(format!(
+            "bottle knows no repo named {}; `bottle repo ls` lists those it does",
+            crate::quoted(given)
+        )),
+        _ => Err(format!(
+            "more than one repo is named {}; say which by its key: {}",
+            crate::quoted(given),
+            found
+                .iter()
+                .map(|r| format!("{}/{name} ({})", r.key(), r.path.display()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 /// Why `name` can't be a new thread's, if there's a thread of it already: archived or not.
 pub(super) fn taken(repo: &Repo, name: &str) -> Option<String> {
     store::current_slot(&directory(repo, name))?;

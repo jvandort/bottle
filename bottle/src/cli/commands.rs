@@ -9,10 +9,12 @@ use super::{DISK_HELP, PICK, RUNNER_HELP};
 pub(super) fn thread_arg(optional: bool) -> Arg {
     let arg = Arg::new("thread").value_name("THREAD");
     if optional {
-        arg.required(false)
-            .help(format!("the thread (default: {PICK})"))
+        arg.required(false).help(format!(
+            "the thread, or REPO/THREAD, another repo's (default: {PICK})"
+        ))
     } else {
-        arg.required(true).help("the thread")
+        arg.required(true)
+            .help("the thread, or REPO/THREAD, another repo's")
     }
 }
 
@@ -45,11 +47,11 @@ pub(super) fn exec_and_cp(sidecar: bool) -> [Command; 2] {
         .about(format!("copy into or out of {what}"))
         .long_about(format!(
             "Copy a file or a directory as `cp -r` would: into DST if it's a directory, else as DST. THREAD:PATH \
-             is a path in {what} (a relative one from its first mount), wherever it runs; any other is a path \
-             here: {when}."
+             (or REPO/THREAD:PATH, another repo's) is a path in {what} (a relative one from its first mount), \
+             wherever it runs; any other is a path here: {when}."
         ))
-        .arg(Arg::new("src").value_name("SRC").required(true).help("THREAD:PATH, or a path here"))
-        .arg(Arg::new("dst").value_name("DST").required(true).help("THREAD:PATH, or a path here"));
+        .arg(Arg::new("src").value_name("SRC").required(true).help("THREAD:PATH, REPO/THREAD:PATH, or a path here"))
+        .arg(Arg::new("dst").value_name("DST").required(true).help("THREAD:PATH, REPO/THREAD:PATH, or a path here"));
     [exec, cp]
 }
 
@@ -156,7 +158,7 @@ pub(super) fn command() -> Command {
                     Arg::new("thread")
                         .value_name("THREAD")
                         .required(true)
-                        .help("its name: lowercase words joined by '-', e.g. fix-flaky-test"),
+                        .help("its name: lowercase words joined by '-', e.g. fix-flaky-test; or REPO/THREAD, in another repo"),
                 )
                 .arg(
                     Arg::new("from")
@@ -222,7 +224,7 @@ pub(super) fn command() -> Command {
                     "Bring an archived thread back as it was, paused: its bottle/THREAD remote, and the upstreams \
                      of your branches that tracked it.",
                 )
-                .arg(Arg::new("thread").value_name("THREAD").required(true).help("the archived thread")),
+                .arg(Arg::new("thread").value_name("THREAD").required(true).help("the archived thread, or REPO/THREAD, another repo's")),
         )
         .subcommand(
             Command::new("delete")
@@ -255,7 +257,7 @@ pub(super) fn command() -> Command {
                 .arg(
                     Arg::new("thread")
                         .value_name("THREAD")
-                        .help("the thread to configure (default: the repo)"),
+                        .help("the thread to configure, or REPO/THREAD, another repo's (default: the repo you're in)"),
                 ),
             "the runner bottles are made on (`bottle runner ls` lists them; `local`: this machine; default: the \
              repo's, else this machine)",

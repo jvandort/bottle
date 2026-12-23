@@ -235,6 +235,17 @@ pub fn known() -> Vec<Repo> {
         .collect()
 }
 
+/// The repos REPO in REPO/THREAD may be, as a command names a thread of another repo than the one
+/// it's run in: those of that name, or the one of that key, which tells two of one name apart. Not
+/// the broker's, which has a command of its own.
+pub fn named(given: &str) -> Vec<Repo> {
+    known()
+        .into_iter()
+        .filter(|r| r.path != owned_path(crate::broker::NAME))
+        .filter(|r| r.name == given || r.key() == given)
+        .collect()
+}
+
 /// The name bottle already knows the toplevel by, else the origin remote's repo name, else the
 /// directory's, as something a bottle may be named after. It's the name in the repo's key, so every
 /// Repo for a toplevel is made with it (see current), and a repo keeps the name it was first
