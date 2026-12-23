@@ -14,9 +14,10 @@ pub fn input(prompt: &str) -> Option<String> {
 
 fn asked(prompt: &str) -> Option<String> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    // Before it's shown: a Ctrl-C from then on is an answer to it.
+    let before = crate::interrupt::happened();
     print!("{prompt}");
     let _ = std::io::stdout().flush();
-    let before = crate::interrupt::happened();
     let interrupted = || !before && crate::interrupt::happened();
     let stdin = std::io::stdin();
     let a_while = Timespec {
