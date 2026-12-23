@@ -90,7 +90,10 @@ fn reap(inner: &(Mutex<State>, Condvar)) {
             // timeout costs nothing and covers whatever this misses.
             Err(Errno::CHILD) => {
                 let state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = wake.wait_timeout(state, Duration::from_secs(1));
+                // Unless one was, since waitid looked: its wake has gone by, and it may have exited.
+                if state.waiting.is_empty() {
+                    let _ = wake.wait_timeout(state, Duration::from_secs(1));
+                }
             }
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
