@@ -1947,6 +1947,42 @@ fn a_builds_output_says_when_each_line_came() {
 }
 
 #[test]
+fn each_builds_output_is_kept_in_a_log_of_its_own_however_it_ends() {
+    let f = Bottle::new();
+    let logs = || {
+        let mut logs: Vec<_> = std::fs::read_dir(f.home.join("logs/builds"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        logs.sort();
+        logs.iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let out = f.with(&["new", "t"], &[("FAKE_CLI_FAIL", "build")]);
+    assert_eq!(out.code, 1);
+    let failed = logs();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].starts_with("Building localhost/bottle/base:latest\n"),
+        "{}",
+        failed[0]
+    );
+    assert!(
+        failed[0].contains("s] Ended: exit status: 1"),
+        "{}",
+        failed[0]
+    );
+    f.ok(&["new", "t"]);
+    let all = logs();
+    assert_eq!(all.len(), 1 + builds(&f).len());
+    assert_eq!(all[0], failed[0]);
+    let last = all.last().unwrap();
+    assert!(last.contains("s] installing "), "{last}");
+    assert!(last.contains("s] Ended: exit status: 0"), "{last}");
+}
+
+#[test]
 fn a_build_that_fails_makes_nothing() {
     let f = Bottle::new();
     let out = f.with(&["new", "t"], &[("FAKE_CLI_FAIL", "build")]);

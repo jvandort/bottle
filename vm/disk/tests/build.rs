@@ -136,7 +136,7 @@ impl Vm for Running {
             cwd: Some(run.cwd),
             ..Start::default()
         };
-        bottle_agent_client::run_to_stderr(&self.socket, start, stdin)
+        bottle_agent_client::run_to(&self.socket, start, stdin, std::io::stderr)
     }
 
     fn output(&self, run: Run) -> std::io::Result<Vec<u8>> {
@@ -146,7 +146,7 @@ impl Vm for Running {
             cwd: Some(run.cwd),
             ..Start::default()
         };
-        bottle_agent_client::output(&self.socket, start)
+        bottle_agent_client::output(&self.socket, start, &mut std::io::stderr())
     }
 
     fn stop(&self) -> std::io::Result<()> {

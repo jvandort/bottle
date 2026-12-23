@@ -36,6 +36,41 @@ pub fn open(name: &str) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// How many builds' logs are kept.
+const BUILDS: usize = 20;
+
+/// A log of its own for a build that's starting, in logs/builds, named by when: what it says goes
+/// there as it's said, so it's there however the build ends. The oldest go.
+pub fn build() -> std::io::Result<(File, PathBuf)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // Makes logs/, private.
+    open("bottle")?;
+    let dir = crate::home().join("logs").join("builds");
+    std::fs::create_dir_all(&dir)?;
+    let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "log"))
+        .collect();
+    old.sort();
+    for path in old.iter().rev().skip(BUILDS - 1) {
+        let _ = std::fs::remove_file(path);
+    }
+    let path = dir.join(format!(
+        "{}-{}-{}.log",
+        now().replace(' ', "T").replace(':', "."),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    Ok((file, path))
+}
+
 /// This command's records, from now on, in the log `name`. Never fails a command: a log it can't
 /// open, it goes without.
 pub fn to_file(name: &str) {

@@ -13,6 +13,7 @@ mod exec;
 mod libkrun;
 mod machine;
 mod relocate;
+mod stall;
 mod upkeep;
 
 /// A failure of bottle-vm's own, not a command's: as ssh has it.

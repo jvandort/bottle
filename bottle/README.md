@@ -832,7 +832,12 @@ command records nothing more. So when bottle feels slow, see what it says:
     grep -A30 ' timing ' ~/.bottle/logs/bottle.log | tail -40
 
 Building an image shows what its steps say, each line with how long the build
-had taken by then (`[12.3s]`).
+had taken by then (`[12.3s]`). The same is in a file for each build in
+`~/.bottle/logs/builds`, the last 20 of them, however the build ended. When a step
+says nothing for 30 seconds, the build says what's running in its VM, so if one
+seems stuck, wait for that before pressing Ctrl-C. The disk and console of a
+build that was killed are kept for a day, in `~/.bottle/vm/stages` and
+`$TMPDIR/bottle-build-*.console`.
 
 Making, starting or resuming a bottle on a terminal also shows each step as it
 goes, with how long it's taken. The same steps are in the log, in parentheses,

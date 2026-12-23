@@ -161,49 +161,35 @@ fn send_stdin(mut stdin: impl Read, outgoing: &Mutex<UnixStream>) {
     }
 }
 
-/// Runs `start` to its end, with no input: what it said on its stdout, its stderr to this process's.
-/// An error unless it exits 0, saying how it ended.
-pub fn output(socket: &Path, start: Start) -> io::Result<Vec<u8>> {
+/// Runs `start` to its end, with no input: what it said on its stdout, its stderr to `stderr`. An
+/// error unless it exits 0, saying how it ended.
+pub fn output(socket: &Path, start: Start, stderr: &mut impl Write) -> io::Result<Vec<u8>> {
     let argv = start.argv.clone();
-    let (_, controls) = std::sync::mpsc::channel();
     let mut said = Vec::new();
-    let exit = run(
-        socket,
-        start,
-        io::empty(),
-        &mut said,
-        &mut io::stderr(),
-        controls,
-    )
-    .map_err(|e| io::Error::other(format!("{argv:?}: {e}")))?;
-    match exit {
-        Exit::Code(0) => Ok(said),
-        exit => Err(io::Error::other(format!("{argv:?}: {exit:?}"))),
-    }
+    let (_, controls) = std::sync::mpsc::channel();
+    let ran = run(socket, start, io::empty(), &mut said, stderr, controls);
+    exited_0(&argv, ran).map(|()| said)
 }
 
-/// Runs `start` to its end, `stdin` its input, its output (both streams) to this process's stderr:
-/// what a command run for its effect shows as it goes. An error unless it exits 0, saying how it
-/// ended.
-pub fn run_to_stderr(
+/// Runs `start` to its end, `stdin` its input, its output (both streams) to what `to` makes: what a
+/// command run for its effect shows as it goes. An error unless it exits 0, saying how it ended.
+pub fn run_to<W: Write>(
     socket: &Path,
     start: Start,
     stdin: impl Read + Send + 'static,
+    to: impl Fn() -> W,
 ) -> io::Result<()> {
     let argv = start.argv.clone();
     let (_, controls) = std::sync::mpsc::channel();
-    let exit = run(
-        socket,
-        start,
-        stdin,
-        &mut io::stderr(),
-        &mut io::stderr(),
-        controls,
-    )
-    .map_err(|e| io::Error::other(format!("{argv:?}: {e}")))?;
-    match exit {
-        Exit::Code(0) => Ok(()),
-        exit => Err(io::Error::other(format!("{argv:?}: {exit:?}"))),
+    let ran = run(socket, start, stdin, &mut to(), &mut to(), controls);
+    exited_0(&argv, ran)
+}
+
+fn exited_0(argv: &[String], ran: Result<Exit, Error>) -> io::Result<()> {
+    match ran {
+        Ok(Exit::Code(0)) => Ok(()),
+        Ok(exit) => Err(io::Error::other(format!("{argv:?}: {exit:?}"))),
+        Err(e) => Err(io::Error::other(format!("{argv:?}: {e}"))),
     }
 }
 

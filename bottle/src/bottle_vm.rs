@@ -147,7 +147,8 @@ impl Cli {
 
     /// `bottle-vm image build` of `recipe`, `context` mounted where its mount says, by
     /// `network`'s policy, tagged `tag`: its progress on this process's stderr, each line with how
-    /// long the build had taken as it began (stamp), the disks it made on stdout.
+    /// long the build had taken as it began (stamp), the disks it made on stdout. What's said is
+    /// kept in a log of the build's own too (log::build), and how it ended.
     pub fn build(
         &self,
         recipe: &Recipe,
@@ -193,19 +194,51 @@ impl Cli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::progress::leave();
+        // Never fails a build: one without is as good.
+        let mut kept = crate::log::build().ok();
+        if let Some((log, path)) = &mut kept {
+            let _ = writeln!(log, "Building {tag}");
+            crate::log::write("images", &format!("{tag}'s build is in {}", path.display()));
+        }
         let line = crate::timing::line(command.iter().map(std::ffi::OsStr::new));
         let began = Instant::now();
         let build = || {
             let mut child = cli.spawn()?;
             let said = child.stderr.take().unwrap();
-            let stamping = std::thread::spawn(move || stamp(said, std::io::stderr(), began));
+            let mut log = kept.as_ref().and_then(|(log, _)| log.try_clone().ok());
+            let stamping = std::thread::spawn(move || {
+                let to = Both(std::io::stderr(), log.as_mut());
+                stamp(said, to, began)
+            });
             let output = child.wait_with_output();
             let _ = stamping.join();
+            if let (Some((log, _)), Ok(output)) = (&mut kept, &output) {
+                let took = began.elapsed().as_secs_f64();
+                let _ = writeln!(log, "[{took:.1}s] Ended: {}", output.status);
+            }
             output
         };
         let output = crate::timing::timed(|| line, build).map_err(|_| self.missing());
         let _ = std::fs::remove_dir_all(&here);
         output
+    }
+}
+
+/// Writes to a terminal and a log: neither failing stops the other.
+struct Both<A, B>(A, Option<B>);
+
+impl<A: Write, B: Write> Write for Both<A, B> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if let Some(log) = &mut self.1 {
+            let _ = log.write_all(data);
+        }
+        let _ = self.0.write_all(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let _ = self.0.flush();
+        Ok(())
     }
 }
 

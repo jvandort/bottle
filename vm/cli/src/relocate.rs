@@ -196,7 +196,8 @@ mod tests {
         )));
         assert!(old.join("krun/machines/m").exists());
 
-        drop(pid);
+        // Not only closed: a process another test is starting may have it open until it execs.
+        pid.unlock().unwrap();
         relocate_from(&old, &new).unwrap();
         assert!(new.join("krun/machines/m").exists());
         fs::remove_dir_all(old).unwrap();

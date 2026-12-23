@@ -35,13 +35,13 @@ use std::thread;
 
 use bottle_agent_client::{Start, wait_for_agent};
 use bottle_disk::Archive;
-use bottle_disk::build::{Launch, Mount, Recipe, Run, Step, Store, Vm};
+use bottle_disk::build::{Launch, Mount, Recipe, Run, Step, Store, Vm, left};
 use bottle_disk::registry::{Reference, Registry};
 use bottle_formats::listing::Image;
 use bottle_net::policy::Decide as _;
 
 use crate::boot::Net;
-use crate::{FAILED, store};
+use crate::{FAILED, stall, store};
 
 /// The caching CA builds' cached hosts are answered with.
 const BUILDS_CA: &str = "bottle-builds";
@@ -361,6 +361,21 @@ fn report(disks: io::Result<Vec<PathBuf>>) -> ExitCode {
     }
 }
 
+/// Deletes the sockets and consoles builds that were killed left in `dir` (see
+/// bottle_disk::build::left).
+fn forget_left(dir: &Path) {
+    let pid = |name: &str| {
+        let rest = name.strip_prefix("bottle-build-")?;
+        let (rest, kind) = rest.split_once('.')?;
+        (["sock", "sock.net", "console"].contains(&kind))
+            .then(|| rest.split_once('-')?.0.parse().ok())
+            .flatten()
+    };
+    for path in left(dir, pid) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// Boots build VMs with `bottle-vm boot`.
 struct Boot {
     net: Net,
@@ -415,6 +430,7 @@ impl Launch for Boot {
         // A unix socket's path has room for only so many characters (104 on macOS): in the
         // temporary directory, not the store.
         static N: AtomicU32 = AtomicU32::new(0);
+        forget_left(&env::temp_dir());
         let base = env::temp_dir().join(format!(
             "bottle-build-{}-{}",
             std::process::id(),
@@ -442,6 +458,8 @@ impl Launch for Boot {
             .args(["--cpus", CPUS, "--mem", MEM_MIB, "--console"])
             .arg(&console)
             .stdin(Stdio::null())
+            // Not this process's, which is read to its end: a VM outliving it would hold that up.
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
         let mut child = child;
@@ -466,6 +484,26 @@ impl Launch for Boot {
 }
 
 impl Booted {
+    /// Watches a step: one that goes quiet has what the VM's doing said, so a build that's stuck
+    /// says where (see stall).
+    fn watch(&self) -> stall::Watch {
+        let (socket, console, pid) = (self.socket.clone(), self.console.clone(), self.child.id());
+        stall::Watch::start(stall::QUIET, move |quiet| {
+            let mut said = vec![format!(
+                "bottle-vm: nothing from this step in {} seconds; the VM (process {pid} here) is running:",
+                quiet.as_secs()
+            )];
+            said.extend(stall::look(&socket));
+            let console = fs::read_to_string(&console).unwrap_or_default();
+            let tail: Vec<&str> = console.lines().rev().take(20).collect();
+            if !tail.is_empty() {
+                said.push("its console, at the end:".into());
+                said.extend(tail.into_iter().rev().map(String::from));
+            }
+            eprintln!("{}", said.join("\n  "));
+        })
+    }
+
     /// `e`, and the end of the VM's console, which says why, if anything does.
     fn with_console(&self, e: io::Error) -> io::Error {
         let console = fs::read_to_string(&self.console).unwrap_or_default();
@@ -486,7 +524,8 @@ impl Vm for Booted {
             cwd: Some(run.cwd),
             ..Start::default()
         };
-        bottle_agent_client::run_to_stderr(&self.socket, start, stdin)
+        let watch = self.watch();
+        bottle_agent_client::run_to(&self.socket, start, stdin, || watch.stderr())
     }
 
     fn output(&self, run: Run) -> io::Result<Vec<u8>> {
@@ -496,7 +535,8 @@ impl Vm for Booted {
             cwd: Some(run.cwd),
             ..Start::default()
         };
-        bottle_agent_client::output(&self.socket, start)
+        let watch = self.watch();
+        bottle_agent_client::output(&self.socket, start, &mut watch.stderr())
     }
 
     fn stop(&self) -> io::Result<()> {

@@ -367,6 +367,7 @@ impl Store {
             .dir
             .join(format!(".{name}.ext4.{}", std::process::id()));
         let _ = fs::remove_file(&partial);
+        self.forget_left();
         let result = (|| {
             match &start {
                 Some(disk) => crate::copy::disk(disk, &partial)
@@ -391,11 +392,43 @@ impl Store {
         }
     }
 
+    /// Deletes the disks of builds that were killed.
+    fn forget_left(&self) {
+        // ".NAME.ext4.PID"
+        let pid = |name: &str| name.strip_prefix('.')?.split_once(".ext4.")?.1.parse().ok();
+        for path in left(&self.dir, pid) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     fn finish(&self, name: &str, stage: Stage) -> io::Result<()> {
         let path = self.dir.join(format!("{name}.json"));
         let json = serde_json::to_vec_pretty(&stage).unwrap();
         fs::write(&path, json).map_err(|e| other(format!("{}: {e}", path.display())))
     }
+}
+
+/// How long what a killed build leaves is kept, to see why it had to be.
+const KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// The files in `dir` that a process no longer running left, over a day ago: those whose names
+/// `pid` finds one in. A Ctrl-C kills a build where it stands, so it can't delete its own.
+pub fn left(dir: &Path, pid: impl Fn(&str) -> Option<i32>) -> Vec<PathBuf> {
+    let old = |entry: &fs::DirEntry| {
+        let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
+        Some(modified.elapsed().ok()? > KEPT)
+    };
+    let gone = |pid| {
+        rustix::process::Pid::from_raw(pid).is_some_and(|pid| {
+            rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+        })
+    };
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_str().and_then(&pid).is_some_and(gone))
+        .filter(|e| old(e) == Some(true))
+        .map(|e| e.path())
+        .collect()
 }
 
 /// Runs `argv` with `env`, in `cwd` (`/` if None), its output to stderr: what a build shows as
@@ -566,6 +599,47 @@ mod tests {
             ]
         );
         assert!(serde_json::from_str::<Recipe>(r#"{"steps": [{"nope": 1}]}"#).is_err());
+    }
+
+    #[test]
+    fn what_a_killed_build_left_goes_after_a_day() {
+        let dir = std::env::temp_dir().join(format!("bottle-left-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let (gone, running) = (gone.id(), std::process::id());
+        let file = |name: String, hours: u64| {
+            let file = fs::File::create(dir.join(name)).unwrap();
+            let age = std::time::Duration::from_secs(hours * 60 * 60);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        };
+        file(format!(".old.ext4.{gone}"), 25);
+        file(format!(".new.ext4.{gone}"), 23);
+        file(format!(".running.ext4.{running}"), 25);
+        file("stage.ext4".into(), 25);
+        file("stage.json".into(), 25);
+        let store = Store {
+            dir: dir.clone(),
+            mke2fs: "mke2fs".into(),
+        };
+        store.forget_left();
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                format!(".new.ext4.{gone}"),
+                format!(".running.ext4.{running}"),
+                "stage.ext4".into(),
+                "stage.json".into()
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
