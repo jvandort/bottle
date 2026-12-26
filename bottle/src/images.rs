@@ -497,56 +497,110 @@ fn install_script(
         ));
     }
     let theirs = repositories.iter().map(|(_, r)| *r);
-    lines.extend(up_to_date(theirs));
-    if !packages.is_empty() {
-        let quoted: Vec<String> = packages.iter().map(|p| crate::shell::quote(p)).collect();
-        lines.push(format!(
-            "apt-get $options install -y --no-install-recommends {}",
-            quoted.join(" ")
-        ));
-    }
-    lines.push(CLEAR.into());
+    lines.extend(up_to_date(theirs, packages));
     lines.join("\n") + "\n"
 }
 
 /// The shell that brings an image with `repositories` already in its sources up to date.
 fn update_script(repositories: &[Repository]) -> String {
     let mut lines = vec!["set -eu".to_string()];
-    lines.extend(up_to_date(repositories.iter()));
-    lines.push(CLEAR.into());
+    lines.extend(up_to_date(repositories.iter(), &[]));
     lines.join("\n") + "\n"
 }
 
-/// What an apt step leaves nothing of in the image.
-const CLEAR: &str = "rm -rf /var/lib/apt/lists/* /run/bottle-build-ca.pem";
+/// Where an apt step keeps what isn't the image's. It's in memory, because what's deleted from a
+/// stage's disk still takes room on the host.
+const APT_SCRATCH: &str = "/run/bottle-apt";
 
-/// The lines that fetch what the repositories have, and bring every package up to date, a file the
-/// image changed kept. A build's https repositories (of `repositories`) are answered from bottle-vm's
-/// cache, behind the CA in $BOTTLE_BUILD_CA, which apt trusts for their hosts alone, from a file in
-/// /run that doesn't stay in the image.
-fn up_to_date<'a>(repositories: impl Iterator<Item = &'a Repository>) -> Vec<String> {
-    let mut lines = Vec::new();
+/// apt runs this just before it runs dpkg, and gives it the paths of the packages to install, a line
+/// each (DPkg::Pre-Install-Pkgs, in apt.conf(5)). By then apt has chosen them and checked them. It
+/// uncompresses them all at once, where dpkg would do it as it installs them, one by one. Each is
+/// still a package that dpkg reads as any other, with the same files in it, and it's put where apt
+/// had it, as a link to memory.
+///
+/// If it can't, it fails, and then apt stops before it installs anything. /run has half of the build
+/// VM's memory, so what runs out first is most likely that.
+const UNCOMPRESS: &str = r#"#!/bin/sh
+set -eu
+if [ $# = 0 ]; then
+  # The biggest first, since they take the longest.
+  xargs -r ls -S | xargs -r -P "$(nproc)" -n 1 "$0" && exit
+  echo "The packages couldn't be uncompressed in the build VM's memory. What it has for them:" >&2
+  df -h "${0%/*}" >&2
+  exit 1
+fi
+new=$(mktemp "${0%/*}/XXXXXX.deb")
+control=$new.control
+# The header of a member of an ar file, which is what a package is: its name and size.
+member() { printf '%-16s%-12s%-6s%-6s%-8s%-10s`\n' "$1" 0 0 0 100644 "$2"; }
+size() { stat -c %s "$1"; }
+dpkg-deb --ctrl-tarfile "$1" > "$control"
+{
+  printf '!<arch>\n'
+  member debian-binary 4
+  printf '2.0\n'
+  member control.tar "$(size "$control")"
+  cat "$control"
+} > "$new"
+rm "$control"
+# How big data.tar is isn't known until it's there, so its header is written again after.
+start=$(size "$new")
+member data.tar 0 >> "$new"
+dpkg-deb --fsys-tarfile "$1" >> "$new"
+data=$(($(size "$new") - start - 60))
+member data.tar "$data" | dd of="$new" bs=1 seek="$start" conv=notrunc status=none
+ln -sf "$new" "$1"
+"#;
+
+/// The lines that fetch what the repositories have, bring every package up to date, a file the
+/// image changed kept, and install `packages`. A build's https repositories (of `repositories`) are
+/// answered from bottle-vm's cache, behind the CA in $BOTTLE_BUILD_CA, which apt trusts for their
+/// hosts alone, from a file that doesn't stay in the image.
+fn up_to_date<'a>(
+    repositories: impl Iterator<Item = &'a Repository>,
+    packages: &[String],
+) -> Vec<String> {
     let mut https: Vec<String> = repositories
         .filter(|r| split(&r.uri).0 == "https")
         .map(|r| split(&r.uri).1)
         .collect();
     https.sort();
     https.dedup();
-    lines.push("options=\"\"".into());
-    lines.push("if [ -n \"${BOTTLE_BUILD_CA:-}\" ]; then".into());
-    lines.push("  printf '%s\\n' \"$BOTTLE_BUILD_CA\" > /run/bottle-build-ca.pem".into());
+    // Debian's image has apt keep its lists compressed and no cache of them, for a smaller image.
+    // They're in memory here, so it needn't read them again and again. What it runs before dpkg
+    // doesn't get these options, and is 1.5 seconds quicker for finding none in /var/lib/apt/lists.
+    let mut lines = vec![
+        format!("scratch={APT_SCRATCH}"),
+        "mkdir -p \"$scratch/lists\"".into(),
+        format!("cat > \"$scratch/uncompress\" <<'END'\n{UNCOMPRESS}END"),
+        "chmod +x \"$scratch/uncompress\"".into(),
+        "options=\"-o Dir::State::lists=$scratch/lists -o Acquire::GzipIndexes=false\"".into(),
+        "options=\"$options -o Dir::Cache::pkgcache=$scratch/pkgcache.bin\"".into(),
+        "options=\"$options -o Dir::Cache::srcpkgcache=$scratch/srcpkgcache.bin\"".into(),
+        "options=\"$options -o DPkg::Pre-Install-Pkgs::=$scratch/uncompress\"".into(),
+        "if [ -n \"${BOTTLE_BUILD_CA:-}\" ]; then".into(),
+        "  printf '%s\\n' \"$BOTTLE_BUILD_CA\" > \"$scratch/ca.pem\"".into(),
+    ];
     for host in https {
         lines.push(format!(
-            "  options=\"$options -o Acquire::https::{host}::CaInfo=/run/bottle-build-ca.pem\""
+            "  options=\"$options -o Acquire::https::{host}::CaInfo=$scratch/ca.pem\""
         ));
     }
-    lines.push("fi".into());
-    lines.push("# shellcheck disable=SC2086 # word splitting is intended".into());
-    lines.push("apt-get $options update".into());
-    lines.push(
-        "apt-get $options -o Dpkg::Options::=--force-confold dist-upgrade -y --no-install-recommends"
-            .into(),
-    );
+    let packages: String = packages
+        .iter()
+        .map(|p| format!(" {}", crate::shell::quote(p)))
+        .collect();
+    lines.extend([
+        "fi".into(),
+        "# shellcheck disable=SC2086 # word splitting is intended".into(),
+        "apt-get $options update".into(),
+        // It installs the packages it's given too.
+        format!(
+            "apt-get $options -o Dpkg::Options::=--force-confold dist-upgrade -y \
+             --no-install-recommends{packages}"
+        ),
+        "rm -rf \"$scratch\" /var/lib/apt/lists/*".into(),
+    ]);
     lines
 }
 
@@ -698,7 +752,7 @@ mod tests {
         assert_eq!(recipe["pull"], DEBIAN);
         let steps = recipe["steps"].as_array().unwrap();
         assert!(steps[0]["run"][2].as_str().unwrap().contains(
-            "install -y --no-install-recommends ca-certificates git openssh-server sudo tini"
+            "dist-upgrade -y --no-install-recommends ca-certificates git openssh-server sudo tini"
         ));
         assert_eq!(steps[1]["label"], PACKAGES_LABEL);
         assert_eq!(steps[2]["run"], json!(["/bin/sh", "-c", TRUST_BUILD_CA]));
@@ -791,5 +845,77 @@ mod tests {
             key: "k.gpg".into(),
         };
         assert_eq!(list_name(&r), "packages.example.com-apt-x-y");
+    }
+
+    /// Runs UNCOMPRESS as apt does, on a package this makes. Only where there's dpkg-deb, which a
+    /// Mac hasn't got.
+    #[test]
+    fn a_package_is_uncompressed_with_the_same_in_it_or_it_fails() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        if Command::new("dpkg-deb").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bottle-uncompress.{}", std::process::id()));
+        let (tree, scratch) = (dir.join("tree"), dir.join("scratch"));
+        fs::create_dir_all(tree.join("DEBIAN")).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(tree.join("file"), "a".repeat(100_001)).unwrap();
+        let control = "Package: a\nVersion: 1\nArchitecture: all\nMaintainer: a\nDescription: a\n";
+        fs::write(tree.join("DEBIAN/control"), control).unwrap();
+        let script = scratch.join("uncompress");
+        fs::write(&script, UNCOMPRESS).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let deb = |args: &[&str], path: &Path| {
+            let ran = Command::new("dpkg-deb").args(args).arg(path).output();
+            let ran = ran.unwrap();
+            assert!(ran.status.success(), "{ran:?}");
+            ran.stdout
+        };
+        let (good, bad) = (dir.join("a_1%3a1.deb"), dir.join("bad.deb"));
+        let build = ["--root-owner-group", "--build", tree.to_str().unwrap()];
+        deb(&build, &good);
+        fs::write(&bad, "not a package").unwrap();
+        let read = || [deb(&["--info"], &good), deb(&["--fsys-tarfile"], &good)];
+        let (before, size) = (read(), fs::metadata(&good).unwrap().len());
+
+        let run = |path: &Path| {
+            let mut ran = Command::new(&script)
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let line = format!("{}\n", path.display());
+            ran.stdin
+                .take()
+                .unwrap()
+                .write_all(line.as_bytes())
+                .unwrap();
+            ran.wait_with_output().unwrap()
+        };
+        let ran = run(&good);
+        assert!(ran.status.success(), "{ran:?}");
+        // Nothing's left but the script and the package.
+        assert_eq!(fs::read_dir(&scratch).unwrap().count(), 2);
+        assert!(fs::metadata(&good).unwrap().len() > size.max(100_000));
+        // All but the first line, which says the size.
+        let after = read();
+        let info = |said: &[u8]| {
+            let said = String::from_utf8_lossy(said).into_owned();
+            said.split_once("control archive")
+                .map(|(_, rest)| rest.lines().skip(1).collect::<String>())
+        };
+        assert_eq!(info(&after[0]), info(&before[0]));
+        assert_eq!(after[1], before[1]);
+
+        let ran = run(&bad);
+        assert!(!ran.status.success(), "{ran:?}");
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(said.contains("couldn't be uncompressed"), "{said}");
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "not a package");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

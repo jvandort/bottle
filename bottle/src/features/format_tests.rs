@@ -1626,7 +1626,7 @@ fn one_step_first_every_repository_then_every_package_once() {
         ),
         "deb [signed-by=/etc/apt/keyrings/example.asc] https://apt.example/stable stable main"
             .into(),
-        "apt-get $options install -y --no-install-recommends curl jq claude-code\n".into(),
+        " dist-upgrade -y --no-install-recommends curl jq claude-code\n".into(),
         "Acquire::https::apt.example::CaInfo".into(),
     ] {
         assert!(script.contains(&said), "{said} in {script}");
@@ -1678,8 +1678,10 @@ fn without_any_whats_there_is_brought_up_to_date_and_nothing_installed() {
     f.feature("tools", json!({}));
     let built = image(&["tools"]);
     let script = built["packages"]["steps"][0]["run"][2].as_str().unwrap();
-    assert!(script.contains(" dist-upgrade -y"), "{script}");
-    assert!(!script.contains(" install -y"), "{script}");
+    assert!(
+        script.contains(" dist-upgrade -y --no-install-recommends\n"),
+        "{script}"
+    );
     let recipe = built["recipe"].clone();
     // Its install.sh, between trusting the builds' CA and no longer.
     assert_eq!(recipe["steps"].as_array().unwrap().len(), 3);
