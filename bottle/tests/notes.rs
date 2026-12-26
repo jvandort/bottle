@@ -274,7 +274,12 @@ fn a_thread_shares_the_repos_notes_and_the_global() {
     let record = f.record("fix-it");
     let mounts = record["mounts"].as_array().unwrap();
     for (mount, path, store, ns) in [
-        (&mounts[2], "/repo-notes", &repo_notes, "fix-it".to_string()),
+        (
+            &mounts[2],
+            "/repo-notes/project",
+            &repo_notes,
+            "fix-it".to_string(),
+        ),
         (
             &mounts[3],
             "/global-notes",
@@ -362,7 +367,11 @@ fn threads_share_one_store_each_with_a_lane_of_its_own() {
 fn a_pause_keeps_the_shared_notes_checkouts_too() {
     let f = started();
     let there = f.there("fix-it");
-    fs::write(there.join("repo-notes").join("Draft.md"), "a gotcha\n").unwrap();
+    fs::write(
+        there.join("repo-notes/project").join("Draft.md"),
+        "a gotcha\n",
+    )
+    .unwrap();
     fs::write(
         there.join("global-notes").join("Draft.md"),
         "a preference\n",
@@ -374,7 +383,7 @@ fn a_pause_keeps_the_shared_notes_checkouts_too() {
     f.ok(&["shell", "fix-it"]);
     let there = f.there("fix-it");
     assert_eq!(
-        fs::read_to_string(there.join("repo-notes").join("Draft.md")).unwrap(),
+        fs::read_to_string(there.join("repo-notes/project").join("Draft.md")).unwrap(),
         "a gotcha\n"
     );
     assert_eq!(

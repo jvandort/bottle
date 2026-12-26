@@ -80,7 +80,8 @@ has a lane there as it has in its own repo. Your remote for it, in that repo, is
 The agent is told what they are, and to name a change's branch the same in each.
 A thread keeps the path it was first given for each. One whose own repo is
 `/workspace` has the others in `/workspace2`, since `/workspace` is a checkout.
-A snapshot keeps them all. It goes one way: the other repo's own threads don't
+A snapshot keeps them all. The thread has each one's shared notes too (see Notes).
+It goes one way: the other repo's own threads don't
 get this one.
 
 A new thread has them from the start, and one there already gets them with its
@@ -110,7 +111,7 @@ them. `bottle` alone lists what deleted threads left, in every repo, to read
 and then delete.
 
 Every thread also shares two stores of notes, for what every agent should know
-beyond its own thread: the repo's, at `/repo-notes`, for agents working in it
+beyond its own thread: the repo's, at `/repo-notes/<repo>`, for agents working in it
 (how to build and test it, its gotchas), kept in
 `~/.bottle/<repo key>/repo-notes`; and the global, at `/global-notes`, for
 agents in any repo (how you work: your preferences, voice and style), kept in
@@ -120,7 +121,9 @@ a lane of its own, which you review as you would its code: each thread's lane
 is a remote of the store, `bottle/<thread>` in the repo's and
 `bottle/<repo key>/<thread>` in the global, and `curate review` and `curate
 integrate` work as in your repo. Nothing a thread proposes reaches another
-until you merge it.
+until you merge it. A thread that works in other repos too has each one's notes,
+at `/repo-notes/<name>`, with a lane there named as in the global. One made before
+threads could has its own repo's at `/repo-notes`, and the others' in `/repo-notes2`.
 
 In each, `rules/` is what Claude is given without asking: a rule loads with
 every session, or, with `paths:` frontmatter, when the agent reads a file it

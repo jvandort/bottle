@@ -9,15 +9,16 @@
 //! a delete leaves them; and a new thread of the same name finds them. The lane's namespaces are
 //! named once for all, notes-out and notes-in, since the repo is one thread's alone.
 //!
-//! Beside them, every thread has two stores of notes it shares (Shared): the repo's, for agents
-//! working in that repo, at /repo-notes, and the global, for agents in any repo, at /global-notes.
+//! Beside them, every thread has stores of notes it shares (Shared): one for each repo it works in,
+//! for agents working in that repo, at /repo-notes/NAME (its own repo's at /repo-notes, for a thread
+//! from before it could have others'), and the global, for agents in any repo, at /global-notes.
 //! Shared is why they're yours to approve: what one thread writes there, every thread reads. So
 //! each is a repo with a lane per thread, as a thread's repo has: the bottle checks out your main
 //! (`host`), and proposes on branches it pushes to its lane (`agent`), which you review and merge,
 //! or not. Nothing a thread writes reaches another but by your merge.
 //!
-//! In each, `rules/` is what Claude is given without asking (the claude feature links
-//! ~/.claude/rules/repo and ~/.claude/rules/global to them): a rule loads with every session, or,
+//! In each, `rules/` is what Claude is given without asking (~/.claude/rules has a link to each: the
+//! global's by the claude feature, a repo's as a Claude session starts, sessions.rs): a rule loads with every session, or,
 //! with `paths:`, when a file it names is read. The rest is read when wanted. So a change under
 //! `rules/` is one to every agent's context, and is reviewed as such.
 //!
@@ -30,6 +31,7 @@ use std::path::{Path, PathBuf};
 use crate::git::git;
 use crate::lanes::{self, Lane};
 use crate::repos::Repo;
+use crate::threads::Thread;
 
 /// Where a thread's bottle has them.
 pub const MOUNT: &str = "/notes";
@@ -42,7 +44,7 @@ pub const PUSHED_TO: &str = "agent";
 pub const APPROVED: &str = "host";
 /// What Obsidian writes for whoever has the vault open: theirs, not the notes.
 const GITIGNORE: &str = ".obsidian/\n.trash/\n";
-/// Where the shared stores are mounted.
+/// Where the shared stores are mounted: the repos' each in the first.
 pub const REPO_MOUNT: &str = "/repo-notes";
 pub const GLOBAL_MOUNT: &str = "/global-notes";
 /// The repo's store, in the repo's bottle directory: a name no thread can have (threads::create).
@@ -139,34 +141,45 @@ fn init(path: &Path, first: &str, files: &[(&str, &str)]) -> Result<(), String> 
 /// thread's lane in it, whose namespaces are `<prefix>-out` and `<prefix>-in`, and your remote for
 /// it.
 pub struct Shared {
-    pub mount: &'static str,
+    pub mount: String,
     pub path: PathBuf,
+    /// Its link in ~/.claude/rules.
+    pub rules: String,
     /// Which agents it's for, in Markdown: those in `app`, or in any repo.
     pub readers: String,
     lane: Lane,
     first: &'static str,
 }
 
-/// The stores `thread` of `repo` shares: the repo's, where a lane is the thread's own, as in the
-/// repo (`bottle/<thread>`); and the global, where every repo's threads have theirs
-/// (`bottle/<repo key>/<thread>`).
-pub fn shared(repo: &Repo, thread: &str) -> [Shared; 2] {
-    [
-        Shared {
-            mount: REPO_MOUNT,
-            path: repo.directory().join(REPO_STORE),
-            readers: format!("`{}`", repo.name),
-            lane: Lane::of(thread),
-            first: "The repo's notes",
-        },
-        Shared {
-            mount: GLOBAL_MOUNT,
-            path: global_path(),
-            readers: "any repo".into(),
-            lane: Lane::of_repos(&repo.key(), thread),
-            first: "The global notes",
-        },
-    ]
+/// The stores `thread` of `repo` shares: its repo's, where a lane is the thread's own, as in the
+/// repo (`bottle/<thread>`); each other repo's that it works in, and the global, where every repo's
+/// threads have theirs (`bottle/<repo key>/<thread>`).
+pub fn shared(repo: &Repo, thread: &Thread) -> Vec<Shared> {
+    let far = || Lane::of_repos(&repo.key(), &thread.name);
+    let repos = |of: &Repo, mount: &str, rules: String, lane: Lane| Shared {
+        mount: mount.into(),
+        path: of.directory().join(REPO_STORE),
+        rules,
+        readers: format!("`{}`", of.name),
+        lane,
+        first: "The repo's notes",
+    };
+    let own = Lane::of(&thread.name);
+    let mut all = vec![repos(repo, &thread.repo_notes, "repo".into(), own)];
+    for other in &thread.repos {
+        // By the name bottle knows it by, as its store is kept by its key.
+        let of = Repo::new(other.name(), &other.repo);
+        all.push(repos(&of, &other.notes, format!("repo-{}", of.name), far()));
+    }
+    all.push(Shared {
+        mount: GLOBAL_MOUNT.into(),
+        path: global_path(),
+        rules: "global".into(),
+        readers: "any repo".into(),
+        lane: far(),
+        first: "The global notes",
+    });
+    all
 }
 
 /// Where the global notes are kept: bottle's.
@@ -195,8 +208,9 @@ impl Shared {
     }
 }
 
-/// Move `old`'s lanes in the stores it shares to `new`'s, in those there are.
-pub fn rename_shared(repo: &Repo, old: &str, new: &str) -> Result<(), String> {
+/// Move `old`'s lanes in the stores it shares to those of `new`, the same thread renamed, in those
+/// there are.
+pub fn rename_shared(repo: &Repo, old: &Thread, new: &Thread) -> Result<(), String> {
     for (from, to) in shared(repo, old).iter().zip(shared(repo, new).iter()) {
         if from.path.join(".git").exists() {
             from.lane.rename(&from.path, &to.lane)?;

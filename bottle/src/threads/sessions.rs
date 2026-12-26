@@ -5,6 +5,7 @@ use serde::Deserialize;
 use super::checkouts::register_lanes;
 use crate::bottles::State;
 use crate::engine::Engine;
+use crate::notes;
 use crate::repos::Repo;
 
 use super::CLAUDE;
@@ -24,12 +25,37 @@ use super::{TERM, Thread};
 /// they approved since is what Claude reads first. Only a checkout on main, and only a fast-forward:
 /// a thread that left one elsewhere, or committed on main, keeps it as it is. Quietly, and whatever
 /// happens: Claude starts either way.
-pub(super) fn session_script(session: &str) -> &'static str {
-    match session {
-        CLAUDE => concat!(
-            "for notes in /repo-notes /global-notes; do ",
-            "[ \"$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)\" != main ] || ",
-            "git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ",
+///
+/// Each repo's notes' rules are linked to in ~/.claude/rules then too, since where they are is the
+/// thread's to say, not its image's. `shared` is the notes, with the name of each one's link.
+pub(super) fn session_script(session: &str, shared: &[(String, String)]) -> String {
+    if session != CLAUDE {
+        return "exec bash -l".into();
+    }
+    let q = crate::shell::quote;
+    let paths: Vec<String> = shared.iter().map(|(path, _)| q(path)).collect();
+    let links: String = shared
+        .iter()
+        .map(|(path, name)| {
+            let rules = q(&format!("{path}/rules"));
+            format!(
+                "ln -sfn {rules} \"$HOME/.claude/rules/\"{} 2>/dev/null; ",
+                q(name)
+            )
+        })
+        .collect();
+    let refresh = match paths.is_empty() {
+        true => String::new(),
+        false => format!(
+            "for notes in {}; do \
+             [ \"$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)\" != main ] || \
+             git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ",
+            paths.join(" ")
+        ),
+    };
+    refresh
+        + &links
+        + concat!(
             "set --; ",
             // Claude keeps a directory's conversations under its path, all but letters and digits
             // made -s.
@@ -38,9 +64,7 @@ pub(super) fn session_script(session: &str) -> &'static str {
             "if command -v bottle-event >/dev/null; ",
             "then set -- \"$@\" --dangerously-load-development-channels server:events; fi; ",
             "exec claude \"$@\""
-        ),
-        _ => "exec bash -l",
-    }
+        )
 }
 
 /// Attaches to the session named by $1, whose command is $2 (as shpool's --cmd takes it). shpool
@@ -132,7 +156,7 @@ pub fn attach(
         attach_script(),
         "attach".into(),
         session.into(),
-        session_command(session),
+        session_command(session, &shared_notes(repo, thread)),
         workdir(engine, repo, thread)?,
     ];
     engine.attach(&thread.bottle, &argv, None)
@@ -281,7 +305,7 @@ pub(super) fn ensure_session(
         "--dir".into(),
         workdir(engine, repo, thread)?,
         "--cmd".into(),
-        session_command(session),
+        session_command(session, &shared_notes(repo, thread)),
         session.into(),
     ];
     let starting = match session {
@@ -291,9 +315,20 @@ pub(super) fn ensure_session(
     crate::progress::step(starting, || engine.run(&thread.bottle, &argv, None, true)).map(|_| ())
 }
 
+/// The notes the thread shares, as session_script takes them. The broker's thread shares none.
+fn shared_notes(repo: &Repo, thread: &Thread) -> Vec<(String, String)> {
+    if thread.broker {
+        return Vec::new();
+    }
+    notes::shared(repo, thread)
+        .into_iter()
+        .map(|s| (s.mount, s.rules))
+        .collect()
+}
+
 /// What a session runs, as shpool's --cmd takes it.
-pub fn session_command(session: &str) -> String {
-    ["sh", "-c", session_script(session)]
+pub fn session_command(session: &str, shared: &[(String, String)]) -> String {
+    ["sh", "-c", &session_script(session, shared)]
         .iter()
         .map(|a| crate::shell::quote(a))
         .collect::<Vec<_>>()

@@ -65,6 +65,11 @@ one, and it works in these too:
 
 The Git workflow above holds in each of them, and each has a lane of its own.
 
+- **Read its `CLAUDE.md`**, if it has one, before you work in it, and follow it
+  there. Only `{workspace}`'s loads by itself.
+- **Its shared notes** are for agents working in it, whichever repo their thread is
+  of. Their rules load by themselves, as the others do. What you learn about that
+  repo is proposed there, not in `{repo_notes}`.
 - **A change that spans repos** is a branch in each. Give them the same name, and
   tell the user which repos it's in and which to merge first, if that matters.
 - **After a push to one of these**, tell the user which repo and branch it's in,
@@ -113,8 +118,8 @@ describes.
 const SHARED: &str = r#"
 ## Shared notes
 
-`/repo-notes` and `/global-notes` hold what every agent should know beyond its
-own thread. `/repo-notes` is for every agent working in `{repo}`, and
+`{repo_notes}` and `/global-notes` hold what every agent should know beyond its
+own thread. `{repo_notes}` is for every agent working in `{repo}`, and
 `/global-notes` is for every agent in any repo. Their `main` tracks `host/main`,
 which is the user's own and holds what they approved. You propose changes, and
 the user reviews every line and merges it or not.
@@ -126,7 +131,7 @@ the user reviews every line and merges it or not.
 - **Which one** depends on who it's for. `/global-notes` is for how the user
   works anywhere, such as their preferences, voice, style, and how they
   judge code, and for know-how that holds in any repo, such as a language or a tool.
-  `/repo-notes` is for agents in `{repo}`, such as how to build, run, and
+  `{repo_notes}` is for agents in `{repo}`, such as how to build, run, and
   test it, and its gotchas and conventions.
 - **Where in them** decides when agents see it. `rules/` is given to agents
   without their asking. `rules/index.md` loads into every session with the
@@ -234,6 +239,8 @@ pub struct Told {
     pub push: &'static str,
     /// If it's another repo the thread works in than its own: the user's remote there for its lane.
     pub remote: Option<String>,
+    /// If it's a repo the thread works in: where that repo's shared notes are.
+    pub notes: Option<String>,
 }
 
 /// What a snapshot keeps, for a bottle with these checkouts (snapshots.rs keeps each), and how it's asked for.
@@ -266,17 +273,20 @@ pub fn sidecar_itself(thread: &str, repo: &str) -> String {
 
 /// OTHERS, of those of `checkouts` that are other repos the thread works in; nothing if none is.
 fn others(checkouts: &[Told]) -> String {
-    let all: Vec<(&str, &str)> = checkouts
+    let all: Vec<(&str, &str, &str)> = checkouts
         .iter()
-        .filter_map(|c| Some((c.path.as_str(), c.remote.as_deref()?)))
+        .filter_map(|c| Some((c.path.as_str(), c.remote.as_deref()?, c.notes.as_deref()?)))
         .collect();
     if all.is_empty() {
         return String::new();
     }
-    let paths: Vec<String> = all.iter().map(|(p, _)| format!("- `{p}`")).collect();
+    let paths: Vec<String> = all
+        .iter()
+        .map(|(p, _, n)| format!("- `{p}`, whose shared notes are at `{n}`"))
+        .collect();
     let pickups: Vec<String> = all
         .iter()
-        .map(|(p, r)| format!("      # {p}\n      git fetch {r} && git switch genie/<feature>"))
+        .map(|(p, r, _)| format!("      # {p}\n      git fetch {r} && git switch genie/<feature>"))
         .collect();
     OTHERS
         .replace("{others}", &paths.join("\n"))
@@ -291,8 +301,11 @@ pub fn advice(thread: &str, repo: &str, checkouts: &[Told], sidecar: &str) -> St
         .collect();
     // A thread's first is its own repo.
     let workspace = checkouts.first().map_or("", |c| c.path.as_str());
+    let repo_notes = checkouts.first().and_then(|c| c.notes.as_deref());
+    let repo_notes = repo_notes.unwrap_or_default();
     (ADVICE.to_string() + &others(checkouts) + NOTES + SHARED)
         .replace("{workspace}", workspace)
+        .replace("{repo_notes}", repo_notes)
         .replace("{thread}", thread)
         .replace("{repo}", repo)
         .replace("{checkouts}", &rows.join("\n"))
@@ -315,6 +328,7 @@ mod tests {
             what: "your personal notes".into(),
             push: MAIN,
             remote: None,
+            notes: None,
         };
         let spec = Spec::of(json!({"features": [], "memory": "2G"}));
         assert_eq!(

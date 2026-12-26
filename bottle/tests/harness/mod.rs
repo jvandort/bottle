@@ -420,7 +420,8 @@ impl Bottle {
             .expect("a thread record")
             .join("thread.json");
         let mut told = read_json(&record).unwrap();
-        told["repos"] = json!([{"path": "/workspace/tool", "repo": tool}]);
+        told["repos"] =
+            json!([{"path": "/workspace/tool", "repo": tool, "notes": "/repo-notes/tool"}]);
         write_json(&record, &told);
         tool
     }
@@ -731,7 +732,7 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// What each session runs, and the script that attaches to one (threads.rs).
-pub const CLAUDE_SESSION: &str = r#"for notes in /repo-notes /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[^A-Za-z0-9]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
+pub const CLAUDE_SESSION: &str = r#"for notes in /repo-notes/project /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ln -sfn /repo-notes/project/rules "$HOME/.claude/rules/"repo 2>/dev/null; ln -sfn /global-notes/rules "$HOME/.claude/rules/"global 2>/dev/null; set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[^A-Za-z0-9]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
 pub const SHELL_SESSION: &str = "exec bash -l";
 pub const ATTACH: &str = r#"attach() {
   for i in $(seq 20); do [ "$(stty size)" = "0 0" ] || { shpool attach -f "$1"; return; }; sleep 0.1; done
@@ -832,7 +833,7 @@ pub fn argv(words: &[&str]) -> Vec<String> {
 /// What a snapshot is (snapshots.rs): its files.
 pub const WORKSPACE_ARCHIVE: &str = "workspace-project.tar.gz";
 pub const NOTES_ARCHIVE: &str = "notes.tar.gz";
-pub const REPO_NOTES_ARCHIVE: &str = "repo-notes.tar.gz";
+pub const REPO_NOTES_ARCHIVE: &str = "repo-notes-project.tar.gz";
 pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";
 pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
 pub const WORK: &str = "work.txt";

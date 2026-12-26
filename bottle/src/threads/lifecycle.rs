@@ -94,6 +94,7 @@ pub fn create(
         },
         sidecar: None,
         workspace: place(WORKSPACE, &repo.name, &[]),
+        repo_notes: place(notes::REPO_MOUNT, &repo.name, &[]),
         repos: Vec::new(),
         archived: None,
     };
@@ -342,7 +343,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
     for ((path, from), (_, to)) in lanes(repo, thread).into_iter().zip(lanes(repo, &to)) {
         from.rename(&path, &to)?;
     }
-    notes::rename_shared(repo, &thread.name, new)?;
+    notes::rename_shared(repo, thread, &to)?;
     fs::rename(directory(repo, &thread.name), directory(repo, new)).map_err(|e| e.to_string())?;
     let renamed = Thread {
         name: new.into(),

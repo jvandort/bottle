@@ -120,11 +120,12 @@ JSON
 ln -sfn "$home/BOTTLE.md" "$home/.claude/CLAUDE.md"
 
 # Claude's rules are the rules/ of the notes a thread shares (bottle's
-# notes.rs): the repo's and the global. A rule loads with every session, or,
-# with paths:, when a file it names is read. A bottle without them (the
-# broker's) has links to nothing, which Claude passes over.
+# notes.rs): each repo's and the global. A rule loads with every session, or,
+# with paths:, when a file it names is read. The repos' are linked to as a
+# session starts, as where they are depends on the thread (sessions.rs). A
+# bottle without the global (the broker's) has a link to nothing, which Claude
+# passes over.
 install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude/rules"
-ln -sfn /repo-notes/rules "$home/.claude/rules/repo"
 ln -sfn /global-notes/rules "$home/.claude/rules/global"
 chown -h "$_REMOTE_USER:$_REMOTE_USER" "$home/.claude/settings.json" "$home/.claude.json" "$home/.claude/CLAUDE.md" \
-  "$home/.claude/rules/repo" "$home/.claude/rules/global"
+  "$home/.claude/rules/global"

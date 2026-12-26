@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::succeeds;
 use crate::lanes::Lane;
+use crate::notes;
 use crate::repos::{self, Repo, default_spec};
 use crate::snapshots;
 use crate::specs::Spec;
@@ -93,6 +94,10 @@ pub struct Thread {
     /// it's WORKSPACE itself, as every thread's was once.
     #[serde(default = "workspace", skip_serializing_if = "is_workspace")]
     pub workspace: String,
+    /// Where they have its repo's shared notes checked out, chosen and kept the same way. Unsaid, it's
+    /// notes::REPO_MOUNT itself.
+    #[serde(default = "repo_notes", skip_serializing_if = "is_repo_notes")]
+    pub repo_notes: String,
     /// The repos it works in beside its own, each since a bottle of it was made with it. Its own to
     /// say, not the repo's settings: a repo taken out of those is still one the thread has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,6 +115,14 @@ fn is_workspace(path: &str) -> bool {
     path == super::WORKSPACE
 }
 
+fn repo_notes() -> String {
+    notes::REPO_MOUNT.into()
+}
+
+fn is_repo_notes(path: &str) -> bool {
+    path == notes::REPO_MOUNT
+}
+
 /// A repo a thread works in beside its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkRepo {
@@ -117,6 +130,8 @@ pub struct WorkRepo {
     pub path: String,
     /// Where it is on this machine.
     pub repo: PathBuf,
+    /// Where its bottle has the repo's shared notes: `/repo-notes/app`.
+    pub notes: String,
 }
 
 impl WorkRepo {
@@ -414,7 +429,9 @@ mod tests {
                 ..Settings::default()
             }),
             workspace: "/workspace/r".into(),
+            repo_notes: "/repo-notes/r".into(),
             repos: vec![WorkRepo {
+                notes: "/repo-notes/app".into(),
                 path: "/workspace/app".into(),
                 repo: "/src/app".into(),
             }],
@@ -442,6 +459,7 @@ mod tests {
         let thread: Thread = serde_json::from_value(old.clone()).unwrap();
         assert!(thread.repos.is_empty());
         assert_eq!(thread.workspace, "/workspace");
+        assert_eq!(thread.repo_notes, "/repo-notes");
         assert_eq!(serde_json::to_value(&thread).unwrap(), old);
     }
 

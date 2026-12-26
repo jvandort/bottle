@@ -34,6 +34,8 @@ enum Of {
         repo: PathBuf,
         base: Option<String>,
         lane: Lane,
+        /// Where its shared notes are.
+        notes: String,
     },
     /// The thread's own notes, made with their first commit, `first`, if they aren't there.
     Notes { path: PathBuf, first: String },
@@ -68,6 +70,7 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
             repo: repo.path.clone(),
             base: thread.base.clone(),
             lane: Lane::of(&thread.name),
+            notes: thread.repo_notes.clone(),
         },
     }];
     for other in &thread.repos {
@@ -83,14 +86,15 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
                 base: None,
                 // By its repo's key too: the other repo may have a thread of the same name.
                 lane: Lane::of_repos(&repo.key(), &thread.name),
+                notes: other.notes.clone(),
             },
         });
     }
     all.push(notes(format!("Notes of thread {}", thread.name)));
-    for shared in notes::shared(repo, &thread.name) {
+    for shared in notes::shared(repo, thread) {
         all.push(Checkout {
-            path: shared.mount.into(),
-            archive: snapshots::archive_name(shared.mount),
+            path: shared.mount.clone(),
+            archive: snapshots::archive_name(&shared.mount),
             what: format!("notes for every agent in {}", shared.readers),
             push: advice::BRANCHES,
             of: Of::Shared(shared),
@@ -116,6 +120,10 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
                 Of::Work {
                     own: false, lane, ..
                 } => Some(lane.remote().to_string()),
+                _ => None,
+            },
+            notes: match &c.of {
+                Of::Work { notes, .. } => Some(notes.clone()),
                 _ => None,
             },
         })
@@ -264,6 +272,7 @@ impl Checkout {
                 repo,
                 base,
                 lane,
+                ..
             } => Mount {
                 path: self.path,
                 repo,
@@ -321,6 +330,7 @@ mod tests {
         std::fs::create_dir_all(tool.join(".git")).unwrap();
         let repos = vec![WorkRepo {
             path: "/workspace2/tool".into(),
+            notes: "/repo-notes2/tool".into(),
             repo: tool.clone(),
         }];
         let thread = Thread {
@@ -340,6 +350,7 @@ mod tests {
             settings: Settings::default(),
             sidecar: None,
             workspace: crate::threads::WORKSPACE.into(),
+            repo_notes: notes::REPO_MOUNT.into(),
             repos: Vec::new(),
             archived: None,
         }
@@ -382,11 +393,14 @@ mod tests {
         let two = Thread {
             repos: vec![WorkRepo {
                 path: "/workspace2/tool".into(),
+                notes: "/repo-notes2/tool".into(),
                 repo: "/src/tool".into(),
             }],
             ..thread(false)
         };
         let row = "| `/workspace` | the work | `genie/<feature>` branches |\n";
+        let notes =
+            "| `/repo-notes` | notes for every agent in `project` | `genie/<feature>` branches |\n";
         let with = was
             .replace(
                 row,
@@ -395,8 +409,14 @@ mod tests {
                 ),
             )
             .replace(
-                "(`/workspace`, `/notes`",
-                "(`/workspace`, `/workspace2/tool`, `/notes`",
+                notes,
+                &format!(
+                    "{notes}| `/repo-notes2/tool` | notes for every agent in `tool` | `genie/<feature>` branches |\n"
+                ),
+            )
+            .replace(
+                "(`/workspace`, `/notes`, `/repo-notes`",
+                "(`/workspace`, `/workspace2/tool`, `/notes`, `/repo-notes`, `/repo-notes2/tool`",
             );
         let said = says(&two);
         let from = said.find("\n## Your other repos\n").unwrap();
@@ -439,6 +459,7 @@ mod tests {
                 "/workspace2/tool",
                 "/notes",
                 "/repo-notes",
+                "/repo-notes2/tool",
                 "/global-notes"
             ]
         );

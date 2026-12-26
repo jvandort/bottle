@@ -4,10 +4,15 @@
 This thread's work spans more than one repo. `project`, at `/workspace`, is its main
 one, and it works in these too:
 
-- `/workspace2/tool`
+- `/workspace2/tool`, whose shared notes are at `/repo-notes2/tool`
 
 The Git workflow above holds in each of them, and each has a lane of its own.
 
+- **Read its `CLAUDE.md`**, if it has one, before you work in it, and follow it
+  there. Only `/workspace`'s loads by itself.
+- **Its shared notes** are for agents working in it, whichever repo their thread is
+  of. Their rules load by themselves, as the others do. What you learn about that
+  repo is proposed there, not in `/repo-notes`.
 - **A change that spans repos** is a branch in each. Give them the same name, and
   tell the user which repos it's in and which to merge first, if that matters.
 - **After a push to one of these**, tell the user which repo and branch it's in,

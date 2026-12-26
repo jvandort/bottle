@@ -60,7 +60,7 @@ fn a_thread_gets_a_bottle_made_whole() {
         [
             &json!("/workspace/project"),
             &json!("/notes"),
-            &json!("/repo-notes"),
+            &json!("/repo-notes/project"),
             &json!("/global-notes")
         ]
     );
@@ -273,7 +273,7 @@ fn the_notes_are_fetched_not_mounted() {
         .as_str()
         .unwrap()
         .to_string();
-    for store in ["/notes", "/repo-notes", "/global-notes"] {
+    for store in ["/notes", "/repo-notes/project", "/global-notes"] {
         assert!(!text.contains(&format!("/mnt/objects{store}")), "{text}");
         // Checked out once its objects are fetched.
         let fetch = text.find(&format!("git -C {store} fetch -q")).unwrap();
@@ -300,7 +300,7 @@ fn the_notes_are_fetched_not_mounted() {
             "--",
             "git",
             "-C",
-            "/repo-notes",
+            "/repo-notes/project",
             "log",
             "--oneline"
         ])
@@ -319,7 +319,7 @@ fn the_notes_are_fetched_not_mounted() {
     };
     let tracks = |remote: &str| (remote.to_string(), "refs/heads/main".to_string());
     assert_eq!(upstream("/notes"), tracks("agent"));
-    assert_eq!(upstream("/repo-notes"), tracks("host"));
+    assert_eq!(upstream("/repo-notes/project"), tracks("host"));
     assert_eq!(upstream("/global-notes"), tracks("host"));
     assert_eq!(
         upstream("/workspace/project"),
@@ -333,7 +333,7 @@ fn the_notes_are_fetched_not_mounted() {
             "--",
             "git",
             "-C",
-            "/repo-notes",
+            "/repo-notes/project",
             "rev-parse",
             "--symbolic-full-name",
             "main@{upstream}"
@@ -1071,7 +1071,10 @@ impl Workspace {
         let repos = [
             ("/workspace/project", f.repo.clone()),
             ("/notes", f.thread_dir("t").join("notes")),
-            ("/repo-notes", f.home.join(f.key()).join("repo-notes")),
+            (
+                "/repo-notes/project",
+                f.home.join(f.key()).join("repo-notes"),
+            ),
             ("/global-notes", f.home.join("global-notes")),
         ];
         // Each mount where it's a path here, not where it's in a remote's URL
@@ -1095,7 +1098,7 @@ impl Workspace {
         );
         for (path, here) in [
             ("/workspace/project", &workspace),
-            ("/repo-notes", &repo_notes),
+            ("/repo-notes/project", &repo_notes),
             ("/global-notes", &global_notes),
             ("/notes", &notes),
         ] {

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::notes;
 use crate::repos::{self, OtherRepo, Repo};
 
 use super::record::{WorkRepo, every};
@@ -106,6 +107,10 @@ fn expanded(path: &str) -> PathBuf {
 /// where it's now said to be: the names of those threads.
 pub fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, String> {
     repo.save_repos(others)?;
+    for other in others {
+        // It has notes that these threads share, which are kept by the name it's known by.
+        Repo::new(&other.name, &other.repo).remember()?;
+    }
     let mut moved = Vec::new();
     for thread in every(repo)? {
         let mut changed = thread.clone();
@@ -155,9 +160,13 @@ pub(super) fn with_others(repo: &Repo, thread: &Thread, new: bool) -> Result<Thr
         let mut taken = vec![thread.workspace.as_str()];
         taken.extend(thread.repos.iter().map(|r| r.path.as_str()));
         let path = place(WORKSPACE, &other.name, &taken);
+        let mut taken = vec![thread.repo_notes.as_str()];
+        taken.extend(thread.repos.iter().map(|r| r.notes.as_str()));
+        let notes = place(notes::REPO_MOUNT, &other.name, &taken);
         thread.repos.push(WorkRepo {
             path,
             repo: other.repo,
+            notes,
         });
     }
     Ok(thread)

@@ -714,7 +714,7 @@ fn a_threads_context_says_what_a_pause_keeps() {
     let context = record["context"].as_str().unwrap();
     for told in [
         "## Snapshots and pauses",
-        "bottle snapshots this thread's checkouts (`/workspace/project`, `/notes`, `/repo-notes`, `/global-notes`)",
+        "bottle snapshots this thread's checkouts (`/workspace/project`, `/notes`, `/repo-notes/project`, `/global-notes`)",
         "an event from the\n`snapshot` address",
         "## Shared notes",
         "## Your notes",

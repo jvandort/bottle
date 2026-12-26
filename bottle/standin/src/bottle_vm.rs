@@ -518,7 +518,7 @@ impl Paths {
             }
         }
         // Another repo of the thread's, one that's fetched and so has no mount to say it.
-        repos.push("/workspace2".into());
+        repos.extend(["/workspace2".into(), "/repo-notes2".into()]);
         for repo in repos {
             mounts.push((repo.clone(), format!("{}{repo}", here.display())));
         }

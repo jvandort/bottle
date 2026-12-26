@@ -89,7 +89,10 @@ mod tests {
 
     #[test]
     fn a_session_runs_as_shpool_takes_it() {
-        assert_eq!(session_command(SHELL), "sh -c 'exec bash -l'");
-        assert!(session_command(CLAUDE).starts_with("sh -c 'for notes in"));
+        assert_eq!(session_command(SHELL, &[]), "sh -c 'exec bash -l'");
+        let notes = [("/repo-notes/app".into(), "repo".into())];
+        assert!(
+            session_command(CLAUDE, &notes).starts_with("sh -c 'for notes in /repo-notes/app;")
+        );
     }
 }

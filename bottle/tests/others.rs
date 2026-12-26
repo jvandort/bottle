@@ -56,7 +56,7 @@ fn a_repos_threads_get_its_other_repos_with_their_next_bottles_and_keep_them() {
         assert!(checkout(&f, t, "tool").join("tool.txt").exists(), "{t}");
         assert_eq!(
             f.thread(t)["repos"],
-            json!([{"path": "/workspace/tool", "repo": tool}])
+            json!([{"path": "/workspace/tool", "repo": tool, "notes": "/repo-notes/tool"}])
         );
         assert!(
             f.ok(&["configure", t]).contains("other repos tool ("),
@@ -249,11 +249,19 @@ fn a_thread_from_before_keeps_its_repo_where_it_was_and_gets_others_beside_it() 
     let slot = harness::current_slot(&f.thread_dir("old")).unwrap();
     let mut record = f.thread("old");
     assert_eq!(record["workspace"], "/workspace/project");
-    record.as_object_mut().unwrap().remove("workspace");
+    assert_eq!(record["repo_notes"], "/repo-notes/project");
+    for path in ["workspace", "repo_notes"] {
+        record.as_object_mut().unwrap().remove(path);
+    }
     harness::write_json(&slot.join("thread.json"), &record);
     fs::rename(
         slot.join("workspace-project.tar.gz"),
         slot.join("workspace.tar.gz"),
+    )
+    .unwrap();
+    fs::rename(
+        slot.join("repo-notes-project.tar.gz"),
+        slot.join("repo-notes.tar.gz"),
     )
     .unwrap();
     f.ok(&["shell", "old"]);
@@ -272,10 +280,67 @@ fn a_thread_from_before_keeps_its_repo_where_it_was_and_gets_others_beside_it() 
     let record = f.thread("old");
     assert!(record.get("workspace").is_none(), "{record}");
     assert_eq!(record["repos"][0]["path"], "/workspace2/tool");
+    assert_eq!(record["repos"][0]["notes"], "/repo-notes2/tool");
+    assert!(f.there("old").join("repo-notes/.git").exists());
+    assert!(f.there("old").join("repo-notes2/tool/.git").exists());
     let told = f.record("old")["context"].as_str().unwrap().to_string();
     assert!(
         told.contains("After a push to `/workspace`, tell"),
         "{told}"
     );
-    assert!(told.contains("- `/workspace2/tool`"), "{told}");
+    assert!(
+        told.contains("- `/workspace2/tool`, whose shared notes are at `/repo-notes2/tool`"),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_thread_shares_the_notes_of_each_repo_it_works_in() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["configure", &git_arg(&tool)]);
+    f.ok(&["new", "fix-it"]);
+    // Made in the tool's own bottle directory, as a thread of its own would, with a lane there for
+    // this one, by its repo's key.
+    let store = f
+        .home
+        .join(harness::Repo::of(&tool).key())
+        .join("repo-notes");
+    let remote = |t: &str| format!("bottle/{}/{t}", f.key());
+    assert_eq!(git_in(&store, &["remote"]).trim(), remote("fix-it"));
+    let there = f.there("fix-it").join("repo-notes/tool");
+    assert!(there.join(".git").exists());
+    // What it proposes there is the tool's to review, in its view.
+    git_in(&store, &["switch", "-q", "-c", "proposed"]);
+    fs::write(store.join("Build.md"), "how\n").unwrap();
+    git_in(&store, &["add", "."]);
+    let commit = f.commit(&store, "a proposal");
+    git_in(&store, &["switch", "-q", "main"]);
+    git_in(&store, &["branch", "-q", "-D", "proposed"]);
+    let out = format!("refs/namespaces/{}-fix-it-out/refs/heads/genie/n", f.key());
+    git_in(&store, &["update-ref", &out, commit.trim()]);
+    let view = f.ok_in(&tool, &[]);
+    assert!(
+        view.contains("project/fix-it") && view.contains("genie/n"),
+        "{view}"
+    );
+    // A session has its rules linked to, and brought up to yours, as its own repo's are.
+    f.ok(&["claude", "fix-it"]);
+    let session = f.machine("fix-it")["sessions"]["claude"].to_string();
+    assert!(
+        session.contains("for notes in /repo-notes/project /repo-notes/tool /global-notes;"),
+        "{session}"
+    );
+    assert!(
+        session.contains("ln -sfn /repo-notes/tool/rules"),
+        "{session}"
+    );
+    // A snapshot keeps what isn't committed, and its lane moves with its name.
+    fs::write(there.join("Draft.md"), "draft\n").unwrap();
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["rename", "fix-it", "fixed"]);
+    assert_eq!(git_in(&store, &["remote"]).trim(), remote("fixed"));
+    f.ok(&["shell", "fixed"]);
+    let draft = f.there("fixed").join("repo-notes/tool/Draft.md");
+    assert_eq!(fs::read_to_string(draft).unwrap(), "draft\n");
 }
