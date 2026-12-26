@@ -787,6 +787,34 @@ fn a_stopped_bottle_is_started_to_pause_it() {
 }
 
 #[test]
+fn a_stopped_bottle_starts_and_is_paused_with_another_repo_gone_and_its_work_there_kept() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let tool = f.give_another_repo("fix-it");
+    f.ok(&["shell", "fix-it"]);
+    let new = f.there("fix-it").join("workspace/tool/new.txt");
+    fs::write(&new, "never committed\n").unwrap();
+    f.set_machine("fix-it", json!({"state": "stopped"}));
+    let away = f.tmp.join("away");
+    fs::rename(&tool, &away).unwrap();
+
+    let said = "/workspace/tool, ";
+    let out = f.bottle(&["shell", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(said), "{}", out.stderr);
+    f.set_machine("fix-it", json!({"state": "stopped"}));
+    let out = f.bottle(&["pause", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(said), "{}", out.stderr);
+
+    fs::rename(&away, &tool).unwrap();
+    let out = f.bottle(&["shell", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!out.stderr.contains(said), "{}", out.stderr);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "never committed\n");
+}
+
+#[test]
 fn a_bottle_from_before_notes_pauses_without_them_and_resumes_with_them() {
     let f = started();
     let path = f

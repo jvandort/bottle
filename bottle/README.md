@@ -89,7 +89,8 @@ next bottle, a paused one as it resumes. A thread keeps each repo it's had, even
 once that's taken away from the settings. If one has moved, `--git` with where it is
 now tells every thread that has it, as long as its name is the same. A paused
 thread isn't resumed while one it has is missing, unless with `--force`: it goes on
-without that one, whose part of the snapshot is kept until it's back.
+without that one, whose part of the snapshot is kept until it's back. A stopped one starts, and can be
+paused, though git can't read that repo's history in it until then.
 
 A thread is **running**; **stopped**, its VM stopped with the disk intact (a
 crash, a restart); **paused**, its bottle deleted and a snapshot kept; or

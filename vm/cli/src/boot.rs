@@ -272,6 +272,21 @@ pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// The directory a read-only mount of `source` is of: it, or if it's gone since the machine was made,
+/// an empty one beside the machine's disk, `upper`. What's on the disk is still the machine's, and
+/// refusing to boot would keep it from being got at.
+fn source_of(source: &Path, upper: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(source) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("{} isn't there: mounted empty", source.display());
+            let empty = upper.with_file_name("missing");
+            fs::create_dir_all(&empty)?;
+            Ok(empty)
+        }
+        found => found.map_err(|e| io::Error::other(format!("{}: {e}", source.display()))),
+    }
+}
+
 fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
     room_for(args.mounts.len(), args.disks.len())?;
     let agent = guest_agent()?;
@@ -367,7 +382,13 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
         .mounts
         .iter()
         .enumerate()
-        .map(|(i, (source, _, writable))| Ok((format!("m{i}"), path(source)?, *writable)))
+        .map(|(i, (source, _, writable))| {
+            let source = match writable {
+                true => path(source)?,
+                false => source_of(source, &upper)?,
+            };
+            Ok((format!("m{i}"), source, *writable))
+        })
         .collect::<io::Result<Vec<_>>>()?;
     // Open as long as the VM runs, which is as long as this process does.
     let console: Option<&'static fs::File> = match &args.console {
@@ -576,6 +597,22 @@ mod tests {
         if cfg!(target_arch = "x86_64") {
             assert_eq!(lines, 19);
         }
+    }
+
+    #[test]
+    fn a_mount_thats_gone_is_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("bottle-boot-{}", std::process::id()));
+        let there = dir.join("there");
+        fs::create_dir_all(&there).unwrap();
+        let upper = dir.join("disk");
+        assert_eq!(
+            source_of(&there, &upper).unwrap(),
+            fs::canonicalize(&there).unwrap()
+        );
+        let empty = source_of(&dir.join("gone"), &upper).unwrap();
+        assert_eq!(empty, dir.join("missing"));
+        assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

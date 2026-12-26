@@ -238,6 +238,22 @@ pub(super) fn gone(repo: &Repo, thread: &Thread) -> Vec<Working> {
     all
 }
 
+/// Say which other repos the thread works in aren't there, as its stopped bottle is started: what's
+/// mounted of each is empty then (bottle-vm's boot), so its checkout has only what's on the bottle's
+/// own disk.
+pub(super) fn say_gone(repo: &Repo, thread: &Thread) {
+    for one in gone(repo, thread) {
+        crate::log::say!(
+            "threads",
+            "bottle: the repo of {}'s {}, {}, isn't there, so git can't read its history in the bottle. \
+             Its files, and what was committed there, are kept. Put it back, then pause the thread and resume it",
+            thread.name,
+            one.path,
+            one.repo.display()
+        );
+    }
+}
+
 /// For what a command that changes the thread says once it has: what it couldn't change, in each other
 /// repo that isn't there. Empty if they all are.
 pub fn unchanged(repo: &Repo, thread: &Thread) -> String {

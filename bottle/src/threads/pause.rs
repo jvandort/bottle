@@ -14,7 +14,7 @@ use crate::snapshots;
 use crate::store::{self, Content};
 
 use super::checkouts::{
-    Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, working,
+    Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, say_gone, working,
 };
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
 use super::others::with_others;
@@ -31,7 +31,7 @@ pub fn work_script(workspace: &str) -> String {
         "cd {workspace} 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 git for-each-ref --format='%(refname:short)%09%(objectname)' refs/heads
 git symbolic-ref -q HEAD >/dev/null || printf '(detached HEAD)\\t%s\\n' \"$(git rev-parse HEAD)\"
-[ -z \"$(git status --porcelain)\" ] || printf '(uncommitted changes)\\n'
+changed=$(git status --porcelain) && [ -z \"$changed\" ] || printf '(uncommitted changes)\\n'
 "
     )
 }
@@ -58,6 +58,7 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
         ));
     }
     if state != State::Running {
+        say_gone(repo, thread);
         engine.start(&thread.bottle)?;
     }
     let quiet = super::snapshot_taken(repo, thread).is_some_and(|t| {

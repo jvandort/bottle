@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::checkouts::register_lanes;
+use super::checkouts::{register_lanes, say_gone};
 use crate::bottles::State;
 use crate::engine::Engine;
 use crate::notes;
@@ -205,7 +205,10 @@ pub(super) fn ensure_running(
                 )
             })?
         }
-        _ => engine.start(&thread.bottle)?,
+        _ => {
+            say_gone(repo, thread);
+            engine.start(&thread.bottle)?
+        }
     }
     start_sidecar(engine, thread)
 }
