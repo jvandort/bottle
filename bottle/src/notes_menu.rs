@@ -85,9 +85,7 @@ pub fn pending(items: &[Item]) -> Vec<Walk> {
     let mut walks: Vec<Walk> = Vec::new();
     for item in items {
         let sizes: Vec<&Size> = match item {
-            Item::Go { columns, .. }
-            | Item::Open { columns, .. }
-            | Item::Archived { columns, .. } => columns
+            Item::Open { columns, .. } | Item::Thread { columns, .. } => columns
                 .iter()
                 .filter_map(|c| match c {
                     Cell::Size(s) => Some(s),
@@ -118,9 +116,7 @@ pub fn walked(items: &mut [Item], walk: &Walk, size: Option<u64>) {
     };
     for item in items {
         match item {
-            Item::Go { columns, .. }
-            | Item::Open { columns, .. }
-            | Item::Archived { columns, .. } => {
+            Item::Open { columns, .. } | Item::Thread { columns, .. } => {
                 for cell in columns {
                     if let Cell::Size(s) = cell {
                         fill(s);
@@ -155,7 +151,7 @@ pub enum Item {
     Proposal(Proposal),
     /// Notes a deleted thread left.
     Left(Left),
-    /// Notes to open in Obsidian; an archived thread's, a row of a table with `columns`.
+    /// Notes to open in Obsidian.
     Open {
         label: String,
         path: PathBuf,
@@ -163,23 +159,21 @@ pub enum Item {
         /// What waits there, beside it: "no proposals".
         note: String,
     },
-    /// An archived thread's row in its repo's table: `D` deletes it and `A` unarchives it, and its
-    /// notes, if it has any, are at `path`.
-    Archived {
+    /// A thread's row in its repo's view, in a table with `columns` (thread_table's, and its sizes),
+    /// to go into. Its notes, if it has any, are at `path`.
+    Thread {
         repo: Repo,
         name: String,
         path: Option<PathBuf>,
         columns: Vec<Cell>,
+        state: ThreadIs,
     },
-    /// Another view: up a level, a repo's from the global, a thread's from its repo's. `note` says
-    /// what waits there, and whether it's the repo you're in. A thread's has its notes at `path`.
+    /// Another view: up a level, or a repo's from the global. `note` says what waits there, and
+    /// whether it's the repo you're in.
     Go {
         view: View,
         label: String,
         note: String,
-        path: Option<PathBuf>,
-        /// A thread's row in its table (thread_table), and its sizes.
-        columns: Vec<Cell>,
     },
     /// A table's header, which starts its section, the blank line before it all that sets it apart
     /// on screen: `title` is what a listing calls it ("Threads").
@@ -193,6 +187,16 @@ pub enum Item {
     Remnant(Remnant),
     /// A version of the branch above it, shown while it's unfolded.
     Version(Version),
+}
+
+/// What a thread is, as far as its row's keys go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ThreadIs {
+    Running,
+    /// Paused, stopped, or missing.
+    Down,
+    /// Put away (threads/archive.rs): to look at, delete, or bring back.
+    Archived,
 }
 
 /// What a Remnant is.
@@ -225,7 +229,7 @@ impl Item {
             Item::Proposal(_)
                 | Item::Left(_)
                 | Item::Open { .. }
-                | Item::Archived { .. }
+                | Item::Thread { .. }
                 | Item::Go { .. }
                 | Item::Branch(_)
                 | Item::Remnant(_)
@@ -239,17 +243,12 @@ impl Item {
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
             Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
             Item::Open { label, columns, .. }
-            | Item::Archived {
+            | Item::Thread {
                 name: label,
                 columns,
                 ..
             } => format!("{label} {}", searched(columns)),
-            Item::Go {
-                label,
-                note,
-                columns,
-                ..
-            } => format!("{label} {note} {}", searched(columns)),
+            Item::Go { label, note, .. } => format!("{label} {note}"),
             Item::Table { title, header } => format!("{title} {}", header.join(" ")),
             Item::Branch(b) => {
                 let review = if b.review { "review" } else { "" };
@@ -273,7 +272,7 @@ impl Item {
             Item::Proposal(p) => Some(&p.store.path),
             Item::Left(left) => Some(&left.path),
             Item::Open { path, .. } => Some(path),
-            Item::Go { path, .. } | Item::Archived { path, .. } => path.as_deref(),
+            Item::Thread { path, .. } => path.as_deref(),
             _ => None,
         }
     }
@@ -568,8 +567,6 @@ fn way_up(view: &View, label: String, note: String) -> Item {
         view: view.up().unwrap(),
         label,
         note,
-        path: None,
-        columns: Vec::new(),
     }
 }
 
@@ -602,8 +599,6 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
             label: repo.name.clone(),
             view: View::Repo(repo),
             note: note.join(", "),
-            path: None,
-            columns: Vec::new(),
         });
     }
     if !rows.is_empty() {
@@ -704,11 +699,15 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             let git = held.size(&thread);
             let at = snapshot.map_or(columns.len(), |n| n + 1);
             columns.splice(at..at, [Cell::Size(git), Cell::Size(notes_size(&notes))]);
-            Item::Go {
-                view: View::Thread(repo.clone(), thread.clone()),
+            Item::Thread {
+                repo: repo.clone(),
+                name: thread,
                 path: Some(notes),
-                label: thread,
-                note: String::new(),
+                state: if running(&columns) {
+                    ThreadIs::Running
+                } else {
+                    ThreadIs::Down
+                },
                 columns,
             }
         }));
@@ -725,8 +724,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         items.push(Item::Part("Left over".into()));
         items.extend(remnant_items(&repo.path, &remnants, true));
     }
-    // Last, out of the way: there's nothing to go into, only their notes to read, and the thread
-    // to delete or unarchive.
+    // Last, out of the way.
     if !archived.is_empty() {
         // A table: the size of the snapshot it keeps, of what only it holds in git (still to
         // come), and of its notes.
@@ -746,7 +744,8 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 Cell::Size(notes_size(&path)),
                 Cell::Text(ago(when)),
             ];
-            items.push(Item::Archived {
+            items.push(Item::Thread {
+                state: ThreadIs::Archived,
                 repo: repo.clone(),
                 name: thread.name,
                 path: path.join(".git").exists().then_some(path),
@@ -1251,7 +1250,7 @@ pub fn listing(items: &[Item]) -> String {
                 }
                 row
             }
-            Item::Archived {
+            Item::Thread {
                 name,
                 path: at,
                 columns,
@@ -1262,19 +1261,8 @@ pub fn listing(items: &[Item]) -> String {
                 row.push(at.as_deref().map(path).unwrap_or_default());
                 row
             }
-            Item::Go {
-                label,
-                path: at,
-                columns,
-                note,
-                ..
-            } => {
+            Item::Go { label, note, .. } => {
                 let mut row = vec![label.clone()];
-                row.extend(columns.iter().map(Cell::shown));
-                // In a table, its PATH, if only empty.
-                if !columns.is_empty() || at.is_some() {
-                    row.push(at.as_deref().map(path).unwrap_or_default());
-                }
                 if !note.is_empty() {
                     row.push(note.clone());
                 }
@@ -1346,8 +1334,12 @@ pub struct Menu {
     /// Whether leaving can move your shell to a directory, shell.sh's function being there to:
     /// `!` is offered only then.
     pub moves: bool,
-    /// The thread whose view this is, if it's one's: `a` attaches to it from any row.
+    /// The thread whose view this is, if it's one's: `a` attaches to it from any row. None in an
+    /// archived one's.
     pub thread: Option<(Repo, String)>,
+    /// Whether it's the view of an archived thread, whose branches are looked at and deleted, not
+    /// reviewed.
+    pub archived: bool,
 }
 
 impl Menu {
@@ -1366,6 +1358,7 @@ impl Menu {
             status: String::new(),
             moves: false,
             thread: None,
+            archived: false,
         };
         // A repo's first thread, the most recently active, since that's where you're usually
         // going. Otherwise the first row that isn't to another view: what's here comes first.
@@ -1374,8 +1367,8 @@ impl Menu {
             .find(|i| {
                 matches!(
                     menu.items[*i],
-                    Item::Go {
-                        view: View::Thread(..),
+                    Item::Thread {
+                        state: ThreadIs::Running | ThreadIs::Down,
                         ..
                     }
                 )
@@ -1559,13 +1552,30 @@ impl Menu {
         }
     }
 
+    /// Say it's `view`'s, and take the keys of the thread that's of, as it is now.
+    fn is_of(&mut self, view: &View) {
+        self.title = view.title();
+        self.thread = None;
+        self.archived = false;
+        if let View::Thread(repo, thread) = view {
+            self.archived = threads::load_any(repo, thread).is_ok_and(|t| t.archived.is_some());
+            if self.archived {
+                self.title.push_str(" (archived)");
+            } else {
+                self.thread = Some((repo.clone(), thread.clone()));
+            }
+        }
+    }
+
     /// Choose the row that goes to `view`, if there's one: the repo you came up from.
     pub fn select_way_to(&mut self, view: &View) {
-        if let Some(at) = self
-            .items
-            .iter()
-            .position(|item| matches!(item, Item::Go { view: to, .. } if to == view))
-        {
+        if let Some(at) = self.items.iter().position(|item| match (item, view) {
+            (Item::Go { view: to, .. }, _) => to == view,
+            (Item::Thread { repo, name, .. }, View::Thread(of, thread)) => {
+                (repo, name) == (of, thread)
+            }
+            _ => false,
+        }) {
             self.state.select(Some(at));
         }
     }
@@ -1669,170 +1679,144 @@ impl Menu {
             KeyCode::Char('-') => {
                 return self.up.clone().map_or(Action::Nothing, Action::Go);
             }
-            // Claude, on a thread's row or anywhere in its view. Vim's a appends, which a list has
-            // no use for.
-            KeyCode::Char('a') => {
-                let on = match self.selected() {
-                    Some(Item::Go {
-                        view: View::Thread(repo, thread),
-                        ..
-                    })
-                    | Some(Item::Branch(Branch {
-                        from:
-                            Some(Theirs {
-                                thread: Some((repo, thread)),
-                                ..
-                            }),
-                        ..
-                    })) => Some((repo, thread)),
-                    _ => self.thread.as_ref().map(|(repo, thread)| (repo, thread)),
+            // The chosen row's own.
+            code => {
+                let name = match code {
+                    KeyCode::Enter => "enter".to_string(),
+                    KeyCode::Char(c) if !control => c.to_string(),
+                    _ => return Action::Nothing,
                 };
-                return on.map_or(Action::Nothing, |(repo, thread)| {
-                    Action::Claude(repo.clone(), thread.clone())
-                });
+                let does = self.row_keys().into_iter().find(|k| k.key == name);
+                return does.map_or(Action::Nothing, |k| k.action);
             }
-            KeyCode::Enter | KeyCode::Char('d' | 'c' | 'x' | 'D' | 'R' | 'A' | 'P' | '!') => {
-                return match (key.code, self.selected()) {
-                    (KeyCode::Char('d'), Some(Item::Proposal(p))) => Action::Diff(p.clone()),
-                    (KeyCode::Char('c'), Some(Item::Proposal(p))) => Action::Review(p.clone()),
-                    // As netrw: x opens with what the system has for it, D deletes, R renames.
-                    (KeyCode::Char('x'), Some(item)) => item
-                        .notes()
-                        .map_or(Action::Nothing, |path| Action::Open(path.to_path_buf())),
-                    (KeyCode::Char('D'), Some(Item::Left(left))) => Action::Delete(left.clone()),
-                    // A thread's row in its repo's view, and an archived one's: D deletes it, A
-                    // archives it or brings it back, and P pauses or resumes it.
-                    (
-                        KeyCode::Char('D'),
-                        Some(Item::Go {
-                            view: View::Thread(repo, thread),
-                            ..
-                        }),
-                    )
-                    | (
-                        KeyCode::Char('D'),
-                        Some(Item::Archived {
-                            repo, name: thread, ..
-                        }),
-                    ) => Action::DeleteThread(repo.clone(), thread.clone()),
-                    (
-                        KeyCode::Char('A'),
-                        Some(Item::Go {
-                            view: View::Thread(repo, thread),
-                            ..
-                        }),
-                    ) => Action::Archive(repo.clone(), thread.clone()),
-                    (KeyCode::Char('A'), Some(Item::Archived { repo, name, .. })) => {
-                        Action::Unarchive(repo.clone(), name.clone())
-                    }
-                    (
-                        KeyCode::Char('P'),
-                        Some(Item::Go {
-                            view: View::Thread(repo, thread),
-                            ..
-                        }),
-                    ) => Action::Pause(repo.clone(), thread.clone()),
-                    (KeyCode::Char('D'), Some(Item::Proposal(p))) => {
-                        Action::DeleteProposal(p.clone())
-                    }
-                    (KeyCode::Char('D'), Some(Item::Remnant(r))) => {
-                        Action::DeleteRemnant(r.repo.clone(), r.what.clone())
-                    }
-                    // Only the agent's: yours are yours to review and delete.
-                    (KeyCode::Char('D'), Some(Item::Branch(b))) if b.agents() => {
-                        Action::DeleteBranch(b.place.clone(), b.name.clone())
-                    }
-                    (KeyCode::Char('c'), Some(Item::Branch(b))) if b.out => {
-                        Action::ReviewBranch(b.place.clone(), b.name.clone())
-                    }
-                    (
-                        KeyCode::Char('R'),
-                        Some(Item::Go {
-                            view: View::Thread(repo, thread),
-                            ..
-                        }),
-                    ) => Action::Rename(repo.clone(), thread.clone()),
-                    (KeyCode::Char('!'), Some(item)) if self.moves => item
-                        .notes()
-                        .map_or(Action::Nothing, |path| Action::Cd(path.to_path_buf())),
-                    (KeyCode::Enter, Some(Item::Go { view, .. })) => Action::Go(view.clone()),
-                    _ => Action::Nothing,
-                };
-            }
-            _ => {}
         }
         Action::Nothing
     }
 
-    /// The keys the chosen row takes, and what each does, for the line under the menu.
+    /// The keys to say under the menu, and what each does: the chosen row's own, then those of the
+    /// ones any row takes that say something here.
     fn keys(&self) -> Vec<(&'static str, &'static str)> {
-        let keys: &[(&str, &str)] = match self.selected() {
-            Some(Item::Proposal(_)) => &[
-                ("d", "diff, then accept"),
-                ("c", "review in curate"),
-                ("x", "open"),
-                ("!", "cd there"),
-                ("q", "quit"),
-            ],
-            Some(Item::Remnant(_)) => &[("D", "delete"), ("q", "quit")],
-            Some(Item::Left(_)) => &[
-                ("x", "open in Obsidian"),
-                ("!", "cd there"),
-                ("D", "delete"),
-                ("q", "quit"),
-            ],
-            Some(Item::Go { view, .. }) if self.up.as_ref() == Some(view) => {
-                &[("enter", "go up"), ("-", "go up"), ("q", "quit")]
-            }
-            Some(Item::Go {
-                path: Some(_),
-                columns,
-                ..
-            }) => {
-                return vec![
-                    ("enter", "go in"),
-                    ("a", "claude"),
-                    ("x", "Obsidian"),
-                    ("!", "cd there"),
-                    ("R", "rename"),
-                    ("D", "delete"),
-                    ("A", "archive"),
-                    if running(columns) {
-                        ("P", "pause")
-                    } else {
-                        ("P", "resume")
-                    },
-                    ("q", "quit"),
-                ];
-            }
-            Some(Item::Archived { path: Some(_), .. }) => &[
-                ("x", "Obsidian"),
-                ("!", "cd there"),
-                ("D", "delete"),
-                ("A", "unarchive"),
-                ("q", "quit"),
-            ],
-            Some(Item::Archived { .. }) => &[("D", "delete"), ("A", "unarchive"), ("q", "quit")],
-            Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
+        let mut keys: Vec<_> = self.row_keys().iter().map(|k| (k.key, k.what)).collect();
+        match self.selected() {
             Some(Item::Branch(b)) => {
-                let theirs = b.from.as_ref().is_some_and(|f| f.thread.is_some());
-                let keys = [
-                    (theirs || self.thread.is_some(), ("a", "claude")),
-                    (b.out, ("c", "review in curate")),
-                    (b.agents(), ("D", "delete")),
-                    (!b.versions.is_empty(), ("za", "versions")),
-                    (true, ("-", "go up")),
-                    (true, ("q", "quit")),
-                ];
-                return keys
-                    .into_iter()
-                    .filter_map(|(has, key)| has.then_some(key))
-                    .collect();
+                if !b.versions.is_empty() {
+                    keys.push(("za", "versions"));
+                }
+                keys.push(("-", "go up"));
             }
-            Some(_) => &[("x", "open in Obsidian"), ("!", "cd there"), ("q", "quit")],
-            None => &[("q", "quit")],
+            Some(Item::Go { view, .. }) if self.up.as_ref() == Some(view) => {
+                keys.push(("-", "go up"));
+            }
+            _ => {}
+        }
+        keys.push(("q", "quit"));
+        keys
+    }
+
+    /// The keys the chosen row takes, each with what to say it does and what it does: the one list
+    /// of them, which `press` does and `keys` says, so none is said that does nothing, or does
+    /// what's not said.
+    fn row_keys(&self) -> Vec<RowKey> {
+        let mut keys: Vec<RowKey> = Vec::new();
+        let mut add = |key, what, action| keys.push(RowKey { key, what, action });
+        let claude =
+            |(repo, thread): (&Repo, &String)| Action::Claude(repo.clone(), thread.clone());
+        // Claude anywhere in a thread's view, unless the row is of another. Vim's a appends, which
+        // a list has no use for.
+        let here = self.thread.as_ref().map(|(repo, thread)| (repo, thread));
+        let Some(item) = self.selected() else {
+            here.into_iter().for_each(|t| add("a", "claude", claude(t)));
+            return keys;
         };
-        keys.to_vec()
+        // As netrw: x opens with what the system has for it, D deletes, and R renames.
+        let notes = |add: &mut dyn FnMut(&'static str, &'static str, Action), what| {
+            if let Some(path) = item.notes() {
+                add("x", what, Action::Open(path.to_path_buf()));
+                if self.moves {
+                    add("!", "cd there", Action::Cd(path.to_path_buf()));
+                }
+            }
+        };
+        match item {
+            Item::Proposal(p) => {
+                add("d", "diff, then accept", Action::Diff(p.clone()));
+                add("c", "review in curate", Action::Review(p.clone()));
+                notes(&mut add, "open");
+                add("D", "delete", Action::DeleteProposal(p.clone()));
+            }
+            Item::Remnant(r) => {
+                let delete = Action::DeleteRemnant(r.repo.clone(), r.what.clone());
+                add("D", "delete", delete);
+            }
+            Item::Left(left) => {
+                notes(&mut add, "open in Obsidian");
+                add("D", "delete", Action::Delete(left.clone()));
+            }
+            Item::Thread {
+                repo, name, state, ..
+            } => {
+                let (repo, name) = (|| repo.clone(), || name.clone());
+                let archived = *state == ThreadIs::Archived;
+                add("enter", "go in", Action::Go(View::Thread(repo(), name())));
+                if !archived {
+                    add("a", "claude", Action::Claude(repo(), name()));
+                }
+                notes(&mut add, "Obsidian");
+                if !archived {
+                    add("R", "rename", Action::Rename(repo(), name()));
+                }
+                add("D", "delete", Action::DeleteThread(repo(), name()));
+                match state {
+                    ThreadIs::Archived => add("A", "unarchive", Action::Unarchive(repo(), name())),
+                    _ => add("A", "archive", Action::Archive(repo(), name())),
+                }
+                match state {
+                    ThreadIs::Running => add("P", "pause", Action::Pause(repo(), name())),
+                    ThreadIs::Down => add("P", "resume", Action::Pause(repo(), name())),
+                    ThreadIs::Archived => {}
+                }
+            }
+            Item::Go { view, .. } => {
+                let up = self.up.as_ref() == Some(view);
+                let what = if up { "go up" } else { "go in" };
+                add("enter", what, Action::Go(view.clone()));
+            }
+            Item::Branch(b) => {
+                // Another repo's thread's says whose it is. No enter: there's nothing in it to go into.
+                let theirs = b.from.as_ref().and_then(|f| f.thread.as_ref());
+                if let Some(thread) = theirs.map(|(repo, thread)| (repo, thread)).or(here) {
+                    add("a", "claude", claude(thread));
+                }
+                // An archived thread's lane has no remote for curate to have it by.
+                if b.out && !self.archived {
+                    let review = Action::ReviewBranch(b.place.clone(), b.name.clone());
+                    add("c", "review in curate", review);
+                }
+                // Only the agent's: yours are yours to review and delete.
+                if b.agents() {
+                    let delete = Action::DeleteBranch(b.place.clone(), b.name.clone());
+                    add("D", "delete", delete);
+                }
+            }
+            Item::Open { .. } => notes(&mut add, "open in Obsidian"),
+            // Never chosen.
+            Item::Heading(_)
+            | Item::Part(_)
+            | Item::Note(_)
+            | Item::Table { .. }
+            | Item::Version(_) => {}
+        }
+        if let Some(thread) = here
+            && !keys.iter().any(|k| k.key == "a")
+        {
+            let action = claude(thread);
+            keys.push(RowKey {
+                key: "a",
+                what: "claude",
+                action,
+            });
+        }
+        keys
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
@@ -1842,8 +1826,8 @@ impl Menu {
             Some(_) => 1,
             None => {
                 let keys = self.keys();
-                let keys = keys.iter().filter(|(key, _)| self.moves || *key != "!");
                 let widths: Vec<usize> = keys
+                    .iter()
                     .map(|(key, what)| key.chars().count() + 1 + what.chars().count())
                     .collect();
                 key_rows(&widths, frame.area().width as usize).len().min(2) as u16
@@ -1892,9 +1876,8 @@ impl Menu {
                     tables.push(Vec::new());
                     Some(header.clone())
                 }
-                Item::Go { label, columns, .. }
-                | Item::Open { label, columns, .. }
-                | Item::Archived {
+                Item::Open { label, columns, .. }
+                | Item::Thread {
                     name: label,
                     columns,
                     ..
@@ -2007,9 +1990,8 @@ impl Menu {
                         Span::from(l.summary()).dim(),
                     ]),
 
-                    Item::Go { label, columns, .. }
-                    | Item::Open { label, columns, .. }
-                    | Item::Archived {
+                    Item::Open { label, columns, .. }
+                    | Item::Thread {
                         name: label,
                         columns,
                         ..
@@ -2030,7 +2012,7 @@ impl Menu {
                         Span::from(format!("  {note}")).dim(),
                     ]),
                     Item::Open { label, .. } => Line::from(label.clone()),
-                    Item::Archived { name, .. } => Line::from(name.clone()),
+                    Item::Thread { name, .. } => Line::from(name.clone()),
                     Item::Go {
                         view, label, note, ..
                     } => {
@@ -2115,10 +2097,9 @@ impl Menu {
         frame.render_stateful_widget(menu, list, &mut self.state);
         let mut spans: Vec<Vec<Span>> = Vec::new();
         let keys = self.keys();
-        let keys = keys.iter().filter(|(key, _)| self.moves || *key != "!");
         for (key, what) in keys {
             spans.push(vec![
-                Span::from(*key).bold().fg(Color::Cyan),
+                Span::from(key).bold().fg(Color::Cyan),
                 Span::from(format!(" {what}")).dim(),
             ]);
         }
@@ -2132,6 +2113,13 @@ impl Menu {
             status,
         );
     }
+}
+
+/// A key the chosen row takes: its name, what to say it does, and what it does.
+struct RowKey {
+    key: &'static str,
+    what: &'static str,
+    action: Action,
 }
 
 type Screen = Terminal<CrosstermBackend<Stdout>>;
@@ -2625,12 +2613,9 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut view = View::starting(current);
     let viewing = |view: &View| -> Result<Menu, String> {
         let mut menu = Menu::new(items(engine, view, current)?);
-        menu.title = view.title();
         menu.up = view.up();
         menu.moves = std::env::var_os(CD_FILE).is_some();
-        if let View::Thread(repo, thread) = view {
-            menu.thread = Some((repo.clone(), thread.clone()));
-        }
+        menu.is_of(view);
         Ok(menu)
     };
     let mut menu = viewing(&view)?;
@@ -2977,8 +2962,6 @@ mod tests {
                 view: View::Global,
                 label: "global notes".into(),
                 note: "2 proposals to review".into(),
-                path: None,
-                columns: Vec::new(),
             },
             Item::Heading("Shared notes".into()),
             open("shared notes"),
@@ -3010,8 +2993,6 @@ mod tests {
                 view: View::Repo(repo.clone()),
                 label: "bottle".into(),
                 note: "[current directory], 1 proposal to review".into(),
-                path: None,
-                columns: Vec::new(),
             },
         ]);
         assert_eq!(m.press(key(KeyCode::Char('-'))), Action::Nothing);
@@ -3115,12 +3096,12 @@ mod tests {
         let thread = View::Thread(repo.clone(), "memory".into());
         let mut m = Menu::new(vec![
             Item::Heading("Threads".into()),
-            Item::Go {
-                view: thread.clone(),
-                label: "memory".into(),
-                note: String::new(),
+            Item::Thread {
+                repo: repo.clone(),
+                name: "memory".into(),
                 path: Some("/notes/memory".into()),
                 columns: Vec::new(),
+                state: ThreadIs::Down,
             },
         ]);
         m.up = Some(View::Global);
@@ -3140,8 +3121,6 @@ mod tests {
                 view: View::Repo(repo.clone()),
                 label: "bottle".into(),
                 note: String::new(),
-                path: None,
-                columns: Vec::new(),
             },
             Item::Branch(Branch::named("genie/memory-1", "a commit")),
         ]);
@@ -3181,12 +3160,12 @@ mod tests {
     #[test]
     fn the_threads_are_a_table_with_bottle_list_s_columns() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let thread = |name: &str, state: &str, active: &str| Item::Go {
-            view: View::Thread(repo.clone(), name.into()),
-            label: name.into(),
-            note: String::new(),
+        let thread = |name: &str, state: &str, active: &str| Item::Thread {
+            repo: repo.clone(),
+            name: name.into(),
             path: Some(format!("/notes/{name}").into()),
             columns: vec![state.into(), active.into()],
+            state: ThreadIs::Down,
         };
         let mut m = Menu::new(vec![
             Item::Table {
@@ -3244,16 +3223,16 @@ mod tests {
             revs: vec![n.into()],
             excluded: Vec::new(),
         };
-        let thread = |name: &str, git: Size| Item::Go {
-            view: View::Thread(repo.clone(), name.into()),
-            label: name.into(),
-            note: String::new(),
+        let thread = |name: &str, git: Size| Item::Thread {
+            repo: repo.clone(),
+            name: name.into(),
             path: None,
             columns: vec![
                 Cell::Quiet("1.5M 2d ago".into()),
                 Cell::Size(git),
                 Cell::Text("running".into()),
             ],
+            state: ThreadIs::Down,
         };
         let mut m = Menu::new(vec![
             Item::Table {
@@ -3268,14 +3247,14 @@ mod tests {
         ]);
         // Each walk once, in their order.
         assert_eq!(pending(&m.items), [walk("a"), walk("b")]);
-        let rows = drawn(&mut m, 50, 7);
+        let rows = drawn(&mut m, 50, 10);
         assert_eq!(
             rows[2],
             "│▸ memory  1.5M 2d ago  …    running             │"
         );
         walked(&mut m.items, &walk("a"), Some(3 << 20));
         assert_eq!(pending(&m.items), [walk("b")]);
-        let rows = drawn(&mut m, 50, 8);
+        let rows = drawn(&mut m, 50, 10);
         assert_eq!(
             rows[2],
             "│▸ memory  1.5M 2d ago  3.0M  running            │"
@@ -3307,8 +3286,6 @@ mod tests {
                 view: View::Global,
                 label: "global notes".into(),
                 note: String::new(),
-                path: None,
-                columns: Vec::new(),
             },
             Item::Heading("Shared notes".into()),
             open("shared notes"),
@@ -3317,22 +3294,22 @@ mod tests {
                 title: "Threads".into(),
                 header: vec!["THREAD".into()],
             },
-            Item::Go {
-                view: View::Thread(repo.clone(), "memory".into()),
-                label: "memory".into(),
-                note: String::new(),
+            Item::Thread {
+                repo: repo.clone(),
+                name: "memory".into(),
                 path: None,
                 columns: Vec::new(),
+                state: ThreadIs::Down,
             },
-            Item::Go {
-                view: View::Thread(repo, "gpu".into()),
-                label: "gpu".into(),
-                note: String::new(),
+            Item::Thread {
+                repo,
+                name: "gpu".into(),
                 path: None,
                 columns: Vec::new(),
+                state: ThreadIs::Down,
             },
         ]);
-        assert!(matches!(m.selected(), Some(Item::Go { label, .. }) if label == "memory"));
+        assert!(matches!(m.selected(), Some(Item::Thread { name, .. }) if name == "memory"));
     }
 
     /// A thread's lanes in a real repo: each branch as the thread view gives it.
@@ -3623,6 +3600,24 @@ mod tests {
     }
 
     #[test]
+    fn another_repos_threads_branch_isnt_gone_into_and_has_its_claude() {
+        let app = (Repo::new("app", "/app"), "fix-it".to_string());
+        let mut m = Menu::new(vec![Item::Branch(Branch {
+            from: Some(Theirs {
+                label: "app/fix-it".into(),
+                thread: Some(app.clone()),
+            }),
+            ..Branch::named("genie/x", "for the tool")
+        })]);
+        assert!(!m.keys().iter().any(|(key, _)| *key == "enter"));
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
+        assert_eq!(
+            m.press(key(KeyCode::Char('a'))),
+            Action::Claude(app.0, app.1)
+        );
+    }
+
+    #[test]
     fn a_threads_view_has_everything_of_its_in_the_repo() {
         use crate::tempdir::{self, git as g};
         let _env = tempdir::isolated();
@@ -3806,12 +3801,12 @@ mod tests {
         let repo = Repo::new("bottle", "/repos/bottle");
         let mut m = Menu::new(vec![
             Item::Heading("Threads".into()),
-            Item::Go {
-                view: View::Thread(repo.clone(), "memory".into()),
-                label: "memory".into(),
-                note: String::new(),
+            Item::Thread {
+                repo: repo.clone(),
+                name: "memory".into(),
                 path: Some("/notes/memory".into()),
                 columns: Vec::new(),
+                state: ThreadIs::Down,
             },
         ]);
         assert_eq!(
@@ -3823,12 +3818,12 @@ mod tests {
     #[test]
     fn a_attaches_to_claude_in_a_thread() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let thread = |name: &str| Item::Go {
-            view: View::Thread(repo.clone(), name.into()),
-            label: name.into(),
-            note: String::new(),
+        let thread = |name: &str| Item::Thread {
+            repo: repo.clone(),
+            name: name.into(),
             path: Some(format!("/notes/{name}").into()),
             columns: Vec::new(),
+            state: ThreadIs::Down,
         };
         // On a thread's row, in a repo's view.
         let mut m = Menu::new(vec![
@@ -3863,8 +3858,6 @@ mod tests {
                 view: View::Repo(repo.clone()),
                 label: "bottle".into(),
                 note: String::new(),
-                path: None,
-                columns: Vec::new(),
             },
             Item::Note("No branches".into()),
         ]);
@@ -3878,14 +3871,19 @@ mod tests {
     #[test]
     fn a_threads_row_is_deleted_archived_and_paused_and_an_archived_one_deleted_or_brought_back() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let thread = |name: &str, state: &str| Item::Go {
-            view: View::Thread(repo.clone(), name.into()),
-            label: name.into(),
-            note: String::new(),
+        let thread = |name: &str, state: &str| Item::Thread {
+            repo: repo.clone(),
+            name: name.into(),
             path: Some(format!("/notes/{name}").into()),
             columns: vec![Cell::Text("just now".into()), Cell::Text(state.into())],
+            state: if state == "running" {
+                ThreadIs::Running
+            } else {
+                ThreadIs::Down
+            },
         };
-        let archived = |name: &str, notes: bool| Item::Archived {
+        let archived = |name: &str, notes: bool| Item::Thread {
+            state: ThreadIs::Archived,
             repo: repo.clone(),
             name: name.into(),
             path: notes.then(|| format!("/notes/{name}").into()),
@@ -3896,8 +3894,6 @@ mod tests {
                 view: View::Global,
                 label: "global".into(),
                 note: String::new(),
-                path: None,
-                columns: Vec::new(),
             },
             thread("memory", "running"),
             thread("gpu", "paused"),
@@ -3925,7 +3921,7 @@ mod tests {
         assert_eq!(on(&mut m, 'x'), Action::Open("/notes/old".into()));
         assert_eq!(
             drawn(&mut m, 80, 8)[6],
-            " x Obsidian  ·  D delete  ·  A unarchive  ·  q quit"
+            " enter go in  ·  x Obsidian  ·  D delete  ·  A unarchive  ·  q quit"
         );
         // Without notes, only those.
         m.press(key(KeyCode::Char('j')));
@@ -3936,13 +3932,58 @@ mod tests {
         assert_eq!(on(&mut m, 'x'), Action::Nothing);
         assert_eq!(
             drawn(&mut m, 80, 8)[6],
-            " D delete  ·  A unarchive  ·  q quit"
+            " enter go in  ·  D delete  ·  A unarchive  ·  q quit"
         );
         // Not on the way up, which is no thread.
         m.press(key(KeyCode::Char('g')));
         m.press(key(KeyCode::Char('g')));
         for k in ['D', 'A', 'P'] {
             assert_eq!(on(&mut m, k), Action::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_row_does_what_its_keys_say_and_nothing_else() {
+        let repo = Repo::new("bottle", "/repos/bottle");
+        let thread = |state: ThreadIs, notes: bool| Item::Thread {
+            repo: repo.clone(),
+            name: "memory".into(),
+            path: notes.then(|| "/notes/memory".into()),
+            columns: Vec::new(),
+            state,
+        };
+        let mut branch = Branch::named("genie/x", "x");
+        branch.out = true;
+        let mut m = Menu::new(vec![
+            Item::Go {
+                view: View::Global,
+                label: "global".into(),
+                note: String::new(),
+            },
+            Item::Proposal(proposal("global", "memory", "genie/x", &[])),
+            open("global"),
+            thread(ThreadIs::Running, true),
+            thread(ThreadIs::Down, true),
+            Item::Branch(branch),
+            Item::Branch(Branch::named("theirs", "only yours")),
+            Item::Left(left("bottle", "old", 1)),
+            thread(ThreadIs::Archived, false),
+        ]);
+        m.up = Some(View::Global);
+        for (moves, of) in [(false, None), (true, Some((repo, "gpu".to_string())))] {
+            (m.moves, m.thread) = (moves, of);
+            for row in m.choosable().collect::<Vec<_>>() {
+                m.state.select(Some(row));
+                let said: Vec<&str> = m.keys().iter().map(|(k, _)| *k).collect();
+                for k in ["enter", "a", "c", "d", "x", "!", "R", "D", "A", "P"] {
+                    let code = match k {
+                        "enter" => KeyCode::Enter,
+                        k => KeyCode::Char(k.chars().next().unwrap()),
+                    };
+                    let does = m.press(key(code)) != Action::Nothing;
+                    assert_eq!(does, said.contains(&k), "{k} on row {row} of {said:?}");
+                }
+            }
         }
     }
 
@@ -3983,7 +4024,7 @@ mod tests {
                 "│                                                                                  │",
                 "│                                                                                  │",
                 "└──────────────────────────────────────────────────────────────────────────────────┘",
-                " d diff, then accept  ·  c review in curate  ·  x open  ·  q quit",
+                " d diff, then accept  ·  c review in curate  ·  x open  ·  D delete  ·  q quit",
                 " Accepted genie/notes-0 from t into global notes",
             ]
         );

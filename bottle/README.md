@@ -299,8 +299,9 @@ then on it's out of reach. The thread picker and every command that takes a
 thread leave it out, but for `bottle delete THREAD`, which deletes it as it
 would any thread. The menu lists it last, under Archived, in a table
 of the size of the snapshot it keeps, of what only it holds in git, and of its
-notes (as the threads' SNAPSHOT, GIT, and NOTES have them). There `x`
-still opens its notes, `D` deletes it, and `A` unarchives it. Its `bottle/<thread>` remote goes, so a fetch of every
+notes (as the threads' SNAPSHOT, GIT, and NOTES have them). There enter goes into
+it as into any thread, to look at its branches or delete them with `D`, though not to
+review them, `x` still opens its notes, `D` deletes it, and `A` unarchives it. Its `bottle/<thread>` remote goes, so a fetch of every
 remote (curate's, say) leaves it alone, though its namespaces stay in your
 repo. Its proposals to the shared notes stay proposed, as a deleted thread's
 do. A new thread can't take its name, and is told there's an archived one.

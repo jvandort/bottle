@@ -1344,3 +1344,39 @@ fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
         ""
     );
 }
+
+#[test]
+fn an_archived_threads_branches_are_looked_at_and_deleted_but_not_reviewed() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let lane = "refs/namespaces/fix-it-out/refs/heads/genie";
+    for branch in ["one", "two"] {
+        git_in(
+            &f.repo,
+            &["update-ref", &format!("{lane}/{branch}"), "HEAD"],
+        );
+    }
+    f.ok(&["archive", "fix-it"]);
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"ARCHIVED", b"G\r"),
+            // Neither Claude, nor curate's review, whose remote is put away.
+            (b"(archived)", b"/genie/one\racD"),
+            (b"[y/N]", b"y\r"),
+            // Up again, on its row, to bring it back.
+            (b"Deleted", b"-"),
+            (b"ARCHIVED", b"A"),
+            (b"Unarchived", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let left = git_in(
+        &f.repo,
+        &["for-each-ref", "--format=%(refname)", "refs/namespaces"],
+    );
+    assert_eq!(left.trim(), format!("{lane}/two"));
+    assert_eq!(f.threads(), ["fix-it"]);
+    // It was never brought up.
+    assert_eq!(f.table("THREAD")[0]["STATE"], "paused");
+}
