@@ -3,7 +3,7 @@
 //! its bottle, snapshotting and resuming it, what its agent is told) walks this list, so a
 //! checkout added here is added everywhere.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::advice::{self, Told};
 use crate::engine::Mount;
@@ -100,6 +100,12 @@ pub(super) fn paths(checkouts: &[Checkout]) -> Vec<String> {
     checkouts.iter().map(|c| c.path.clone()).collect()
 }
 
+/// Whether the repo at `path` is still there: one a thread works in beside its own can be moved or
+/// deleted, or be on a disk that isn't attached.
+fn is_there(path: &Path) -> bool {
+    path.join(".git").exists()
+}
+
 /// `checkouts` as the agent is told of them, in order.
 fn told(checkouts: &[Checkout]) -> Vec<Told> {
     checkouts
@@ -117,9 +123,11 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
 }
 
 /// The mounts the thread's bottle is made with, its stores of notes made first if they aren't
-/// there, and what its agent is told of each.
+/// there, and what its agent is told of each. Without another repo that isn't there, which resuming
+/// refuses first, unless it's told to go on.
 pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<Told>), String> {
-    let all = checkouts(repo, thread);
+    let mut all = checkouts(repo, thread);
+    all.retain(Checkout::is_there);
     let told = told(&all);
     let mounts = all
         .into_iter()
@@ -144,6 +152,12 @@ pub(super) struct Working {
 }
 
 impl Working {
+    /// Whether its repo is there. The thread's own is taken to be: nothing is done to a thread but
+    /// from its repo.
+    pub fn is_there(&self) -> bool {
+        !self.other || is_there(&self.repo)
+    }
+
     /// `what` of this repo's, for the user to read: as it is in the thread's own repo, and said to
     /// be in another's checkout.
     pub fn name(&self, what: &str) -> String {
@@ -182,11 +196,34 @@ pub(super) fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
         .collect()
 }
 
-/// The thread's lanes, each with the repo it's in: one in each repo it works in.
+/// The thread's lanes, each with the repo it's in: one in each repo it works in that's there.
 pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
     working(repo, thread)
         .into_iter()
+        .filter(Working::is_there)
         .map(|w| (w.repo, w.lane))
+        .collect()
+}
+
+/// The other repos the thread works in that aren't there.
+pub(super) fn gone(repo: &Repo, thread: &Thread) -> Vec<Working> {
+    let mut all = working(repo, thread);
+    all.retain(|w| !w.is_there());
+    all
+}
+
+/// For what a command that changes the thread says once it has: what it couldn't change, in each other
+/// repo that isn't there. Empty if they all are.
+pub fn unchanged(repo: &Repo, thread: &Thread) -> String {
+    gone(repo, thread)
+        .iter()
+        .map(|one| {
+            format!(
+                " (nothing's changed in the repo of its {}: {} isn't there)",
+                one.path,
+                one.repo.display()
+            )
+        })
         .collect()
 }
 
@@ -208,6 +245,14 @@ pub(super) fn archive_at<'a>(checkouts: &'a [Checkout], path: &str) -> Option<&'
 }
 
 impl Checkout {
+    /// Whether there's a repo to check out: another the thread works in may be gone.
+    pub fn is_there(&self) -> bool {
+        match &self.of {
+            Of::Work { repo, .. } => self.path == WORKSPACE || is_there(repo),
+            _ => true,
+        }
+    }
+
     /// Its mount, for the bottle to be made with: a store of notes is made first if it isn't
     /// there, with the thread's lane in it.
     pub fn mount(self) -> Result<Mount, String> {
@@ -259,6 +304,21 @@ mod tests {
     use crate::threads::Settings;
     use crate::threads::record::WorkRepo;
     use serde_json::json;
+
+    /// A repo that's there, for a thread to work in, and the thread with it at /repos/tool.
+    fn with_tool(tag: &str) -> (PathBuf, Thread) {
+        let tool = std::env::temp_dir().join(format!("checkouts-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(tool.join(".git")).unwrap();
+        let repos = vec![WorkRepo {
+            path: "/repos/tool".into(),
+            repo: tool.clone(),
+        }];
+        let thread = Thread {
+            repos,
+            ..thread(false)
+        };
+        (tool, thread)
+    }
 
     fn thread(broker: bool) -> Thread {
         Thread {
@@ -359,13 +419,7 @@ mod tests {
     #[test]
     fn a_thread_checks_out_the_other_repos_it_has_after_its_own_each_with_a_lane_there() {
         let repo = Repo::new("app", "/src/app");
-        let thread = Thread {
-            repos: vec![WorkRepo {
-                path: "/repos/tool".into(),
-                repo: "/src/tool".into(),
-            }],
-            ..thread(false)
-        };
+        let (at, thread) = with_tool("has");
         let mut all = checkouts(&repo, &thread);
         assert_eq!(
             paths(&all),
@@ -380,14 +434,14 @@ mod tests {
         assert_eq!(archive_at(&all, "/repos/tool"), Some("repos-tool.tar.gz"));
         let lane = Lane::of_repos(&repo.key(), "fix-it");
         let tool = all.remove(1).mount().unwrap();
-        assert_eq!(tool.repo, PathBuf::from("/src/tool"));
+        assert_eq!(tool.repo, at);
         assert_eq!(tool.checkout, None);
         assert_eq!(tool.remotes[2..], lane.bottle_remotes());
         assert_eq!(
             lanes(&repo, &thread),
             [
                 (PathBuf::from("/src/app"), Lane::of("fix-it")),
-                (PathBuf::from("/src/tool"), lane)
+                (at.clone(), lane)
             ]
         );
         let [own, tool] = &working(&repo, &thread)[..] else {
@@ -398,6 +452,13 @@ mod tests {
             (tool.work.as_str(), &*tool.name("x")),
             ("work-repos-tool.txt", "x in /repos/tool")
         );
+        assert_eq!(unchanged(&repo, &thread), "");
+        // Gone, it's still the thread's, but has no lane to do anything with.
+        std::fs::remove_dir_all(&at).unwrap();
+        assert_eq!(working(&repo, &thread).len(), 2);
+        assert_eq!(lanes(&repo, &thread).len(), 1);
+        assert!(!checkouts(&repo, &thread)[1].is_there());
+        assert!(unchanged(&repo, &thread).contains("/repos/tool"));
     }
 
     #[test]

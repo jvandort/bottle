@@ -803,8 +803,8 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | Command | |
 | --- | --- |
 | `bottle new THREAD [--from BRANCH] [--runner RUNNER]` | Start a thread: its bottle and its lane |
-| `bottle claude [THREAD] [--runner RUNNER]` | Attach to the thread's Claude, starting the thread if it's new, or offering to take it over if its runner is off |
-| `bottle shell [THREAD] [--runner RUNNER]` | Attach to the thread's shell, starting the thread if it's new |
+| `bottle claude [THREAD] [--runner RUNNER] [--force]` | Attach to the thread's Claude, starting the thread if it's new, or offering to take it over if its runner is off |
+| `bottle shell [THREAD] [--runner RUNNER] [--force]` | Attach to the thread's shell, starting the thread if it's new |
 | `bottle exec [-t] THREAD [--] COMMAND...` | Run one command in a thread's bottle, wherever it runs, and exit with its status |
 | `bottle cp SRC DST` | Copy into or out of a thread's bottle, wherever it runs: `THREAD:PATH`, or a path here |
 | `bottle pause [THREAD] [--force]` | Ask its agent to get ready, snapshot the thread, and delete its bottle (--force: without asking) |

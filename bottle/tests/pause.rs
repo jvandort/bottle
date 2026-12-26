@@ -420,6 +420,106 @@ fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_
 }
 
 #[test]
+fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_till_its_back() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let tool = f.give_another_repo("fix-it");
+    f.ok(&["shell", "fix-it"]);
+    let checkout = f.there("fix-it").join("repos/tool");
+    fs::write(checkout.join("new.txt"), "never committed\n").unwrap();
+    f.ok(&["pause", "fix-it"]);
+    let away = f.tmp.join("away");
+    fs::rename(&tool, &away).unwrap();
+
+    // A resume says so, and leaves it paused, unless it's told to go on without.
+    let out = f.bottle(&["shell", "fix-it"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("works in /repos/tool too")
+            && out.stderr.contains("bottle claude fix-it --force"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(state(&f), "paused");
+    let out = f.bottle(&["shell", "fix-it", "--force"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("/repos/tool is left out"),
+        "{}",
+        out.stderr
+    );
+    assert!(!f.there("fix-it").join("repos/tool").exists());
+    // Attaching again needs no --force, and what only the snapshot has is still said to be lost.
+    f.ok(&["shell", "fix-it"]);
+    let (code, out) = f.on_terminal(
+        &["delete", "fix-it"],
+        &[(b"Type fix-it to delete it: ", b"no\r")],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("whatever was never pushed in /repos/tool, in the snapshot"),
+        "{out}"
+    );
+    // A pause without it keeps what the one before had of it.
+    f.ok(&["pause", "fix-it"]);
+    assert!(slot(&f).join("repos-tool.tar.gz").exists());
+    assert!(slot(&f).join("work-repos-tool.txt").exists());
+
+    // Back, it's checked out again as it was left.
+    fs::rename(&away, &tool).unwrap();
+    f.ok(&["shell", "fix-it"]);
+    let checkout = f.there("fix-it").join("repos/tool");
+    assert_eq!(
+        fs::read_to_string(checkout.join("new.txt")).unwrap(),
+        "never committed\n"
+    );
+
+    // Gone, it holds up none of the rest.
+    f.ok(&["pause", "fix-it"]);
+    fs::rename(&tool, &away).unwrap();
+    let says = |args: &[&str]| {
+        let said = f.ok(args);
+        assert!(
+            said.contains("nothing's changed in the repo of its /repos/tool"),
+            "{said}"
+        );
+    };
+    says(&["rename", "fix-it", "fixed"]);
+    f.ok(&["archive", "fixed"]);
+    says(&["unarchive", "fixed"]);
+    says(&["delete", "--yes", "fixed"]);
+    assert!(f.threads().is_empty());
+}
+
+#[test]
+fn archiving_puts_away_its_remote_in_each_repo_and_unarchiving_gives_back_your_upstreams() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let tool = f.give_another_repo("fix-it");
+    f.ok(&["shell", "fix-it"]);
+    f.ok(&["pause", "fix-it"]);
+    let out = format!("refs/namespaces/{}-fix-it-out/refs/heads/genie/x", f.key());
+    git_in(&tool, &["update-ref", &out, "main"]);
+    let remote = format!("bottle/{}/fix-it", f.key());
+    git_in(&tool, &["fetch", "-q", &remote]);
+    let theirs = format!("{remote}/genie/x");
+    git_in(&tool, &["branch", "-q", "--track", "mine", &theirs]);
+    let upstream = || {
+        let format = "--format=%(upstream:short)";
+        git_in(&tool, &["for-each-ref", format, "refs/heads/mine"])
+            .trim()
+            .to_string()
+    };
+    assert_eq!(upstream(), theirs);
+    f.ok(&["archive", "fix-it"]);
+    assert_eq!(git_in(&tool, &["remote"]).trim(), "");
+    assert_eq!(upstream(), "");
+    f.ok(&["unarchive", "fix-it"]);
+    assert_eq!(git_in(&tool, &["remote"]).trim(), remote);
+    assert_eq!(upstream(), theirs);
+}
+
+#[test]
 fn deleting_a_thread_says_what_would_be_lost_in_each_repo_it_works_in() {
     let f = started();
     f.ok(&["pause", "fix-it"]);

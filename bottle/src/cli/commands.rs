@@ -103,7 +103,11 @@ pub(super) fn command() -> Command {
                 .arg(thread_arg(true))
                 .arg(Arg::new("runner").long("runner").value_name("RUNNER").help(format!(
                     "{RUNNER_HELP}; a paused thread resumes there, and one taken over (its runner off) goes there"
-                ))),
+                )))
+                .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help(
+                    "resume it even if another repo it works in isn't there: without that one, what the snapshot \
+                     has of it kept",
+                )),
         );
     }
     let mut sidecar = Command::new("sidecar")

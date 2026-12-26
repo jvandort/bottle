@@ -62,19 +62,20 @@ pub fn takeover_plan(
         runner: place,
         state,
         taken,
-        unpushed: unpushed_in_snapshot(repo, thread)?,
+        unpushed: unpushed_in_snapshot(repo, thread, &[])?,
     }))
 }
 
 /// Take the thread over onto runner `to`, as `plan` says, from its snapshot: its bottle left where
 /// it is, its runner `to` from now on, and a new bottle made there with its snapshot restored. On
-/// any failure, it's as it was: its bottle its own again, on its runner.
+/// any failure, it's as it was: its bottle its own again, on its runner. `force` is resume's.
 pub fn takeover(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
     plan: &Takeover,
     to: &str,
+    force: bool,
 ) -> Result<Thread, String> {
     let old = engine.abandon(&thread.bottle)?;
     let about = json!({
@@ -93,7 +94,7 @@ pub fn takeover(
     let done = runner::leave(&plan.runner, old.machine(), about)
         .map_err(|e| e.to_string())
         .and_then(|()| save(repo, &moved, Vec::new()))
-        .and_then(|()| resume(engine, repo, &moved));
+        .and_then(|()| resume(engine, repo, &moved, force));
     if let Err(e) = done {
         crate::interrupt::shielded(|| {
             let _ = save(repo, thread, Vec::new());

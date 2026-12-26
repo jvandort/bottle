@@ -4,9 +4,11 @@
 //! its record and snapshot stay in its slot, marked archived, its notes where they are, and its
 //! lane's namespaces in your repo. What goes is its remote, `bottle/<thread>`, so a fetch of every
 //! remote leaves it alone, and with it the upstream of your branches that tracked it, which the
-//! record keeps. From then, nothing reaches it by name (record.rs's `all`, `load` and `exists`
+//! record keeps. The same goes for its lane in each other repo it works in that's there. From then, nothing reaches it by name (record.rs's `all`, `load` and `exists`
 //! leave it out), and a new thread can't take its name. Its proposals to the shared notes stay
 //! proposed, as a deleted thread's do. Unarchiving gives back the remote and the upstreams.
+
+use std::path::Path;
 
 use crate::bottles::State;
 use crate::engine::Engine;
@@ -14,6 +16,7 @@ use crate::git::{git, succeeds};
 use crate::lanes::Lane;
 use crate::repos::Repo;
 
+use super::checkouts::lanes;
 use super::lifecycle::now;
 use super::record::{Archived, Thread};
 use super::state::state_of;
@@ -31,23 +34,33 @@ pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, 
             "thread {name} is {state}: only a paused thread is archived (`bottle pause {name}` first)"
         ));
     }
-    let tracking = tracking(repo, name)?;
+    // Its own repo's lane is the first.
+    let lanes = lanes(repo, thread);
+    let mut tracked = lanes
+        .iter()
+        .map(|(path, lane)| Ok((path.clone(), tracking(path, lane)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let (_, own) = tracked.remove(0);
+    tracked.retain(|(_, tracking)| !tracking.is_empty());
     let archived = Thread {
         archived: Some(Archived {
             when: now(),
-            tracking,
+            tracking: own,
+            elsewhere: tracked,
         }),
         ..thread.clone()
     };
     // Recorded first: if forgetting the remote fails, it's archived with the remote still there,
     // and unarchiving puts that right.
     save(repo, &archived, Vec::new())?;
-    let remote = Lane::of(name).remote().to_string();
-    if succeeds(
-        &["config", "--get", &format!("remote.{remote}.url")],
-        Some(&repo.path),
-    ) {
-        git(&["remote", "remove", &remote], Some(&repo.path))?;
+    for (path, lane) in &lanes {
+        let remote = lane.remote();
+        if succeeds(
+            &["config", "--get", &format!("remote.{remote}.url")],
+            Some(path),
+        ) {
+            git(&["remote", "remove", remote], Some(path))?;
+        }
     }
     crate::log::log!("threads", "{name}: archived");
     Ok(archived)
@@ -64,30 +77,16 @@ pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
         ));
     };
     let archived = thread.archived.clone().unwrap();
-    Lane::of(name).register(&repo.path)?;
-    let remote = Lane::of(name).remote().to_string();
-    // Its branches fetched again, as the remote had them, for the upstreams to be of.
-    let _ = git(&["fetch", "-q", &remote], Some(&repo.path));
-    for (branch, merge) in &archived.tracking {
-        if !succeeds(
-            &[
-                "rev-parse",
-                "-q",
-                "--verify",
-                &format!("refs/heads/{branch}"),
-            ],
-            Some(&repo.path),
-        ) {
-            continue;
-        }
-        git(
-            &["config", &format!("branch.{branch}.remote"), &remote],
-            Some(&repo.path),
-        )?;
-        git(
-            &["config", &format!("branch.{branch}.merge"), merge],
-            Some(&repo.path),
-        )?;
+    for (n, (path, lane)) in lanes(repo, &thread).into_iter().enumerate() {
+        let tracked = match n {
+            0 => Some(&archived.tracking),
+            _ => archived
+                .elsewhere
+                .iter()
+                .find(|(repo, _)| *repo == path)
+                .map(|(_, tracking)| tracking),
+        };
+        give_back(&path, &lane, tracked.map_or(&[], Vec::as_slice))?;
     }
     let back = Thread {
         archived: None,
@@ -98,12 +97,33 @@ pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
     Ok(back)
 }
 
-/// Your branches whose upstream is the thread's remote, and the branch of it each tracks.
-fn tracking(repo: &Repo, name: &str) -> Result<Vec<(String, String)>, String> {
-    let remote = Lane::of(name).remote().to_string();
+/// Your remote for `lane` in the repo at `path` again, and the upstreams of your branches there that
+/// tracked it, those still there.
+fn give_back(path: &Path, lane: &Lane, tracking: &[(String, String)]) -> Result<(), String> {
+    lane.register(path)?;
+    // Its branches fetched again, as the remote had them, for the upstreams to be of.
+    let _ = git(&["fetch", "-q", lane.remote()], Some(path));
+    for (branch, merge) in tracking {
+        let there = format!("refs/heads/{branch}");
+        if !succeeds(&["rev-parse", "-q", "--verify", &there], Some(path)) {
+            continue;
+        }
+        let set = |key: &str, value: &str| {
+            let key = format!("branch.{branch}.{key}");
+            git(&["config", &key, value], Some(path))
+        };
+        set("remote", lane.remote())?;
+        set("merge", merge)?;
+    }
+    Ok(())
+}
+
+/// Your branches in the repo at `path` whose upstream is your remote for `lane`, and the branch of it
+/// each tracks.
+fn tracking(path: &Path, lane: &Lane) -> Result<Vec<(String, String)>, String> {
     let config = git(
         &["config", "--get-regexp", r"^branch\..*\.remote$"],
-        Some(&repo.path),
+        Some(path),
     )
     .unwrap_or_default();
     let mut found = Vec::new();
@@ -111,13 +131,13 @@ fn tracking(repo: &Repo, name: &str) -> Result<Vec<(String, String)>, String> {
         let Some((key, value)) = line.split_once(' ') else {
             continue;
         };
-        if value != remote {
+        if value != lane.remote() {
             continue;
         }
         let branch = &key["branch.".len()..key.len() - ".remote".len()];
         if let Ok(merge) = git(
             &["config", "--get", &format!("branch.{branch}.merge")],
-            Some(&repo.path),
+            Some(path),
         ) && !merge.is_empty()
         {
             found.push((branch.to_string(), merge));

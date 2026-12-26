@@ -1246,9 +1246,9 @@ fn what_you_have_of_another_repos_thread_isnt_left_over_while_there_is_one() {
         format!("{branch}\t0B\tyour branch of {name}/{thread}'s genie/x, a thread no more")
     };
     assert_eq!(left(), [row("old", "gone")]);
-    // Archived, or its remote there lost, it's still a thread.
+    // Archived, its remote there gone with that, it's still a thread.
     f.ok(&["archive", "fix-it"]);
-    git_in(&tool, &["remote", "remove", &live]);
+    assert_eq!(git_in(&tool, &["remote"]).trim(), "");
     assert_eq!(left(), [row("old", "gone")]);
     // With its repo's record lost, what's there is all there is to say so.
     f.ok(&["unarchive", "fix-it"]);

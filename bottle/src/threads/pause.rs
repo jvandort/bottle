@@ -13,7 +13,9 @@ use crate::serve::messages;
 use crate::snapshots;
 use crate::store::{self, Content};
 
-use super::checkouts::{Working, archive_at, checkouts, paths, register_lanes, working};
+use super::checkouts::{
+    Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, working,
+};
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
@@ -163,7 +165,15 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
             .collect();
         let mut taken: Vec<(String, PathBuf)> = Vec::new();
         let ours = checkouts(repo, thread);
-        for path in bottle_mounts(engine, repo, thread)? {
+        let mounted = bottle_mounts(engine, repo, thread)?;
+        // Another repo its bottle was made without, as it wasn't there: what the snapshot before has
+        // of it is still all there is of what was only in the bottle, so it's kept.
+        let kept: Vec<String> = working(repo, thread)
+            .into_iter()
+            .filter(|one| one.other && !mounted.contains(&one.path))
+            .flat_map(|one| [one.archive, one.work])
+            .collect();
+        for path in mounted {
             let Some(name) = archive_at(&ours, &path) else {
                 crate::log::log!(
                     "threads",
@@ -188,7 +198,7 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
         }
         let mut archived: Vec<(&str, Content)> = older
             .iter()
-            .filter(|name| !taken.iter().any(|(t, _)| t == *name))
+            .filter(|name| !taken.iter().any(|(t, _)| t == *name) && !kept.contains(name))
             .map(|name| (name.as_str(), Content::Leave))
             .collect();
         archived.extend(
@@ -207,9 +217,11 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
 }
 
 /// The repos the thread works in, as its bottle has them: its own is the bottle's first mount, which
-/// a bottle made before may have elsewhere.
+/// a bottle made before may have elsewhere. Not another its bottle was made without.
 fn working_in(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Working>, String> {
+    let mounted = bottle_mounts(engine, repo, thread)?;
     let mut all = working(repo, thread);
+    all.retain(|one| !one.other || mounted.contains(&one.path));
     if let Some(own) = all.first_mut() {
         own.path = workdir(engine, repo, thread)?;
     }
@@ -245,10 +257,9 @@ fn archive_claude(engine: &Engine, thread: &Thread, path: &Path, how: Take) -> R
 /// What the agent is told when a pause asks it to get ready for a snapshot (BOTTLE.md says what one
 /// is, and what to do).
 fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
-    let kept: Vec<String> = paths(&checkouts(repo, thread))
-        .iter()
-        .map(|p| format!("`{p}`"))
-        .collect();
+    let mut there = checkouts(repo, thread);
+    there.retain(Checkout::is_there);
+    let kept: Vec<String> = paths(&there).iter().map(|p| format!("`{p}`")).collect();
     let last = match super::snapshot_size(repo, thread) {
         Some(size) => format!(
             "The last snapshot of this thread took {}.",
@@ -333,7 +344,35 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
 }
 
 /// A new bottle for a paused thread, with its snapshot restored; on any failure, still paused.
-pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+///
+/// If another repo it works in isn't there, it's refused, unless with `force`: it goes on without
+/// that one then, and what the snapshot has of it is kept until a bottle has it again (take).
+pub(super) fn resume(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+    force: bool,
+) -> Result<(), String> {
+    for one in gone(repo, thread) {
+        if force {
+            crate::log::say!(
+                "threads",
+                "bottle: {}'s {} is left out, as its repo, {}, isn't there. What the snapshot has of \
+                 it is kept, and is back once the repo is, when the thread is next paused and resumed",
+                thread.name,
+                one.path,
+                one.repo.display()
+            );
+            continue;
+        }
+        return Err(format!(
+            "thread {name} works in {path} too, and its repo, {repo}, isn't there. Put it back, or \
+             go on without it, what the snapshot has of it kept: `bottle claude {name} --force`",
+            name = thread.name,
+            path = one.path,
+            repo = one.repo.display()
+        ));
+    }
     let slot = snapshot(repo, thread).unwrap();
     if !thread.broker {
         register_lanes(repo, thread)?; // repairs them, if they were edited meanwhile
@@ -342,12 +381,15 @@ pub(super) fn resume(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<()
     // restore: it's checked out afresh.
     let restored: Vec<String> = checkouts(repo, thread)
         .into_iter()
-        .filter(|c| slot.join(&c.archive).exists())
+        .filter(|c| c.is_there() && slot.join(&c.archive).exists())
         .map(|c| c.path)
         .collect();
     make_bottle(engine, repo, thread, &restored)?;
     let done = (|| -> Result<(), String> {
-        for checkout in checkouts(repo, thread) {
+        for checkout in checkouts(repo, thread)
+            .into_iter()
+            .filter(Checkout::is_there)
+        {
             let (path, archive) = (&checkout.path, slot.join(&checkout.archive));
             if restored.contains(path) {
                 step(&format!("Restoring {path}"), || {
@@ -422,7 +464,8 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
         return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
     }
     let mut lost = Vec::new();
-    for one in working(repo, thread) {
+    // One that isn't there keeps what was pushed to it: its lane can't be deleted either.
+    for one in working(repo, thread).into_iter().filter(Working::is_there) {
         lost.extend(one.lane.unintegrated(&one.repo)?.into_iter().map(|branch| {
             format!(
                 "{}: pushed, but not on your branches or origin's",
@@ -435,8 +478,17 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
         return Ok(lost);
     }
     if state == State::Paused {
-        lost.extend(unpushed_in_snapshot(repo, thread)?);
+        lost.extend(unpushed_in_snapshot(repo, thread, &[])?);
         return Ok(lost);
+    }
+    // Another repo its bottle was made without is still in its snapshot.
+    let mounted = bottle_mounts(engine, repo, thread)?;
+    if working(repo, thread)
+        .iter()
+        .any(|one| one.other && !mounted.contains(&one.path))
+        && snapshot(repo, thread).is_some()
+    {
+        lost.extend(unpushed_in_snapshot(repo, thread, &mounted)?);
     }
     // A bottle that can't say what's in it (one broken from inside, say) is no reason to keep it:
     // that it couldn't is what's said to lose.
@@ -470,11 +522,20 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
 }
 
 /// What the thread's snapshot has, in each repo it works in, that its lane there doesn't: as the
-/// bottle saw it at pause, since the snapshot itself is never opened here (see snapshots.rs).
-pub(super) fn unpushed_in_snapshot(repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
+/// bottle saw it at pause, since the snapshot itself is never opened here (see snapshots.rs). Not in
+/// those checked out at `but`, which its bottle has.
+pub(super) fn unpushed_in_snapshot(
+    repo: &Repo,
+    thread: &Thread,
+    but: &[String],
+) -> Result<Vec<String>, String> {
     let slot = snapshot(repo, thread).unwrap();
     let mut lost = Vec::new();
-    for one in working(repo, thread) {
+    for (n, one) in working(repo, thread).into_iter().enumerate() {
+        // The first is its own, which any bottle has, one made before maybe elsewhere.
+        if !but.is_empty() && (n == 0 || but.contains(&one.path)) {
+            continue;
+        }
         // A snapshot from before the thread had the repo has nothing of it.
         if one.other && !slot.join(&one.archive).exists() {
             continue;
@@ -487,8 +548,16 @@ pub(super) fn unpushed_in_snapshot(repo: &Repo, thread: &Thread) -> Result<Vec<S
 }
 
 /// What `work` (work_script's, of a checkout of `one`) has that the lane there doesn't: its branches
-/// never pushed, and its uncommitted changes, said to be in `place`.
+/// never pushed, and its uncommitted changes, said to be in `place`. All of it, if its repo isn't
+/// there to say.
 pub(super) fn unpushed(one: &Working, work: &str, place: &str) -> Result<Vec<String>, String> {
+    if !one.is_there() {
+        return Ok(vec![format!(
+            "whatever was never pushed in {}, in {place}: its repo, {}, isn't there to compare it with",
+            one.path,
+            one.repo.display()
+        )]);
+    }
     let (mut tips, mut dirty) = (BTreeMap::new(), false);
     for line in work.lines() {
         let (branch, commit) = line.split_once('\t').unwrap_or((line, ""));

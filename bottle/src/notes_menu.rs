@@ -2214,7 +2214,10 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
     let renamed =
         threads::load(repo, thread).and_then(|t| threads::rename(engine, repo, &t, &typed));
     match renamed {
-        Ok(_) => format!("Renamed {thread} to {typed}"),
+        Ok(t) => format!(
+            "Renamed {thread} to {typed}{}",
+            threads::unchanged(repo, &t)
+        ),
         Err(e) => shown(e),
     }
 }
@@ -2464,7 +2467,9 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
                 },
                 Action::Unarchive(repo, thread) => match threads::unarchive(&repo, &thread) {
-                    Ok(_) => format!("Unarchived {thread}"),
+                    Ok(t) => {
+                        format!("Unarchived {thread}{}", threads::unchanged(&repo, &t))
+                    }
                     Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
                 },
                 Action::Pause(repo, thread) => {

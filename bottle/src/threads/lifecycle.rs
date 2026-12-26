@@ -240,7 +240,7 @@ pub(super) fn bottle_for(
         return running_sidecar(engine, repo, thread);
     }
     register_lanes(repo, thread)?;
-    ensure_running(engine, repo, thread)?;
+    ensure_running(engine, repo, thread, false)?;
     Ok(thread.bottle.clone())
 }
 

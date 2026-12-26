@@ -106,7 +106,7 @@ pub fn copy(
 /// does first, for a paused or stopped thread to go on in the background.
 pub fn bring_up(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     register_lanes(repo, thread)?;
-    ensure_running(engine, repo, thread)?;
+    ensure_running(engine, repo, thread, false)?;
     ensure_session(engine, repo, thread, super::CLAUDE)?;
     engine.touch(&thread.bottle)
 }
@@ -117,9 +117,10 @@ pub fn attach(
     repo: &Repo,
     thread: &Thread,
     session: &str,
+    force: bool,
 ) -> Result<std::convert::Infallible, String> {
     register_lanes(repo, thread)?; // brings its remotes up to this bottle's
-    ensure_running(engine, repo, thread)?;
+    ensure_running(engine, repo, thread, force)?;
     ensure_session(engine, repo, thread, session)?;
     engine.touch(&thread.bottle)?;
     title(&thread.name);
@@ -146,12 +147,18 @@ fn title(name: &str) {
     }
 }
 
-pub(super) fn ensure_running(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+/// Bring the thread to running: resumed, if it's paused (`force` is resume's), or its bottle started.
+pub(super) fn ensure_running(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+    force: bool,
+) -> Result<(), String> {
     let state = state_of(engine, repo, thread)?;
     match state {
         State::Paused => {
             crate::log::say!("threads", "Resuming thread {}...", thread.name);
-            resume(engine, repo, thread)?;
+            resume(engine, repo, thread, force)?;
         }
         State::Missing => {
             return Err(format!(

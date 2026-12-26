@@ -251,10 +251,12 @@ pub(super) fn attach(
     let Some(mut thread) = thread_of(engine, matches, &named, command, true)? else {
         return Ok(0);
     };
+    // Without another repo it works in, if that isn't there.
+    let force = flag(matches, "force");
     // Its runner off, it's taken over, if it's agreed, onto the one asked for, else this machine.
     let to = arg(matches, "runner").unwrap_or(crate::runners::LOCAL);
-    if let Some(taken) = offer_takeover(engine, repo, &thread, to)? {
-        match threads::attach(engine, repo, &taken, session)? {}
+    if let Some(taken) = offer_takeover(engine, repo, &thread, to, force)? {
+        match threads::attach(engine, repo, &taken, session, force)? {}
     }
     if let Some(runner) = arg(matches, "runner") {
         let settings = Settings {
@@ -263,7 +265,7 @@ pub(super) fn attach(
         };
         thread = threads::set_settings(engine, repo, &thread, settings)?;
     }
-    match threads::attach(engine, repo, &thread, session)? {}
+    match threads::attach(engine, repo, &thread, session, force)? {}
 }
 
 /// `bottle claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this
@@ -274,10 +276,10 @@ pub(crate) fn claude(
     name: &str,
 ) -> Result<std::convert::Infallible, String> {
     let thread = threads::load(repo, name)?;
-    if let Some(taken) = offer_takeover(engine, repo, &thread, crate::runners::LOCAL)? {
-        return threads::attach(engine, repo, &taken, threads::CLAUDE);
+    if let Some(taken) = offer_takeover(engine, repo, &thread, crate::runners::LOCAL, false)? {
+        return threads::attach(engine, repo, &taken, threads::CLAUDE, false);
     }
-    threads::attach(engine, repo, &thread, threads::CLAUDE)
+    threads::attach(engine, repo, &thread, threads::CLAUDE, false)
 }
 
 pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
@@ -305,6 +307,7 @@ fn offer_takeover(
     repo: &Repo,
     thread: &Thread,
     to: &str,
+    force: bool,
 ) -> Result<Option<Thread>, String> {
     let Some(plan) = threads::takeover_plan(engine, repo, thread, to)? else {
         return Ok(None);
@@ -338,7 +341,7 @@ fn offer_takeover(
         ));
     }
     crate::log::say!("threads", "Taking over thread {name}...");
-    let thread = threads::takeover(engine, repo, thread, &plan, to)?;
+    let thread = threads::takeover(engine, repo, thread, &plan, to, force)?;
     println!("Took over thread {name}: it's on {to} now");
     Ok(Some(thread))
 }
@@ -383,7 +386,7 @@ pub(super) fn broker_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
     } else {
         threads::SHELL
     };
-    match threads::attach(engine, &identity, &thread, session)? {}
+    match threads::attach(engine, &identity, &thread, session, false)? {}
 }
 
 /// Open the vault in Obsidian, if it's installed; else say where it is.
@@ -419,11 +422,12 @@ pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, old) = named_thread(arg(matches, "thread").unwrap())?;
     let thread = threads::rename(engine, &named.repo, &old, arg(matches, "new").unwrap())?;
     println!(
-        "Renamed thread {} to {}. Its branches: {}; resume it with: bottle claude {}",
+        "Renamed thread {} to {}. Its branches: {}; resume it with: bottle claude {}{}",
         old.name,
         thread.name,
         named.fetch(&thread.name),
-        named.called(&thread.name)
+        named.called(&thread.name),
+        threads::unchanged(&named.repo, &thread)
     );
     Ok(0)
 }
@@ -479,10 +483,11 @@ pub(super) fn unarchive(matches: &ArgMatches) -> Outcome {
     let named = Named::of(matches)?;
     let thread = threads::unarchive(&named.repo, named.name.as_deref().unwrap_or_default())?;
     println!(
-        "Unarchived thread {}. Its branches: {}; resume it with: bottle claude {}",
+        "Unarchived thread {}. Its branches: {}; resume it with: bottle claude {}{}",
         thread.name,
         named.fetch(&thread.name),
-        named.called(&thread.name)
+        named.called(&thread.name),
+        threads::unchanged(&named.repo, &thread)
     );
     Ok(0)
 }
@@ -568,7 +573,11 @@ pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
     } else {
         threads::delete(engine, repo, &thread)?;
     }
-    println!("Deleted thread {}", thread.name);
+    println!(
+        "Deleted thread {}{}",
+        thread.name,
+        threads::unchanged(repo, &thread)
+    );
     Ok(0)
 }
 

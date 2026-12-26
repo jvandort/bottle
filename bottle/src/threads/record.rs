@@ -115,6 +115,9 @@ pub struct Archived {
     /// removing the remote forgets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracking: Vec<(String, String)>,
+    /// The same of each other repo it works in that has any, by where the repo is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<(PathBuf, Vec<(String, String)>)>,
 }
 
 impl Thread {
@@ -392,6 +395,10 @@ mod tests {
             archived: Some(Archived {
                 when: 2.5,
                 tracking: vec![("mine".into(), "refs/heads/genie/t-1".into())],
+                elsewhere: vec![(
+                    "/src/app".into(),
+                    vec![("ours".into(), "refs/heads/genie/t-2".into())],
+                )],
             }),
         };
         assert_eq!(
