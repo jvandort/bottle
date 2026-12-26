@@ -165,6 +165,23 @@ pub(crate) fn curate() -> String {
     std::env::var("BOTTLE_CURATE").unwrap_or_else(|_| "curate".into())
 }
 
+/// Whether there's a curate. bottle does without: a branch is checked out rather than reviewed, and a
+/// proposal is merged, each as git does it.
+pub fn has_curate() -> bool {
+    crate::obsidian::on_path(&curate())
+}
+
+/// Check out the branch `tracking` (`<remote>/<branch>`), fetched, in `dir`, on this terminal: your
+/// branch of it if you've one, else a new one. git says why if it can't, as with changes in the way.
+fn check_out(dir: &Path, tracking: &str, branch: &str) -> Result<(), String> {
+    let upstream = format!("{branch}@{{upstream}}");
+    let tracked = git(&["rev-parse", "--abbrev-ref", &upstream], Some(dir));
+    if tracked.is_ok_and(|t| t == tracking) {
+        return run(dir, "git", &["switch", branch]);
+    }
+    run(dir, "git", &["switch", "--track", "-c", branch, tracking])
+}
+
 /// Runs `program` in `dir`, on this terminal; Err says what failed.
 fn run(dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
     let status = Command::new(program)
@@ -226,9 +243,12 @@ fn review_base(dir: &Path, branch: &str) -> Result<Option<String>, String> {
 }
 
 /// Start (or go back to) curate's review of the proposal, for you to carry on with. Where it
-/// starts is curate's to ask, where it left main the best guess.
+/// starts is curate's to ask, where it left main the best guess. Without curate, it's checked out.
 pub fn begin_review(p: &Proposal) -> Result<(), String> {
     let tracking = fetched(p)?;
+    if !has_curate() {
+        return check_out(&p.store.path, &tracking, &p.branch);
+    }
     run(&p.store.path, &curate(), &["review", &tracking])
 }
 
@@ -236,11 +256,14 @@ pub fn begin_review(p: &Proposal) -> Result<(), String> {
 /// the lane fetched first, by its remote. Where its clean line starts is curate's to ask, on the
 /// terminal, from the branch's history, where it left main the best guess: a branch stacked on
 /// another starts where that one ends, and only you know which. A review already begun is gone back
-/// to.
+/// to. Without curate, it's checked out.
 pub fn begin_branch_review(place: &lanes::Place, branch: &str) -> Result<(), String> {
     let remote = place.lane.remote();
     git(&["fetch", "-q", remote], Some(&place.repo))?;
     let tracking = format!("{remote}/{branch}");
+    if !has_curate() {
+        return check_out(&place.repo, &tracking, branch);
+    }
     run(&place.repo, &curate(), &["review", &tracking])
 }
 
@@ -249,6 +272,7 @@ pub fn begin_branch_review(place: &lanes::Place, branch: &str) -> Result<(), Str
 /// since its review's base. `shown` is the commit you read: if the thread has pushed since,
 /// nothing is accepted, as what you'd accept isn't what you read. A review of it begun already
 /// (with `c`) is gone back to and finished; else one is begun where it left main, nothing asked.
+/// Without curate, git merges it.
 pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     let path = &p.store.path;
     let tracking = fetched(p)?;
@@ -257,6 +281,9 @@ pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
             "{} from {} has changed since you read it, so nothing was accepted. Read it again",
             p.branch, p.thread
         ));
+    }
+    if !has_curate() {
+        return merge(p, &tracking, shown);
     }
     let base = match review_base(path, &tracking)? {
         Some(base) => {
@@ -286,6 +313,24 @@ pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     ))
 }
 
+/// Accept the proposal as git merges it into main, on this terminal, then delete it from its lane. A
+/// merge git can't finish is left as git leaves it, in the store.
+fn merge(p: &Proposal, tracking: &str, shown: &str) -> Result<String, String> {
+    let path = &p.store.path;
+    run(path, "git", &["switch", "main"])?;
+    run(path, "git", &["merge", "--no-edit", tracking]).map_err(|e| {
+        format!(
+            "{e}: finish it in {}, or undo it with `git merge --abort`",
+            path.display()
+        )
+    })?;
+    delete(p, shown)?;
+    Ok(format!(
+        "Accepted {} from {} into {}",
+        p.branch, p.thread, p.store.title
+    ))
+}
+
 /// Delete the proposal from its thread's lane, unaccepted: its branch there, the versions of it
 /// kept there (lanes.rs), and your fetched copy of it. `seen` is the commit you were asked about:
 /// if the thread has pushed since, nothing is deleted. Refused while curate has a review of it in
@@ -295,7 +340,7 @@ pub fn delete(p: &Proposal, seen: &str) -> Result<String, String> {
     let tracking = format!("{}/{}", p.remote, p.branch);
     let fetched = format!("refs/remotes/{tracking}");
     let was_fetched = git(&["rev-parse", "-q", "--verify", &fetched], path).is_ok();
-    if was_fetched && review_base(&p.store.path, &tracking)?.is_some() {
+    if was_fetched && has_curate() && review_base(&p.store.path, &tracking)?.is_some() {
         return Err(format!(
             "You've begun reviewing {} from {}, so nothing was deleted. Drop its review with `curate drop` in {} first",
             p.branch,

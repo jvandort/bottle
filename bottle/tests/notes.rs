@@ -1059,6 +1059,62 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
 }
 
 #[test]
+fn without_curate_c_checks_out_and_a_proposal_is_merged_and_deleted_by_git() {
+    let mut f = proposing();
+    f.set("BOTTLE_CURATE", "/nowhere/curate");
+    let store = repo_notes(&f);
+    let head = || git_in(&store, &["symbolic-ref", "--short", "HEAD"]);
+
+    // Changes in the way are git's to refuse.
+    fs::write(store.join("Build.md"), "mine\n").unwrap();
+    let (code, out) = f.on_terminal(&[], &[(b"to review", b"ggjjc")]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("would be overwritten"), "{out}");
+    assert_eq!(head(), "main");
+    fs::remove_file(store.join("Build.md")).unwrap();
+
+    // Checked out, twice: a new branch, then the one there.
+    for _ in 0..2 {
+        let (code, out) = f.on_terminal(&[], &[(b"to review", b"ggjjc")]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Checked out genie/notes-1"), "{out}");
+        assert_eq!(head(), "genie/notes-1");
+    }
+
+    // Merged, with main moved on meanwhile, and gone from the lane.
+    git_in(&store, &["switch", "-q", "main"]);
+    f.commit(&store, "main moves on");
+    git_in(&store, &["switch", "-q", "genie/notes-1"]);
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"to review", b"ggjjd"),
+            (b"Accept genie/notes-1", b"y\r"),
+            (b"Accepted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(head(), "main");
+    assert!(git_in(&store, &["show", "main:Build.md"]).contains("Build.md"));
+    assert!(!f.ok(&[]).contains("genie/notes-1\t"));
+
+    // And one's deleted, with your copy of it fetched.
+    proposes_file(&store, "fix-it-out", "genie/notes-2", "Test.md");
+    git_in(&store, &["fetch", "-q", "bottle/fix-it"]);
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"to review", b"ggjjD"),
+            (b"to delete it", b"genie/notes-2\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let lane = git_in(&store, &["for-each-ref", "refs/namespaces/fix-it-out"]);
+    assert_eq!(lane, "");
+}
+
+#[test]
 fn c_begins_its_review_in_curate_and_leaves_bottle_for_your_shell_to_move_there() {
     let f = proposing();
     // curate asks where it starts, where it left main the best guess.

@@ -192,7 +192,10 @@ review. `c` begins its review in
 curate instead, then leaves bottle, for you to carry it on with your own tools in
 your own shell, which is moved to the review if `shell.sh` is sourced (see
 [Install](../README.md#install)). A review you left unfinished is paused, not
-lost. It needs `curate` on your PATH, as `shell.sh` has it. `D` deletes it
+lost. If there's no `curate` on your PATH, bottle does without: `d` merges it into
+`main` as `git merge` does, and `c`, here or on a thread's branch, checks the branch out as
+`git switch` does. What git can't do, for changes in the way or a conflict, it says,
+and is yours to finish. `D` deletes it
 from the thread's lane unaccepted, once you've typed its branch's name, with the
 versions of it bottle kept and your fetched copy. Nothing is deleted if the thread
 pushed to it since you were asked, or while you have a review of it begun. On any notes, a

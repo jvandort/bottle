@@ -1334,6 +1334,8 @@ pub struct Menu {
     /// Whether leaving can move your shell to a directory, shell.sh's function being there to:
     /// `!` is offered only then.
     pub moves: bool,
+    /// Whether there's a curate, which `c` reviews with: without, it checks out.
+    pub curate: bool,
     /// The thread whose view this is, if it's one's: `a` attaches to it from any row. None in an
     /// archived one's.
     pub thread: Option<(Repo, String)>,
@@ -1357,6 +1359,7 @@ impl Menu {
             state: ListState::default(),
             status: String::new(),
             moves: false,
+            curate: true,
             thread: None,
             archived: false,
         };
@@ -1713,6 +1716,14 @@ impl Menu {
         keys
     }
 
+    /// What `c` does: curate's review, if there's a curate.
+    fn reviews(&self) -> &'static str {
+        match self.curate {
+            true => "review in curate",
+            false => "check out",
+        }
+    }
+
     /// The keys the chosen row takes, each with what to say it does and what it does: the one list
     /// of them, which `press` does and `keys` says, so none is said that does nothing, or does
     /// what's not said.
@@ -1740,7 +1751,7 @@ impl Menu {
         match item {
             Item::Proposal(p) => {
                 add("d", "diff, then accept", Action::Diff(p.clone()));
-                add("c", "review in curate", Action::Review(p.clone()));
+                add("c", self.reviews(), Action::Review(p.clone()));
                 notes(&mut add, "open");
                 add("D", "delete", Action::DeleteProposal(p.clone()));
             }
@@ -1790,7 +1801,7 @@ impl Menu {
                 // An archived thread's lane has no remote for curate to have it by.
                 if b.out && !self.archived {
                     let review = Action::ReviewBranch(b.place.clone(), b.name.clone());
-                    add("c", "review in curate", review);
+                    add("c", self.reviews(), review);
                 }
                 // Only the agent's: yours are yours to review and delete.
                 if b.agents() {
@@ -2615,6 +2626,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
         let mut menu = Menu::new(items(engine, view, current)?);
         menu.up = view.up();
         menu.moves = std::env::var_os(CD_FILE).is_some();
+        menu.curate = review::has_curate();
         menu.is_of(view);
         Ok(menu)
     };
@@ -2739,7 +2751,11 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
         None => Ok(()),
         Some(Then::Review(begin)) => {
             let (what, path) = begin()?;
-            println!("Reviewing {what}, in {}.", path.display());
+            let doing = match review::has_curate() {
+                true => "Reviewing",
+                false => "Checked out",
+            };
+            println!("{doing} {what}, in {}.", path.display());
             if std::env::var_os(CD_FILE).is_some() {
                 cd_to(&path)?;
             }
@@ -3597,6 +3613,14 @@ mod tests {
                 &missing,
             ]
         );
+    }
+
+    #[test]
+    fn c_is_said_to_check_out_without_curate() {
+        let mut m = Menu::new(vec![Item::Branch(Branch::named("genie/x", "a change"))]);
+        assert!(m.keys().contains(&("c", "review in curate")));
+        m.curate = false;
+        assert!(m.keys().contains(&("c", "check out")));
     }
 
     #[test]
