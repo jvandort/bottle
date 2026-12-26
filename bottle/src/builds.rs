@@ -43,35 +43,35 @@ const FEATURES_LABEL: &str = "bottle.features";
 /// Where a build's directory is in its VM: on /run's tmpfs, so nothing of it is on the stage.
 const MOUNT: &str = "/run/bottle-build";
 
-/// What the base image with `features` is built from: base's alone, without any; and with a
-/// repo's feature, git's id for its directory (`repo`) too.
-fn inputs_of(features: &[Feature], repo: Option<&str>) -> Result<String, String> {
+/// What the base image with `features` is built from: base's alone, without any; and with
+/// repos' features, git's id for each one's directory (`repos`) too.
+fn inputs_of(features: &[Feature], repos: &[&str]) -> Result<String, String> {
     let shipped = if features.is_empty() {
         images::base_inputs()?
     } else {
         images::inputs_hash(features)?
     };
-    Ok(match repo {
-        None => shipped,
-        Some(tree) => with_repo(&shipped, tree),
-    })
+    Ok(with_repos(shipped, repos))
 }
 
-/// The hash `shipped`, of what bottle ships, with a repo's feature's directory's.
-fn with_repo(shipped: &str, tree: &str) -> String {
+/// The hash `shipped`, of what bottle ships, with those of repos' features' directories, if any.
+fn with_repos(shipped: String, trees: &[&str]) -> String {
+    if trees.is_empty() {
+        return shipped;
+    }
     use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{shipped}\0{}\0{tree}", features::repo::ID));
+    let mut all = shipped;
+    for tree in trees {
+        all += &format!("\0{}\0{tree}", features::repo::ID);
+    }
+    let digest = Sha256::digest(all);
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What the packages of an image with `features` are built from, and with a repo's feature, its
-/// directory (`repo`) too, whatever of it changed.
-fn packages_inputs(features: &[Feature], repo: Option<&str>) -> Result<String, String> {
-    let shipped = images::packages_hash(features)?;
-    Ok(match repo {
-        None => shipped,
-        Some(tree) => with_repo(&shipped, tree),
-    })
+/// What the packages of an image with `features` are built from, and with repos' features, their
+/// directories (`repos`) too, whatever of them changed.
+fn packages_inputs(features: &[Feature], repos: &[&str]) -> Result<String, String> {
+    Ok(with_repos(images::packages_hash(features)?, repos))
 }
 
 /// Asks the apt repositories of an image with the features in `specs` what they have, without
@@ -83,37 +83,37 @@ pub fn ask_for_updates(specs: &[String]) {
     }
 }
 
-/// Build the base image with the features in `specs`, and `repo`'s feature if it has one, on
+/// Build the base image with the features in `specs`, and those of `repos`, in order, on
 /// `runner`, and what's under it, if missing or stale there, or if its packages are out of date;
 /// return its tag.
 pub fn ensure_built(
     specs: &[String],
-    repo: Option<&RepoFeature>,
+    repos: &[RepoFeature],
     runner: &Runner,
 ) -> Result<String, String> {
     let features = features::resolve(specs)?;
-    let key = repo.map(|r| r.repo.as_str());
-    let tree = repo.map(|r| r.tree.as_str());
-    let tag = images::image_tag(&features, key);
+    let words = |of: fn(&RepoFeature) -> &str| repos.iter().map(of).collect::<Vec<_>>();
+    let (keys, trees) = (words(|r| &r.repo), words(|r| &r.tree));
+    let tag = images::image_tag(&features, &keys);
     let mut built = ensure_base(runner)?;
-    if features.is_empty() && repo.is_none() {
+    if features.is_empty() && repos.is_empty() {
         // Fresh, if it was just built.
         built = built || update(&tag, &features, runner)?;
     } else {
-        let packages = images::packages_tag(&features, key);
-        let inputs = packages_inputs(&features, tree)?;
+        let packages = images::packages_tag(&features, &keys);
+        let inputs = packages_inputs(&features, &trees)?;
         if !is_current(&packages, &inputs, &runner.cli)? {
-            build_with(&packages, &inputs, repo, runner, |repo| {
-                images::packages_with(&features, repo)
+            build_with(&packages, &inputs, repos, runner, |repos| {
+                images::packages_with(&features, repos)
             })?;
             built = true;
         } else {
             built = update(&packages, &features, runner)? || built;
         }
-        let inputs = inputs_of(&features, tree)?;
+        let inputs = inputs_of(&features, &trees)?;
         if !is_current(&tag, &inputs, &runner.cli)? || !is_on(&tag, &packages, &runner.cli)? {
-            build_with(&tag, &inputs, repo, runner, |repo| {
-                images::image_with(&features, repo)
+            build_with(&tag, &inputs, repos, runner, |repos| {
+                images::image_with(&features, repos)
             })?;
             built = true;
         }
@@ -126,29 +126,29 @@ pub fn ensure_built(
     Ok(tag)
 }
 
-/// Build `tag` from the recipe `recipe` makes of the repo's feature, if there's one, extracted.
+/// Build `tag` from the recipe `recipe` makes of the repos' features, each extracted.
 fn build_with(
     tag: &str,
     inputs: &str,
-    repo: Option<&RepoFeature>,
+    repos: &[RepoFeature],
     runner: &Runner,
-    recipe: impl FnOnce(Option<(&Feature, &RepoFeature)>) -> Result<Recipe, String>,
+    recipe: impl FnOnce(&[(Feature, &RepoFeature)]) -> Result<Recipe, String>,
 ) -> Result<(), String> {
     crate::log::say!("images", "Building {tag}{}...", place(runner));
-    match repo {
-        None => {
-            build_recipe(&features::dir(), tag, inputs, &recipe(None)?, &runner.cli)?;
-        }
-        Some(found) => {
-            // The features bottle ships and the repo's, in one directory to mount.
-            features::repo::free(&features::dir())?;
-            let context = Staged::new()?;
-            copy_into(&features::dir(), context.path())?;
-            let feature = found.extract(context.path())?;
-            let recipe = recipe(Some((&feature, found)))?;
-            build_recipe(context.path(), tag, inputs, &recipe, &runner.cli)?;
-        }
+    if repos.is_empty() {
+        build_recipe(&features::dir(), tag, inputs, &recipe(&[])?, &runner.cli)?;
+        return Ok(());
     }
+    // The features bottle ships and the repos', in one directory to mount.
+    let context = Staged::new()?;
+    copy_into(&features::dir(), context.path())?;
+    let mut theirs = Vec::new();
+    for (n, found) in repos.iter().enumerate() {
+        let id = features::repo::id(n);
+        features::repo::free(&features::dir(), &id)?;
+        theirs.push((found.extract(context.path(), &id)?, found));
+    }
+    build_recipe(context.path(), tag, inputs, &recipe(&theirs)?, &runner.cli)?;
     Ok(())
 }
 
@@ -247,8 +247,8 @@ pub fn remove_stale(runner: &Runner) -> Result<Vec<String>, String> {
 /// The inputs hash an image with this tag and labels should have now; None if it can't be built
 /// any more.
 ///
-/// An image with a repo's feature is checked against the features bottle ships as they are now,
-/// and its repo's feature as it was built: which commit is current is a bottle's to say, not the
+/// An image with repos' features is checked against the features bottle ships as they are now, and
+/// its repos' features as they were built: which commit is current is a bottle's to say, not the
 /// image's, so only a build replaces it (in its tag's place). One for a repo bottle no longer knows
 /// goes.
 fn expected_inputs(tag: &str, labels: &BTreeMap<String, String>) -> Option<String> {
@@ -257,18 +257,25 @@ fn expected_inputs(tag: &str, labels: &BTreeMap<String, String>) -> Option<Strin
         return None;
     }
     let inputs_of = if packages { packages_inputs } else { inputs_of };
-    if let Some(repo) = labels.get(images::REPO_LABEL) {
-        if !crate::repos::known().iter().any(|r| r.key() == *repo) {
+    if let Some(repos) = labels.get(images::REPO_LABEL) {
+        let known = crate::repos::known();
+        if !repos
+            .split_whitespace()
+            .all(|key| known.iter().any(|r| r.key() == key))
+        {
             return None;
         }
-        let tree = labels.get(images::REPO_FEATURE_LABEL)?;
+        let trees: Vec<&str> = labels
+            .get(images::REPO_FEATURE_LABEL)?
+            .split_whitespace()
+            .collect();
         let specs: Vec<String> = labels
             .get(FEATURES_LABEL)?
             .split_whitespace()
             .map(String::from)
             .collect();
         return features::resolve(&specs)
-            .and_then(|f| inputs_of(&f, Some(tree)))
+            .and_then(|f| inputs_of(&f, &trees))
             .ok();
     }
     let Some(specs) = labels.get(FEATURES_LABEL) else {
@@ -280,7 +287,7 @@ fn expected_inputs(tag: &str, labels: &BTreeMap<String, String>) -> Option<Strin
     };
     let specs: Vec<String> = specs.split_whitespace().map(String::from).collect();
     features::resolve(&specs)
-        .and_then(|f| inputs_of(&f, None))
+        .and_then(|f| inputs_of(&f, &[]))
         .ok()
 }
 
@@ -432,7 +439,7 @@ mod tests {
             (images::REPO_FEATURE_LABEL.into(), tree.into()),
             (
                 INPUTS_LABEL.into(),
-                inputs_of(&resolved, Some(tree)).unwrap(),
+                inputs_of(&resolved, &tree.split(' ').collect::<Vec<_>>()).unwrap(),
             ),
         ])
     }
@@ -454,7 +461,7 @@ mod tests {
         repo.remember().unwrap();
         let tag = images::image_tag(
             &features::resolve(&["cc".to_string()]).unwrap(),
-            Some(&repo.key()),
+            &[&repo.key()],
         );
 
         // Kept: whatever its repo's feature is now, it's the one it was built with that counts.
@@ -478,6 +485,22 @@ mod tests {
         // Gone: a repo bottle doesn't know.
         let unknown = labels("cc", "elsewhere-0000", "a1b2");
         assert_eq!(expected_inputs(&tag, &unknown), None);
+
+        // As it is for each of more than one.
+        let two = Dir::new();
+        let other = Repo::new("s", two.path());
+        let both = labels(
+            "cc",
+            &format!("{} {}", repo.key(), other.key()),
+            "a1b2 c3d4",
+        );
+        assert_eq!(expected_inputs(&tag, &both), None);
+        other.remember().unwrap();
+        assert_eq!(
+            expected_inputs(&tag, &both),
+            both.get(INPUTS_LABEL).cloned()
+        );
+        assert_ne!(both.get(INPUTS_LABEL), built.get(INPUTS_LABEL));
         TEST_DIR.with(|d| *d.borrow_mut() = None);
     }
 }

@@ -344,3 +344,113 @@ fn a_thread_shares_the_notes_of_each_repo_it_works_in() {
     let draft = f.there("fixed").join("repo-notes/tool/Draft.md");
     assert_eq!(fs::read_to_string(draft).unwrap(), "draft\n");
 }
+
+/// `at`'s own feature, committed.
+fn give_feature(f: &Bottle, at: &Path, definition: Value) {
+    let dir = at.join(".bottle/feature");
+    fs::create_dir_all(&dir).unwrap();
+    let text = definition.to_string();
+    fs::write(dir.join("devcontainer-feature.json"), text).unwrap();
+    fs::write(dir.join("install.sh"), "#!/bin/sh\n").unwrap();
+    git_in(at, &["add", "-A"]);
+    f.commit(at, "its feature");
+}
+
+/// What each image built was built with, in order: its tag and its recipe.
+fn builds(f: &Bottle) -> Vec<(String, Value)> {
+    f.cli()["builds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["tag"].as_str().unwrap().into(), b["recipe"].clone()))
+        .collect()
+}
+
+#[test]
+fn a_bottle_has_the_features_of_every_repo_its_thread_works_in() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    let tool_key = harness::Repo::of(&tool).key();
+    let apt =
+        |package: &str| json!({"customizations": {"bottle": {"apt": {"packages": [package]}}}});
+    let mut needs = apt("jq");
+    needs["dependsOn"] = json!({"rust": {"targets": "wasm32-unknown-unknown"}});
+    give_feature(&f, &tool, needs);
+    f.ok(&["configure", &git_arg(&tool)]);
+
+    // The other's alone is the image the other's own threads have.
+    f.ok(&["new", "one"]);
+    let (tag, _) = builds(&f).last().unwrap().clone();
+    assert!(tag.ends_with(&format!(".repo-{tool_key}")), "{tag}");
+    let before = builds(&f).len();
+    f.ok_in(&tool, &["new", "its-own"]);
+    assert_eq!(builds(&f).len(), before);
+
+    // With the thread's own repo's: both, each run in a directory of its own, and what both need.
+    give_feature(&f, &f.repo, apt("curl"));
+    f.ok(&["new", "two"]);
+    let (tag, recipe) = builds(&f).last().unwrap().clone();
+    let mut keys = [f.key(), tool_key];
+    keys.sort();
+    assert!(
+        tag.ends_with(&format!(".repo-{}.repo-{}", keys[0], keys[1])),
+        "{tag}"
+    );
+    assert_eq!(recipe["labels"]["bottle.repo"], keys.join(" "));
+    // What they install with apt is in the stage under it.
+    let made = builds(&f);
+    let (under, packages) = &made[made.len() - 2];
+    assert_eq!(recipe["from"], json!(under));
+    let packages = packages["steps"][0]["run"][2].as_str().unwrap();
+    assert!(
+        packages.contains("curl") && packages.contains("jq"),
+        "{packages}"
+    );
+    let steps = recipe["steps"].as_array().unwrap();
+    let ran: Vec<&str> = steps.iter().filter_map(|s| s["cwd"].as_str()).collect();
+    assert!(
+        ran.ends_with(&["/run/bottle-build/repo", "/run/bottle-build/repo-2"]),
+        "{ran:?}"
+    );
+    let has = f.record("two")["features"].to_string();
+    assert!(has.contains("rust:targets=wasm32-unknown-unknown"), "{has}");
+    // Kept by the cleanup after it, and used as it is.
+    let before = builds(&f).len();
+    f.ok(&["new", "three"]);
+    assert_eq!(builds(&f).len(), before);
+}
+
+#[test]
+fn another_repos_feature_that_cant_be_had_is_left_out_and_said() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["configure", &git_arg(&tool)]);
+    f.ok(&[
+        "configure",
+        "--feature",
+        "rust:targets=x86_64-unknown-linux-musl",
+    ]);
+    for (n, (definition, why)) in [
+        (
+            json!({"dependsOn": {"rust": {"targets": "wasm32-unknown-unknown"}}}),
+            "targets=wasm32-unknown-unknown",
+        ),
+        (json!({"dependsOn": {"github": {}}}), "has credentials"),
+        (json!({"options": {}}), "unsupported: options"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        give_feature(&f, &tool, definition);
+        let thread = format!("t{n}");
+        let out = f.bottle(&["new", &thread]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stderr.contains("Going on without tool's own feature") && out.stderr.contains(why),
+            "{}",
+            out.stderr
+        );
+        assert!(checkout(&f, &thread, "tool").exists());
+        assert!(!builds(&f).last().unwrap().0.contains("repo-"));
+    }
+}

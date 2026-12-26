@@ -30,7 +30,7 @@ pub fn available() -> Vec<String> {
 
 pub fn load(id: &str) -> Result<Feature> {
     if id == super::repo::ID {
-        super::repo::free(&dir())?;
+        super::repo::free(&dir(), id)?;
         return Err(format!(
             "{} is a repo's own feature, which comes with the repo (.bottle/feature), not one to ask for",
             quoted(id)

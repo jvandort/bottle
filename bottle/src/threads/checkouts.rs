@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use crate::advice::{self, Told};
-use crate::engine::Mount;
+use crate::engine::{Mount, Needed};
 use crate::lanes::Lane;
 use crate::repos::{Repo, is_there};
 use crate::{notes, snapshots};
@@ -286,7 +286,7 @@ impl Checkout {
                 .collect(),
                 fetched: false,
                 tracks: None,
-                feature: own,
+                feature: Some(if own { Needed::Must } else { Needed::May }),
             },
             // Fetched, as the shared notes are: nearly all its objects are the agent's, in the
             // bottle already, and a snapshot keeps them; mounted, it would cost a VM one of the
@@ -298,7 +298,7 @@ impl Checkout {
                 remotes: notes::remotes(),
                 fetched: true,
                 tracks: Some(notes::PUSHED_TO.into()),
-                feature: false,
+                feature: None,
             },
             Of::Shared(shared) => Mount {
                 path: self.path,
@@ -310,7 +310,7 @@ impl Checkout {
                 fetched: true,
                 // Its main is the user's, as they approved it.
                 tracks: Some(notes::APPROVED.into()),
-                feature: false,
+                feature: None,
             },
         })
     }

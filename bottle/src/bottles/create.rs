@@ -55,9 +55,19 @@ pub struct MountRequest {
     /// The remote whose branch of the same name the checked-out branch tracks, so `git pull` and
     /// `git push` know where; None: it tracks nothing.
     pub tracks: Option<String>,
-    /// Whether the repo's own feature is the bottle's too (features/repo.rs). One mount's at most, and
-    /// never one whose commits an agent makes without review.
-    pub feature: bool,
+    /// Whether the repo's own feature is the bottle's too (features/repo.rs). Never for one whose
+    /// commits an agent makes without review.
+    pub feature: Option<Needed>,
+}
+
+/// Whether a bottle can do without a repo's own feature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Needed {
+    /// The bottle isn't made if it can't have it: the repo the bottle is for.
+    Must,
+    /// It's made without it, and that said: another repo that comes with it, whose mistakes, or
+    /// different needs, don't keep it from its own work.
+    May,
 }
 
 /// Create a bottle from a spec: its features and memory, from the thread's (threads.rs).
@@ -96,18 +106,13 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     }
     let grants = plan_sidecar(sidecar, &existing)?;
     let planned = plan_mounts(mounts)?;
-    // The repo's own feature, if it has one, and the features it needs with the spec's.
-    let repo_feature = repo_feature(mounts, &planned)?;
-    let wanted = match &repo_feature {
-        Some(found) => features::repo::merge(&spec.features, &found.requires)?,
-        None => spec.features.clone(),
-    };
+    let (wanted, repo_features) = with_repo_features(&spec.features, mounts, &planned)?;
     let installed: Vec<String> = features::resolve(&wanted)?
         .iter()
         .map(|f| f.spec())
         .collect();
     let tag = step("Checking its image", || {
-        builds::ensure_built(&installed, repo_feature.as_ref(), &on)
+        builds::ensure_built(&installed, &repo_features, &on)
     })?;
     known.warn_unset(name, &installed)?;
 
@@ -160,16 +165,42 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     Ok(bottle)
 }
 
-/// The feature of the repo the bottle is for, as `asked` says which that is, at the commit it starts
-/// at.
-fn repo_feature(
+/// `specs`, the features a spec asks for, with those its repos' own features need, and those
+/// features: of the repos `asked` says to, each at the commit it starts at. In their repos' order by
+/// key, so bottles for the same repos share an image whichever each is for.
+fn with_repo_features(
+    specs: &[String],
     asked: &[MountRequest],
     planned: &[(Mount, Repo)],
-) -> Result<Option<features::repo::RepoFeature>, String> {
-    let Some((_, (mount, repo))) = asked.iter().zip(planned).find(|(a, _)| a.feature) else {
-        return Ok(None);
-    };
-    features::repo::find(&repo.key(), &repo.path, &mount.commit)
+) -> Result<(Vec<String>, Vec<features::repo::RepoFeature>), String> {
+    let (mut wanted, mut all) = (specs.to_vec(), Vec::new());
+    for (ask, (mount, repo)) in asked.iter().zip(planned) {
+        let Some(needed) = ask.feature else { continue };
+        let found = features::repo::find(&repo.key(), &repo.path, &mount.commit).and_then(|f| {
+            let Some(found) = f else { return Ok(None) };
+            let with = features::repo::merge(&wanted, &found.requires)?;
+            // Together too: each may be fine alone.
+            features::resolve(&with)?;
+            Ok(Some((with, found)))
+        });
+        match (found, needed) {
+            (Ok(None), _) => {}
+            (Ok(Some((with, found))), _) => {
+                wanted = with;
+                all.push(found);
+            }
+            (Err(e), Needed::Must) => return Err(e),
+            (Err(e), Needed::May) => {
+                crate::log::say!(
+                    "bottles",
+                    "Going on without {}'s own feature: {e}",
+                    repo.name
+                );
+            }
+        }
+    }
+    all.sort_by(|a, b| a.repo.cmp(&b.repo));
+    Ok((wanted, all))
 }
 
 pub(super) fn uuid() -> String {

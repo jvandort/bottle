@@ -72,7 +72,8 @@ const INSTALLING: &str = r#"echo "Installing feature $0"; exec "$@""#;
 pub const FEATURES_LABEL: &str = "bottle.features";
 /// The label an image with a repo's feature records the repo's key in.
 pub const REPO_LABEL: &str = "bottle.repo";
-/// The label an image with a repo's feature records it in: git's id for its directory.
+/// The label an image with repos' features records them in: git's id for each one's directory, in
+/// the order REPO_LABEL has the repos, as words.
 pub const REPO_FEATURE_LABEL: &str = "bottle.repo-feature";
 /// The label every image has its packages in, as dpkg-query lists them (see `record`).
 pub const PACKAGES_LABEL: &str = "bottle.packages";
@@ -140,11 +141,11 @@ fn interpreter(script: &Path) -> Result<Vec<String>> {
 }
 
 /// The tag of the base image with `features`: the same features and options always get the same
-/// tag, a feature with options set its id and a short hash of its spec. With `repo`, the key of a
-/// repo whose feature it has as well, one image for each repo with these features, which a change
-/// to the repo's feature rebuilds in place.
-pub fn image_tag(features: &[Feature], repo: Option<&str>) -> String {
-    if features.is_empty() && repo.is_none() {
+/// tag, a feature with options set its id and a short hash of its spec. With `repos`, the keys of
+/// the repos whose features it has as well, one image for those repos with these features, which a
+/// change to a repo's feature rebuilds in place.
+pub fn image_tag(features: &[Feature], repos: &[&str]) -> String {
+    if features.is_empty() && repos.is_empty() {
         return tag(BASE);
     }
     let mut parts: Vec<String> = features
@@ -162,7 +163,7 @@ pub fn image_tag(features: &[Feature], repo: Option<&str>) -> String {
         })
         .collect();
     parts.sort();
-    if let Some(repo) = repo {
+    for repo in repos {
         let name: String = repo
             .chars()
             .map(|c| {
@@ -180,8 +181,8 @@ pub fn image_tag(features: &[Feature], repo: Option<&str>) -> String {
 
 /// The tag of the packages of the image `image_tag` names, for a bottle with features: the stage
 /// it's built on.
-pub fn packages_tag(features: &[Feature], repo: Option<&str>) -> String {
-    let image = image_tag(features, repo);
+pub fn packages_tag(features: &[Feature], repos: &[&str]) -> String {
+    let image = image_tag(features, repos);
     let name = image.rsplit_once(':').map_or("", |(_, name)| name);
     format!("{REPOSITORY}/{PACKAGES}:{name}")
 }
@@ -359,13 +360,10 @@ pub fn base() -> Result<Recipe> {
     })
 }
 
-/// What builds the packages of `features`, and of a repo's (`repo`, as image_with has it), on the base
+/// What builds the packages of `features`, and of repos' (`repos`, as image_with has them), on the base
 /// image (tagged `packages_tag`, built from `packages_hash`).
-pub fn packages_with(
-    features: &[Feature],
-    repo: Option<(&Feature, &RepoFeature)>,
-) -> Result<Recipe> {
-    let (all, labels) = labelled(features, repo);
+pub fn packages_with(features: &[Feature], repos: &[(Feature, &RepoFeature)]) -> Result<Recipe> {
+    let (all, labels) = labelled(features, repos);
     Ok(Recipe {
         from: Some(tag(BASE)),
         steps: vec![trusting(&packages_script(&all)?), record()],
@@ -402,35 +400,37 @@ pub fn apt_repositories(features: &[Feature]) -> Vec<Repository> {
 }
 
 /// What builds the base image with `features` (tagged `image_tag(features)`, built from
-/// `inputs_hash(features)`) on their packages. With a repo's feature (`repo`, extracted, as `found`
-/// says it) installed after the rest. Its labels say which repo's, and its tree, apart from the
-/// features bottle ships, which the features label lists alone (see builds::remove_stale).
-pub fn image_with(features: &[Feature], repo: Option<(&Feature, &RepoFeature)>) -> Result<Recipe> {
-    let (all, labels) = labelled(features, repo);
+/// `inputs_hash(features)`) on their packages. With repos' features (each extracted, and as it was
+/// found) installed after the rest, in order. Its labels say which repos', and their trees, apart from
+/// the features bottle ships, which the features label lists alone (see builds::remove_stale).
+pub fn image_with(features: &[Feature], repos: &[(Feature, &RepoFeature)]) -> Result<Recipe> {
+    let (all, labels) = labelled(features, repos);
+    let keys: Vec<&str> = repos.iter().map(|(_, found)| found.repo.as_str()).collect();
     Ok(Recipe {
-        from: Some(packages_tag(
-            features,
-            repo.map(|(_, found)| found.repo.as_str()),
-        )),
+        from: Some(packages_tag(features, &keys)),
         steps: steps(&all)?,
         labels,
         ..Recipe::default()
     })
 }
 
-/// `features` and the repo's, and the labels that say which they are.
+/// `features` and the repos', and the labels that say which they are.
 fn labelled(
     features: &[Feature],
-    repo: Option<(&Feature, &RepoFeature)>,
+    repos: &[(Feature, &RepoFeature)],
 ) -> (Vec<Feature>, BTreeMap<String, String>) {
     let mut specs: Vec<String> = features.iter().map(Feature::spec).collect();
     specs.sort();
     let mut labels = BTreeMap::from([(FEATURES_LABEL.into(), specs.join(" "))]);
     let mut all = features.to_vec();
-    if let Some((feature, found)) = repo {
-        all.push(feature.clone());
-        labels.insert(REPO_LABEL.into(), found.repo.clone());
-        labels.insert(REPO_FEATURE_LABEL.into(), found.tree.clone());
+    if !repos.is_empty() {
+        let words = |of: fn(&RepoFeature) -> &str| {
+            let each: Vec<&str> = repos.iter().map(|(_, found)| of(found)).collect();
+            each.join(" ")
+        };
+        labels.insert(REPO_LABEL.into(), words(|f| &f.repo));
+        labels.insert(REPO_FEATURE_LABEL.into(), words(|f| &f.tree));
+        all.extend(repos.iter().map(|(feature, _)| feature.clone()));
     }
     (all, labels)
 }

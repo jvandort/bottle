@@ -211,11 +211,12 @@ fn it_needs_no_install_sh_when_apt_does_all_it_needs() {
     let head = s.git(&["rev-parse", "HEAD"]);
     let found = s.found(&head);
     let into = Dir::new();
-    let feature = found.extract(into.path()).unwrap();
-    let recipe = images::image_with(&[], Some((&feature, &found))).unwrap();
+    let feature = found.extract(into.path(), ID).unwrap();
+    let repos = [(feature, &found)];
+    let recipe = images::image_with(&[], &repos).unwrap();
     // Nothing's run in its directory.
     assert_eq!(recipe.steps, []);
-    let recipe = images::packages_with(&[], Some((&feature, &found))).unwrap();
+    let recipe = images::packages_with(&[], &repos).unwrap();
     let steps = serde_json::to_value(&recipe.steps).unwrap();
     assert!(
         steps[0]["run"][2].as_str().unwrap().contains(" jq"),
@@ -236,7 +237,7 @@ fn no_feature_bottle_ships_may_be_called_repo() {
         error.contains("no feature bottle ships may have"),
         "{error}"
     );
-    assert!(super::free(&s.features).is_err());
+    assert!(super::free(&s.features, ID).is_err());
 }
 
 #[test]
@@ -289,7 +290,7 @@ fn its_files_come_from_the_commit_with_their_modes() {
     let commit = s.feature(json!({"dependsOn": {"rust": {}}}));
     fs::write(s.path().join(DIR).join("install.sh"), "uncommitted").unwrap();
     let into = Dir::new();
-    let feature = s.found(&commit).extract(into.path()).unwrap();
+    let feature = s.found(&commit).extract(into.path(), ID).unwrap();
     assert_eq!(feature.id, ID);
     assert_eq!(feature.path, into.path().join(ID));
     assert_eq!(feature.depends_on, ["rust"]);
@@ -314,22 +315,23 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
     }));
     let found = s.found(&commit);
     let into = Dir::new();
-    let feature = found.extract(into.path()).unwrap();
+    let feature = found.extract(into.path(), ID).unwrap();
     let features = crate::features::resolve(&found.requires).unwrap();
     assert_eq!(
-        images::image_tag(&features, Some("bottle-ab12")),
+        images::image_tag(&features, &["bottle-ab12"]),
         "localhost/bottle/base:with-cc.rust.repo-bottle-ab12"
     );
     // Without features of its own, the repo's alone still has its own image.
     assert_eq!(
-        images::image_tag(&[], Some("bottle-ab12")),
+        images::image_tag(&[], &["bottle-ab12"]),
         "localhost/bottle/base:with-repo-bottle-ab12"
     );
-    let recipe = images::image_with(&features, Some((&feature, &found))).unwrap();
+    let repos = [(feature, &found)];
+    let recipe = images::image_with(&features, &repos).unwrap();
     assert_eq!(recipe.labels[images::FEATURES_LABEL], "cc rust");
     assert_eq!(recipe.labels[images::REPO_LABEL], "r-1234");
     assert_eq!(recipe.labels[images::REPO_FEATURE_LABEL], found.tree);
-    let packages = images::packages_with(&features, Some((&feature, &found))).unwrap();
+    let packages = images::packages_with(&features, &repos).unwrap();
     assert_eq!(packages.labels, recipe.labels);
     let steps = serde_json::to_value(&packages.steps).unwrap();
     let script = steps[0]["run"][2].as_str().unwrap();

@@ -703,7 +703,10 @@ being an error; and `customizations.bottle.apt`'s `packages` and
 credentials, or depend on a feature that has: those are the spec's to grant. No
 feature bottle ships may be called `repo`, the id a repo's own feature has.
 A repo's bottles have an image of their own, rebuilt in place when the feature
-changes.
+changes. A thread that works in other repos has each one's feature too, all in one
+image. Another repo's that can't be had, for a mistake in it or an option its own
+repo or the spec sets differently, is left out, and bottle says so as it makes the
+bottle, since the thread's own work doesn't need it.
 
 ## Bottles
 

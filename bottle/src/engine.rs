@@ -15,7 +15,7 @@ use crate::bottle_vm::Cli;
 use crate::bottles::{self, Known, Status};
 use crate::specs::Spec;
 
-pub use crate::bottles::{MountRequest as Mount, Order};
+pub use crate::bottles::{MountRequest as Mount, Needed, Order};
 
 /// What a command run with pipes said, and how it ended.
 #[derive(Debug)]

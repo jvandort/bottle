@@ -1,5 +1,6 @@
-//! A repo's own feature: `.bottle/feature` in the repo a bottle is for, beside the features bottle
-//! ships, for what that repo alone needs, such as bottle's own build's cross compilers.
+//! A repo's own feature: `.bottle/feature` in a repo a bottle is for, beside the features bottle
+//! ships, for what that repo alone needs, such as bottle's own build's cross compilers. A bottle
+//! for more than one repo has each one's.
 //!
 //! It's read from the commit the bottle's checkout of it starts at, so it always matches what the
 //! bottle has checked out, and an edit doesn't change an image until it's committed. Every bottle
@@ -17,7 +18,8 @@
 //! credentials, or depend on one: a repo doesn't get to send someone's tokens to its bottles. Those
 //! are the spec's to grant.
 //!
-//! Its id is `repo`, which no feature bottle ships may have (see free).
+//! Its id is `repo`, and a second one's `repo-2` (see id), which no feature bottle ships may have
+//! (see free).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,15 @@ use super::{BASE, Result, load, resolve};
 
 /// The repo feature's id.
 pub const ID: &str = "repo";
+/// The id of an image's `n`th repo feature, from 0: `repo`, `repo-2`. Which repo's it is doesn't
+/// say so, so an image with one is the same whether that repo is a thread's own or another.
+pub fn id(n: usize) -> String {
+    match n {
+        0 => ID.into(),
+        _ => format!("{ID}-{}", n + 1),
+    }
+}
+
 /// Where a repo keeps it.
 pub const DIR: &str = ".bottle/feature";
 
@@ -179,9 +190,9 @@ fn customizations(customizations: &Value) -> Result<Apt> {
 }
 
 impl RepoFeature {
-    /// The feature to install, its files taken from the commit into `dir`/repo.
-    pub fn extract(&self, dir: &Path) -> Result<Feature> {
-        let into = dir.join(ID);
+    /// The feature to install, called `id`, its files taken from the commit into `dir`/`id`.
+    pub fn extract(&self, dir: &Path, id: &str) -> Result<Feature> {
+        let into = dir.join(id);
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
         let archive = Command::new("git")
             .args(["-C"])
@@ -205,7 +216,7 @@ impl RepoFeature {
             ));
         }
         Ok(Feature {
-            id: ID.into(),
+            id: id.into(),
             version: String::new(),
             path: into,
             options: BTreeMap::new(),
@@ -227,7 +238,7 @@ impl RepoFeature {
     }
 }
 
-/// The spec's features with a repo feature's dependencies: each one the spec has, its options
+/// `specs`, the features a bottle has, with a repo feature's dependencies: each one the spec has, its options
 /// with the dependency's added; each one it hasn't, as the dependency gives it. An option both set,
 /// to different values, is an error: neither knows the other needs it.
 pub fn merge(specs: &[String], requires: &[String]) -> Result<Vec<String>> {
@@ -246,7 +257,7 @@ pub fn merge(specs: &[String], requires: &[String]) -> Result<Vec<String>> {
             match mine.get(&name) {
                 Some(given) if *given != value => {
                     return Err(format!(
-                        "{DIR} needs {id} with {name}={value}, and the spec gives it {name}={given}"
+                        "{DIR} needs {id} with {name}={value}, and the bottle has it with {name}={given}"
                     ));
                 }
                 _ => {
@@ -264,13 +275,13 @@ pub fn merge(specs: &[String], requires: &[String]) -> Result<Vec<String>> {
         .collect()
 }
 
-/// That no feature bottle ships has the repo feature's id, which a build's directory would give
+/// That no feature bottle ships has `id`, a repo feature's, which a build's directory would give
 /// both.
-pub fn free(shipped: &Path) -> Result<()> {
-    if shipped.join(ID).exists() {
+pub fn free(shipped: &Path, id: &str) -> Result<()> {
+    if shipped.join(id).exists() {
         return Err(format!(
-            "{}: {ID} is the id of a repo's own feature, which no feature bottle ships may have",
-            shipped.join(ID).display()
+            "{}: {id} is the id of a repo's own feature, which no feature bottle ships may have",
+            shipped.join(id).display()
         ));
     }
     Ok(())

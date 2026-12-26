@@ -145,10 +145,10 @@ fn image(specs: &[&str]) -> Value {
     } else {
         let features = resolve(&strings(specs)).unwrap();
         (
-            images::image_tag(&features, None),
+            images::image_tag(&features, &[]),
             images::inputs_hash(&features).unwrap(),
-            images::image_with(&features, None).unwrap(),
-            Some(images::packages_with(&features, None).unwrap()),
+            images::image_with(&features, &[]).unwrap(),
+            Some(images::packages_with(&features, &[]).unwrap()),
         )
     };
     json!({"tag": tag, "inputs": inputs, "recipe": recipe, "packages": packages})
@@ -1467,7 +1467,7 @@ fn a_tag_is_canonical() {
     let tag = image(&["tools", "claude"])["tag"].clone();
     assert_eq!(tag, "localhost/bottle/base:with-claude.tools");
     assert_eq!(image(&["claude", "tools"])["tag"], tag);
-    assert_eq!(images::image_tag(&[], None), "localhost/bottle/base:latest");
+    assert_eq!(images::image_tag(&[], &[]), "localhost/bottle/base:latest");
 }
 
 #[test]
