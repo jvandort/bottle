@@ -301,6 +301,27 @@ pub struct Place {
     pub lane: Lane,
 }
 
+/// The threads of other repos with a lane in `repo`, by your remotes for them: each one's repo's key,
+/// and its name. Not archived ones, whose remotes are put away.
+pub fn of_other_repos(repo: &Path) -> Vec<(String, String)> {
+    let remotes = git(
+        &["config", "--get-regexp", r"^remote\.bottle/.*/.*\.url$"],
+        Some(repo),
+    )
+    .unwrap_or_default();
+    let mut threads: Vec<(String, String)> = remotes
+        .lines()
+        .filter_map(|line| {
+            let remote = line.split(' ').next()?.strip_prefix("remote.")?;
+            let name = remote.strip_suffix(".url")?.strip_prefix(REMOTE_PREFIX)?;
+            let (key, thread) = name.split_once('/')?;
+            Some((key.into(), thread.into()))
+        })
+        .collect();
+    threads.sort();
+    threads
+}
+
 /// The lane remote's hooks: in bottle's home, scripts that run this program (`hook
 /// lane-pre-receive`), written once a process (bottle may have moved since), and again if they've
 /// gone.

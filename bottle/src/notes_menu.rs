@@ -20,6 +20,7 @@
 //! What it does with a key, and what it draws, are Menu's, testable without a terminal: drawn to
 //! ratatui's TestBackend there, as to the terminal here.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Stdout, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,7 +36,7 @@ use ratatui::{Frame, Terminal};
 
 use crate::cli::output::ago;
 use crate::engine::Engine;
-use crate::lanes::{Lane, Place};
+use crate::lanes::{Lane, Place, Refs};
 use crate::repos::{self, Repo};
 use crate::review::{self, Proposal};
 use crate::sizes::{Size, Walk};
@@ -252,8 +253,9 @@ impl Item {
             Item::Table { title, header } => format!("{title} {}", header.join(" ")),
             Item::Branch(b) => {
                 let review = if b.review { "review" } else { "" };
+                let from = b.from.as_ref().map_or("", |f| f.label.as_str());
                 format!(
-                    "{} {} {} {review} {}",
+                    "{from} {} {} {} {review} {}",
                     b.name,
                     b.lanes,
                     b.local.join(" "),
@@ -282,6 +284,8 @@ impl Item {
 pub struct Branch {
     /// The lane it's in, and its repo: the thread's own, or another the thread works in.
     pub place: Place,
+    /// Whose it is, in the view of a repo that thread isn't of. None in a thread's view.
+    pub from: Option<Theirs>,
     pub name: String,
     pub subject: String,
     /// In seconds since the epoch.
@@ -314,6 +318,13 @@ impl Branch {
     }
 }
 
+/// A thread of another repo: what to call it, `<repo>/<thread>`, and it, if bottle knows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theirs {
+    pub label: String,
+    pub thread: Option<(Repo, String)>,
+}
+
 /// A branch by its lane and its name.
 type BranchKey = (Place, String);
 
@@ -337,6 +348,7 @@ impl Branch {
                 repo: "/r".into(),
                 lane: Lane::of("t"),
             },
+            from: None,
             name: name.into(),
             subject: subject.into(),
             when: None,
@@ -478,6 +490,61 @@ fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
+/// Somewhere threads leave you things to review, a view's to show: each view lists its own
+/// (sources), and what one says waits in a repo is counted from the same list.
+enum Source {
+    /// A shared store of notes, and what to call it. It's shown whether or not anything waits, as
+    /// opening it is what makes it.
+    Notes(&'static str, review::Store),
+    /// A repo, for other repos' threads that work in it. It's shown only while something waits. Its
+    /// own threads' branches are in their views.
+    Work(PathBuf),
+}
+
+/// What a repo has for threads to leave things in, in the order its view shows them.
+fn sources(repo: &Repo) -> Vec<Source> {
+    vec![
+        Source::Notes("shared notes", review::repo_store(repo)),
+        Source::Work(repo.path.clone()),
+    ]
+}
+
+impl Source {
+    /// How much waits in it, in words: "2 proposals to review", or nothing.
+    fn note(&self) -> Result<Option<String>, String> {
+        let (n, what) = match self {
+            Source::Notes(_, store) => (store.waiting()?.len(), ("proposal", "proposals")),
+            Source::Work(repo) => {
+                let waiting = others_waiting(repo)?;
+                let n = waiting.iter().map(|w| w.branches.len()).sum();
+                (n, ("branch", "branches"))
+            }
+        };
+        Ok(match n {
+            0 => None,
+            1 => Some(format!("1 {} to review", what.0)),
+            _ => Some(format!("{n} {} to review", what.1)),
+        })
+    }
+
+    /// Its rows: what it is, and what waits there.
+    fn items(&self) -> Result<Vec<Item>, String> {
+        match self {
+            Source::Notes(label, store) => store_items(label, store),
+            Source::Work(repo) => others_items(repo),
+        }
+    }
+}
+
+/// What waits in each of `sources`, all asked at once.
+fn notes_of(sources: &[Source]) -> Result<Vec<String>, String> {
+    let said: Result<Vec<Option<String>>, String> = std::thread::scope(|scope| {
+        let running: Vec<_> = sources.iter().map(|s| scope.spawn(|| s.note())).collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    Ok(said?.into_iter().flatten().collect())
+}
+
 /// A shared store under `heading`: the notes, then what's proposed to them, or that nothing is.
 fn store_items(label: &str, store: &review::Store) -> Result<Vec<Item>, String> {
     let waiting = store.waiting()?;
@@ -509,21 +576,25 @@ fn way_up(view: &View, label: String, note: String) -> Item {
 /// The global view: the global notes and what threads propose to them, then every repo to go
 /// into.
 fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
-    let mut items = store_items("global notes", &review::global_store())?;
+    let mut items = Source::Notes("global notes", review::global_store()).items()?;
     let mut repos: Vec<Repo> = current.into_iter().cloned().collect();
     repos.extend(repos::known().into_iter().filter(|r| Some(r) != current));
+    // What waits in each, a few processes a repo, so all at once.
+    let waiting: Vec<_> = std::thread::scope(|scope| {
+        let running: Vec<_> = repos
+            .iter()
+            .map(|repo| scope.spawn(|| notes_of(&sources(repo))))
+            .collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
     let mut rows = Vec::new();
-    for repo in repos {
-        let store = review::repo_store(&repo);
+    for (repo, waiting) in repos.into_iter().zip(waiting) {
         let left = threads::left_notes(&repo);
         let mut note = Vec::new();
         if Some(&repo) == current {
             note.push("[current directory]".to_string());
         }
-        let waiting = store.waiting()?.len();
-        if waiting > 0 {
-            note.push(format!("{} to review", count(waiting, "proposal")));
-        }
+        note.extend(waiting?);
         if !left.is_empty() {
             note.push(format!("{} left by deleted threads", left.len()));
         }
@@ -542,25 +613,24 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-/// A repo's view: up to the global, its shared notes and what its threads propose to them, its
-/// threads to go into, what its deleted threads left, and its archived threads.
+/// A repo's view: up to the global, its shared notes and what its threads propose to them, what
+/// other repos' threads have for it, its threads to go into, what its deleted threads left, and its archived threads.
 fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let view = View::Repo(repo.clone());
     use crate::timing::span;
     // What it reads, all at once: none of it waits on the rest. The threads' table here, as it
     // asks the engine, which stays on this thread.
-    let (waiting, shared, table, refs, left, archived, remnants) = std::thread::scope(|scope| {
+    let (waiting, shown, table, refs, left, archived, remnants) = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| {
             span("global notes' proposals", || {
-                review::global_store().waiting()
+                Source::Notes("global notes", review::global_store()).note()
             })
         });
-        let shared = scope.spawn(|| {
-            span("shared notes' proposals", || {
-                store_items("shared notes", &review::repo_store(repo))
-            })
-        });
-        let refs = scope.spawn(|| span("refs", || crate::lanes::Refs::read(&repo.path)));
+        let shown: Vec<_> = sources(repo)
+            .into_iter()
+            .map(|source| scope.spawn(move || span("what waits here", || source.items())))
+            .collect();
+        let refs = scope.spawn(|| span("refs", || Refs::read(&repo.path)));
         let left = scope.spawn(|| span("deleted threads' notes", || threads::left_notes(repo)));
         let archived = scope.spawn(|| span("archived threads", || threads::archived(repo)));
         let remnants = scope.spawn(|| {
@@ -571,7 +641,10 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         let table = span("threads' table", || crate::cli::thread_table(engine, repo));
         (
             waiting.join().unwrap(),
-            shared.join().unwrap(),
+            shown
+                .into_iter()
+                .map(|s| s.join().unwrap())
+                .collect::<Result<Vec<_>, _>>(),
             table,
             refs.join().unwrap().ok(),
             left.join().unwrap(),
@@ -593,17 +666,15 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     // Other repos' threads that work in this one keep theirs too.
     names.extend(threads::of_other_repos(repo, remnants.threads()));
     let remnants = remnants.left_over(&names, &lanes);
+    let held = Held::read(repo, refs, threads::all(repo)?.iter().chain(&archived));
     // Each thread's notes' size, to come: a few milliseconds each, which add up.
     let notes_size = |path: &Path| Size::Pending(Walk::Dir(path.to_path_buf()));
-    let waiting = waiting?.len();
-    let note = if waiting > 0 {
-        format!("{} to review", count(waiting, "proposal"))
-    } else {
-        String::new()
-    };
-    let mut items = vec![way_up(&view, "global notes".into(), note)];
-    // There even before a thread has made it: opening it makes it.
-    items.extend(shared?);
+    let mut items = vec![way_up(
+        &view,
+        "global notes".into(),
+        waiting?.unwrap_or_default(),
+    )];
+    items.extend(shown?.into_iter().flatten());
     // As thread_table has them, most recently active first, with what only each holds in git
     // after its snapshot, still to come, and its notes' size.
     let mut table = table.into_iter();
@@ -630,9 +701,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                     false => Cell::Text(cell),
                 })
                 .collect();
-            let git = refs.as_ref().map_or(Size::Known(None), |r| {
-                Size::Pending(r.walk(&repo.path, &Lane::of(&thread)))
-            });
+            let git = held.size(&thread);
             let at = snapshot.map_or(columns.len(), |n| n + 1);
             columns.splice(at..at, [Cell::Size(git), Cell::Size(notes_size(&notes))]);
             Item::Go {
@@ -670,9 +739,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         for thread in archived {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
             let path = threads::notes_dir(repo, &thread.name);
-            let git = refs.as_ref().map_or(Size::Known(None), |r| {
-                Size::Pending(r.walk(&repo.path, &Lane::of(&thread.name)))
-            });
+            let git = held.size(&thread.name);
             let columns = vec![
                 Cell::Size(Size::Known(threads::snapshot_size(repo, &thread))),
                 Cell::Size(git),
@@ -688,6 +755,56 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         }
     }
     Ok(items)
+}
+
+/// What's needed to tell what each of a repo's threads holds in git, in every repo it works in: where
+/// each has a lane, and those repos' refs.
+struct Held {
+    places: BTreeMap<String, Vec<Place>>,
+    refs: BTreeMap<PathBuf, Refs>,
+}
+
+impl Held {
+    /// For `threads` of `repo`, whose own refs are `refs` if they could be read.
+    fn read<'a>(
+        repo: &Repo,
+        refs: Option<Refs>,
+        threads: impl Iterator<Item = &'a threads::Thread>,
+    ) -> Held {
+        let places: BTreeMap<String, Vec<Place>> = threads
+            .map(|t| (t.name.clone(), threads::places(repo, t)))
+            .collect();
+        let mut others: Vec<&PathBuf> = places.values().flatten().map(|p| &p.repo).collect();
+        others.retain(|path| **path != repo.path);
+        others.sort();
+        others.dedup();
+        let mut all: BTreeMap<PathBuf, Refs> = std::thread::scope(|scope| {
+            let running: Vec<_> = others
+                .iter()
+                .map(|path| scope.spawn(|| Refs::read(path)))
+                .collect();
+            others
+                .iter()
+                .zip(running)
+                .filter_map(|(path, r)| Some(((*path).clone(), r.join().unwrap().ok()?)))
+                .collect()
+        });
+        all.extend(refs.map(|r| (repo.path.clone(), r)));
+        Held { places, refs: all }
+    }
+
+    /// The size of what `thread` holds, to come; none if a repo of its couldn't be read.
+    fn size(&self, thread: &str) -> Size {
+        let places = self.places.get(thread).map_or(&[][..], Vec::as_slice);
+        let walks: Option<Vec<Walk>> = places
+            .iter()
+            .map(|p| Some(self.refs.get(&p.repo)?.walk(&p.repo, &p.lane)))
+            .collect();
+        match walks {
+            Some(walks) if !walks.is_empty() => Size::Pending(Walk::All(walks)),
+            _ => Size::Known(None),
+        }
+    }
 }
 
 /// The branch `name` of the lane at `place`, at `out` in the agent's and `in_` in yours, as the
@@ -783,6 +900,7 @@ fn lane_branch(
     );
     Branch {
         place: place.clone(),
+        from: None,
         name: name.to_string(),
         subject: subject.to_string(),
         when: when.parse().ok(),
@@ -795,21 +913,130 @@ fn lane_branch(
     }
 }
 
-/// A thread's view: up to its repo, then the branches in its lanes, the agent's and yours, and
-/// those the agent deleted that it kept versions of, newest first, each with its versions to
-/// unfold.
-fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
-    let view = View::Thread(repo.clone(), thread.to_string());
-    let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
-    items.extend(lane_items(&Place {
-        repo: repo.path.clone(),
-        lane: Lane::of(thread),
-    })?);
+/// What a thread of another repo has waiting in a repo: where, whose, and which branches.
+struct Waiting {
+    place: Place,
+    from: Theirs,
+    branches: Vec<String>,
+}
+
+/// What threads of other repos have waiting in the repo at `repo`: their agents' branches with
+/// something its main hasn't, as a shared store's proposals are. The rest of what's theirs here is
+/// in their own views.
+fn others_waiting(repo: &Path) -> Result<Vec<Waiting>, String> {
+    let threads = crate::lanes::of_other_repos(repo);
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let known = repos::known();
+    let mut all = Vec::new();
+    for (key, thread) in threads {
+        let place = Place {
+            repo: repo.to_path_buf(),
+            lane: Lane::of_repos(&key, &thread),
+        };
+        let pushed = place.lane.branches(repo, crate::lanes::OUT, false)?;
+        // A few git processes each, so all at once. One that can't be told of is waiting.
+        let branches: Vec<String> = std::thread::scope(|scope| {
+            let running: Vec<_> = pushed
+                .keys()
+                .map(|b| scope.spawn(|| !matches!(threads::unmerged(&place, b), Ok(None))))
+                .collect();
+            pushed
+                .keys()
+                .zip(running)
+                .filter_map(|(b, waiting)| waiting.join().unwrap().then(|| b.clone()))
+                .collect()
+        });
+        if branches.is_empty() {
+            continue;
+        }
+        let from = Theirs {
+            label: review::thread_of(place.lane.name()),
+            thread: known
+                .iter()
+                .find(|r| r.key() == key && threads::exists(r, &thread))
+                .map(|r| (r.clone(), thread.clone())),
+        };
+        all.push(Waiting {
+            place,
+            from,
+            branches,
+        });
+    }
+    Ok(all)
+}
+
+/// Those, as rows under a heading; nothing if there are none.
+fn others_items(repo: &Path) -> Result<Vec<Item>, String> {
+    let mut items = Vec::new();
+    for waiting in others_waiting(repo)? {
+        for item in lane_items(&waiting.place, None)? {
+            if let Item::Branch(b) = item
+                && waiting.branches.contains(&b.name)
+            {
+                items.push(Item::Branch(Branch {
+                    from: Some(waiting.from.clone()),
+                    ..b
+                }));
+            }
+        }
+    }
+    if !items.is_empty() {
+        items.insert(0, Item::Part("From other repos' threads".into()));
+    }
     Ok(items)
 }
 
-/// What a thread's view has of its lane at `place`: its branches, and what's its beside them.
-fn lane_items(place: &Place) -> Result<Vec<Item>, String> {
+/// A thread's view: up to its repo, then the branches in its lanes, the agent's and yours, and
+/// those the agent deleted that it kept versions of, newest first, each with its versions to
+/// unfold. If it works in other repos too, each repo's are under its name, its own first.
+fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
+    let view = View::Thread(repo.clone(), thread.to_string());
+    let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
+    // One whose record can't be read still has its lane.
+    let working = threads::load_any(repo, thread).map(|t| threads::working(repo, &t));
+    let working = working.unwrap_or_default();
+    if working.len() < 2 {
+        items.extend(lane_items(
+            &Place {
+                repo: repo.path.clone(),
+                lane: Lane::of(thread),
+            },
+            None,
+        )?);
+        return Ok(items);
+    }
+    // Each repo's, all at once.
+    let found: Vec<_> = std::thread::scope(|scope| {
+        let running: Vec<_> = working
+            .iter()
+            .map(|one| {
+                scope.spawn(|| {
+                    if !one.is_there() {
+                        return Err(format!("It isn't at {} any more.", one.repo.display()));
+                    }
+                    let place = Place {
+                        repo: one.repo.clone(),
+                        lane: one.lane.clone(),
+                    };
+                    lane_items(&place, Some(&one.title(repo)))
+                })
+            })
+            .collect();
+        running.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    for (one, found) in working.iter().zip(found) {
+        items.push(Item::Part(one.title(repo)));
+        // What's wrong with one doesn't keep you from the rest.
+        items.extend(found.unwrap_or_else(|e| vec![Item::Note(e)]));
+    }
+    Ok(items)
+}
+
+/// What a thread's view has of its lane at `place`: its branches, and what's its beside them. `name`
+/// is the repo's, if the view has other repos to tell it from.
+fn lane_items(place: &Place, name: Option<&str>) -> Result<Vec<Item>, String> {
     use crate::lanes::{IN, OUT};
     let (repo, lane) = (place.repo.as_path(), &place.lane);
     let mut items = Vec::new();
@@ -921,7 +1148,10 @@ fn lane_items(place: &Place) -> Result<Vec<Item>, String> {
         dropped: of.dropped.clone(),
     };
     if !gone.is_empty() {
-        items.push(Item::Part("Beside its lanes".into()));
+        items.push(Item::Part(match name {
+            Some(name) => format!("Beside its lanes in {name}"),
+            None => "Beside its lanes".into(),
+        }));
         items.extend(remnant_items(repo, &gone, false));
     }
     Ok(items)
@@ -1050,15 +1280,19 @@ pub fn listing(items: &[Item]) -> String {
                 }
                 row
             }
-            Item::Branch(b) => vec![
-                b.name.clone(),
-                b.lanes.clone(),
-                b.size.shown(),
-                b.local.join(","),
-                if b.review { "review" } else { "" }.into(),
-                versions(b.versions.len()),
-                b.subject.clone(),
-            ],
+            Item::Branch(b) => {
+                let mut row: Vec<String> = b.from.iter().map(|f| f.label.clone()).collect();
+                row.extend([
+                    b.name.clone(),
+                    b.lanes.clone(),
+                    b.size.shown(),
+                    b.local.join(","),
+                    if b.review { "review" } else { "" }.into(),
+                    versions(b.versions.len()),
+                    b.subject.clone(),
+                ]);
+                row
+            }
             Item::Version(v) => vec![
                 v.branch.clone(),
                 format!("version {}", v.n),
@@ -1442,7 +1676,15 @@ impl Menu {
                     Some(Item::Go {
                         view: View::Thread(repo, thread),
                         ..
-                    }) => Some((repo, thread)),
+                    })
+                    | Some(Item::Branch(Branch {
+                        from:
+                            Some(Theirs {
+                                thread: Some((repo, thread)),
+                                ..
+                            }),
+                        ..
+                    })) => Some((repo, thread)),
                     _ => self.thread.as_ref().map(|(repo, thread)| (repo, thread)),
                 };
                 return on.map_or(Action::Nothing, |(repo, thread)| {
@@ -1572,31 +1814,21 @@ impl Menu {
             ],
             Some(Item::Archived { .. }) => &[("D", "delete"), ("A", "unarchive"), ("q", "quit")],
             Some(Item::Go { .. }) => &[("enter", "go in"), ("q", "quit")],
-            Some(Item::Branch(b)) if !b.agents() => {
-                &[("a", "claude"), ("-", "go up"), ("q", "quit")]
+            Some(Item::Branch(b)) => {
+                let theirs = b.from.as_ref().is_some_and(|f| f.thread.is_some());
+                let keys = [
+                    (theirs || self.thread.is_some(), ("a", "claude")),
+                    (b.out, ("c", "review in curate")),
+                    (b.agents(), ("D", "delete")),
+                    (!b.versions.is_empty(), ("za", "versions")),
+                    (true, ("-", "go up")),
+                    (true, ("q", "quit")),
+                ];
+                return keys
+                    .into_iter()
+                    .filter_map(|(has, key)| has.then_some(key))
+                    .collect();
             }
-            Some(Item::Branch(b)) if !b.out => &[
-                ("a", "claude"),
-                ("D", "delete"),
-                ("za", "versions"),
-                ("-", "go up"),
-                ("q", "quit"),
-            ],
-            Some(Item::Branch(b)) if b.versions.is_empty() => &[
-                ("a", "claude"),
-                ("c", "review in curate"),
-                ("D", "delete"),
-                ("-", "go up"),
-                ("q", "quit"),
-            ],
-            Some(Item::Branch(_)) => &[
-                ("a", "claude"),
-                ("c", "review in curate"),
-                ("D", "delete"),
-                ("za", "versions"),
-                ("-", "go up"),
-                ("q", "quit"),
-            ],
             Some(_) => &[("x", "open in Obsidian"), ("!", "cd there"), ("q", "quit")],
             None => &[("q", "quit")],
         };
@@ -1706,6 +1938,7 @@ impl Menu {
                 .max()
                 .unwrap_or(0)
         };
+        let from_w = branch_width(|b| b.from.as_ref().map_or(0, |f| f.label.chars().count()));
         let pushed_w = branch_width(|b| b.name.chars().count());
         let remnant_width = |f: fn(&Remnant) -> usize| {
             self.items
@@ -1818,12 +2051,19 @@ impl Menu {
                             _ => lanes.dim(),
                         };
                         let size = b.size.shown();
-                        let mut spans = vec![
-                            Span::from(format!("{:pushed_w$}  ", b.name)).cyan(),
+                        let name = Span::from(format!("{:pushed_w$}  ", b.name));
+                        // Whose it is stands out where that's said, as a proposal's does.
+                        let mut spans = match &b.from {
+                            Some(from) => {
+                                vec![Span::from(format!("{:from_w$}  ", from.label)).cyan(), name]
+                            }
+                            None => vec![name.cyan()],
+                        };
+                        spans.extend([
                             lanes,
                             Span::from(format!("{size:>size_w$}  ")),
                             Span::from(b.when.map(ago).unwrap_or_default()).dim(),
-                        ];
+                        ]);
                         if !b.local.is_empty() {
                             spans.push(Span::from(format!("  [{}]", b.local.join(", "))).green());
                         }
@@ -2042,8 +2282,9 @@ fn review_proposal(p: &Proposal) -> Result<(String, PathBuf), String> {
 
 /// Begin (or go back to) curate's review of a thread's branch, at `place`, in the repo it's in, for
 /// you to carry on with once bottle's gone: where.
-fn review_branch(place: &Place, thread: &str, branch: &str) -> Result<(String, PathBuf), String> {
+fn review_branch(place: &Place, branch: &str) -> Result<(String, PathBuf), String> {
     review::begin_branch_review(place, branch)?;
+    let thread = review::thread_of(place.lane.name());
     Ok((format!("{branch} from {thread}"), place.repo.clone()))
 }
 
@@ -2058,7 +2299,8 @@ fn made(path: &Path) -> Result<(), String> {
 
 /// Delete a thread's branch, at `place`, once you've said so: y if all of it is in main already, or
 /// the agent has deleted it, which was done with it; its name typed if not.
-fn delete_branch(place: &Place, thread: &str, branch: &str) -> String {
+fn delete_branch(place: &Place, branch: &str) -> String {
+    let thread = review::thread_of(place.lane.name());
     let unmerged = match threads::unmerged(place, branch) {
         Ok(unmerged) => unmerged,
         Err(e) => return shown(e),
@@ -2477,20 +2719,12 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                         .map_err(failed)?
                 }
                 Action::ReviewBranch(place, branch) => {
-                    let View::Thread(_, thread) = &view else {
-                        continue;
-                    };
-                    let thread = thread.clone();
                     return Ok(Some(Then::Review(Box::new(move || {
-                        review_branch(&place, &thread, &branch)
+                        review_branch(&place, &branch)
                     }))));
                 }
                 Action::DeleteBranch(place, branch) => {
-                    let View::Thread(_, thread) = &view else {
-                        continue;
-                    };
-                    outside(&mut screen, || delete_branch(&place, thread, &branch))
-                        .map_err(failed)?
+                    outside(&mut screen, || delete_branch(&place, &branch)).map_err(failed)?
                 }
                 Action::DeleteRemnant(repo, what) => {
                     outside(&mut screen, || delete_remnant(&repo, &what)).map_err(failed)?
@@ -3275,7 +3509,7 @@ mod tests {
         // main moves on, so it's at neither.
         git(&["commit", "-q", "--allow-empty", "-m", "later"]);
         let branch = |place: &Place| {
-            let mut found = lane_items(place).unwrap();
+            let mut found = lane_items(place, None).unwrap();
             assert_eq!(found.len(), 1, "{found:?}");
             let Item::Branch(b) = found.remove(0) else {
                 panic!("a branch")
@@ -3308,13 +3542,84 @@ mod tests {
         assert_eq!(plan.locals, ["theirs"]);
         threads::delete_branch(&place, &plan, false).unwrap();
         assert!(
-            lane_items(&other)
+            lane_items(&other, None)
                 .unwrap()
                 .iter()
                 .all(|i| matches!(i, Item::Note(_)))
         );
         assert_eq!(branch(&own).local, ["mine"]);
         assert_eq!(git(&["branch", "--list", "theirs"]), "");
+    }
+
+    #[test]
+    fn a_thread_that_works_in_other_repos_has_each_ones_under_its_name() {
+        use crate::tempdir::{self, git as g};
+        let env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        tempdir::set(
+            &env,
+            "BOTTLE_HOME",
+            tmp.path().join("home").to_str().unwrap(),
+        );
+        let (app, tool) = (
+            tempdir::repo(&tmp.path().join("app")),
+            tempdir::repo(&tmp.path().join("tool")),
+        );
+        let repo = Repo::new("app", &app);
+        let far = Lane::of_repos(&repo.key(), "t");
+        for (path, lane, branch) in [(&app, Lane::of("t"), "genie/a"), (&tool, far, "genie/b")] {
+            let p = path.to_str().unwrap();
+            g(&["-C", p, "update-ref", &lane.head("out", branch), "HEAD"]);
+            // Yours of one gone from its lane.
+            g(&["-C", p, "branch", "was"]);
+            g(&["-C", p, "config", "branch.was.remote", lane.remote()]);
+            g(&[
+                "-C",
+                p,
+                "config",
+                "branch.was.merge",
+                "refs/heads/genie/gone",
+            ]);
+        }
+        let slot = repo.directory().join("t").join("1");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink("1", slot.with_file_name("current")).unwrap();
+        let gone = tmp.path().join("gone");
+        let record = serde_json::json!({
+            "name": "t", "bottle": "b", "created": 0.0, "base": null, "broker": false,
+            "settings": {}, "sidecar": null,
+            "repos": [
+                {"path": "/workspace/tool", "repo": tool, "notes": "/repo-notes/tool"},
+                {"path": "/workspace/gone", "repo": gone, "notes": "/repo-notes/gone"},
+            ],
+        });
+        std::fs::write(slot.join("thread.json"), record.to_string()).unwrap();
+        let said: Vec<String> = thread_items(&repo, "t")
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|i| match i {
+                Item::Branch(b) => b.name.clone(),
+                Item::Remnant(r) => r.label.clone(),
+                other => other.text(),
+            })
+            .collect();
+        let missing = format!("It isn't at {} any more.", gone.display());
+        assert_eq!(
+            said,
+            [
+                "app",
+                "genie/a",
+                "Beside its lanes in app",
+                "was",
+                "tool",
+                "genie/b",
+                "Beside its lanes in tool",
+                "was",
+                "gone",
+                &missing,
+            ]
+        );
     }
 
     #[test]

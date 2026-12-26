@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::advice::{self, Told};
 use crate::engine::{Mount, Needed};
-use crate::lanes::Lane;
+use crate::lanes::{Lane, Place};
 use crate::repos::{Repo, is_there};
 use crate::{notes, snapshots};
 
@@ -146,7 +146,7 @@ pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<To
 
 /// A repo the thread works in, with its lane there, and where a snapshot has what it's to lose.
 #[derive(Debug, PartialEq)]
-pub(super) struct Working {
+pub struct Working {
     /// Where it's checked out in the bottle.
     pub path: String,
     /// Where it is here.
@@ -166,6 +166,14 @@ impl Working {
         !self.other || is_there(&self.repo)
     }
 
+    /// What to call the repo, a thread of `own`'s: by its name, which another's checkout has.
+    pub fn title(&self, own: &Repo) -> String {
+        match self.other {
+            true => self.path.rsplit('/').next().unwrap_or_default().into(),
+            false => own.name.clone(),
+        }
+    }
+
     /// `what` of this repo's, for the user to read: as it is in the thread's own repo, and said to
     /// be in another's checkout.
     pub fn name(&self, what: &str) -> String {
@@ -179,7 +187,7 @@ impl Working {
 
 /// The repos the thread works in, its own first; none for the broker. Not the stores of notes it
 /// shares, whose lanes notes.rs has.
-pub(super) fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
+pub fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
     checkouts(repo, thread)
         .into_iter()
         .filter_map(|c| match c.of {
@@ -212,6 +220,14 @@ pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
         .into_iter()
         .filter(Working::is_there)
         .map(|w| (w.repo, w.lane))
+        .collect()
+}
+
+/// Where the thread's branches are: its lanes, as places.
+pub fn places(repo: &Repo, thread: &Thread) -> Vec<Place> {
+    lanes(repo, thread)
+        .into_iter()
+        .map(|(repo, lane)| Place { repo, lane })
         .collect()
 }
 

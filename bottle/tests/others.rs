@@ -345,6 +345,104 @@ fn a_thread_shares_the_notes_of_each_repo_it_works_in() {
     assert_eq!(fs::read_to_string(draft).unwrap(), "draft\n");
 }
 
+#[test]
+fn a_threads_branches_in_another_repo_are_in_its_view_and_that_repos() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["new", "plain"]);
+    f.ok(&["configure", &git_arg(&tool)]);
+    f.ok(&["new", "fix-it"]);
+    let heading = "From other repos' threads";
+    // Nothing there yet, so nothing says there could be.
+    assert!(!f.ok_in(&tool, &[]).contains(heading));
+
+    // One with something for the tool, and one that's all in its main already.
+    let lane = format!("refs/namespaces/{}-fix-it-out/refs/heads/genie", f.key());
+    git_in(&tool, &["update-ref", &format!("{lane}/merged"), "main"]);
+    assert!(!f.ok_in(&tool, &[]).contains(heading));
+    git_in(&tool, &["switch", "-q", "-c", "aside"]);
+    fs::write(tool.join("new.txt"), "new\n").unwrap();
+    git_in(&tool, &["add", "."]);
+    let commit = f.commit(&tool, "for the tool");
+    git_in(&tool, &["switch", "-q", "main"]);
+    git_in(&tool, &["branch", "-q", "-D", "aside"]);
+    git_in(&tool, &["update-ref", &format!("{lane}/x"), commit.trim()]);
+    let own = "refs/namespaces/fix-it-out/refs/heads/genie/own";
+    git_in(&f.repo, &["update-ref", own, "HEAD"]);
+
+    let listed = f.ok_in(&tool, &[]);
+    let section: Vec<&str> = listed
+        .lines()
+        .skip_while(|l| *l != heading)
+        .skip(1)
+        .take_while(|l| l.contains("genie/"))
+        .collect();
+    assert_eq!(section.len(), 1, "{listed}");
+    assert!(
+        section[0].starts_with("project/fix-it\tgenie/x\tagent\t")
+            && section[0].ends_with("for the tool"),
+        "{listed}"
+    );
+    assert!(!f.ok(&[]).contains(heading));
+    // The global view says so too, by the repo.
+    let elsewhere = f.tmp.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let global = f.ok_in(&elsewhere, &[]);
+    assert!(global.contains("tool\t1 branch to review\n"), "{global}");
+    // The threads' table counts what the thread holds in both.
+    let git = |t: &str| {
+        let listed = f.ok(&[]);
+        let mut rows = listed.lines().map(|l| l.split('\t').collect::<Vec<_>>());
+        let header = rows.find(|r| r[0] == "THREAD").unwrap();
+        let at = header.iter().position(|h| *h == "GIT").unwrap();
+        rows.find(|r| r[0] == t).unwrap()[at].to_string()
+    };
+    assert_eq!(git("plain"), "0B");
+    assert_ne!(git("fix-it"), "0B");
+
+    // Its thread's view, in its own repo, has each repo's under its name.
+    let (code, out) = f.on_terminal_in(
+        None,
+        &[],
+        &[
+            (b"THREAD", b"/fix-it\r"),
+            (b"archive", b"\r"),
+            (b"genie/x", b"q"),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}");
+    for said in ["genie/own", "tool", "genie/x"] {
+        assert!(out.contains(said), "{said}: {out}");
+    }
+
+    // D deletes it from its lane there, by its name, as nothing else has it.
+    let (code, out) = f.on_terminal_in(
+        Some(&tool),
+        &[],
+        &[
+            (b"From other", b"/genie/x\rD"),
+            (b"to delete it", b"genie/x\r"),
+            (b"Deleted", b"q"),
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{out}");
+    let left = git_in(
+        &tool,
+        &["for-each-ref", "--format=%(refname)", "refs/namespaces"],
+    );
+    assert_eq!(left.trim(), format!("{lane}/merged"));
+    assert!(!f.ok_in(&tool, &[]).contains(heading));
+
+    // Archived, a thread isn't waiting on you.
+    git_in(&tool, &["update-ref", &format!("{lane}/x"), commit.trim()]);
+    assert!(f.ok_in(&tool, &[]).contains(heading));
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["archive", "fix-it"]);
+    assert!(!f.ok_in(&tool, &[]).contains(heading));
+}
+
 /// `at`'s own feature, committed.
 fn give_feature(f: &Bottle, at: &Path, definition: Value) {
     let dir = at.join(".bottle/feature");

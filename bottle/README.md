@@ -136,7 +136,9 @@ thread's lanes in them, and a delete leaves them.
 of view. In a repo it starts in that repo's view. Its first row is a way up to
 the global view, marked when something waits there. Then come its shared notes
 with what its threads propose to them, marked `rules/` where a proposal changes
-what agents are given, then its threads, then the notes its deleted threads
+what agents are given, then, under "From other repos' threads", the branches that
+threads of other repos have for it that its main hasn't all of (nothing if there
+are none), then its threads, then the notes its deleted threads
 left. Elsewhere, or after `-`, it shows the global view: the global notes and
 what threads propose to them, then every repo, each marked with what waits in it
 and `[current directory]` for the one you're in. A repo is listed even before
@@ -159,11 +161,14 @@ what it shares. Under "Beside its lanes" is the rest of what the repo has of the
 thread: your branches of its branches gone from its lanes, curate's reviews of
 them, and the clean lines of reviews dropped that curate kept for commits nothing
 else has, each with its size, and `D` to delete it. So a thread whose view is
-empty has left nothing in the repo but the objects git collects. A repo's view
+empty has left nothing in the repo but the objects git collects. A thread that
+works in other repos has each repo's branches under its name, its own first. In
+another repo's view, a branch of its has the same keys, and enter goes to its
+thread. A repo's view
 has the same, under "Left over", of threads there are no more, and reviews whose
 branch is gone. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
 STATE, SNAPSHOT (its age, then its size), GIT, NOTES, RUNNER, and SIDECAR. GIT is the disk space of
-what the thread's lanes hold and no other ref of the repo does, your fetched
+what the thread's lanes hold, in every repo it works in, and no other ref of that repo does, your fetched
 copies of them and your own branches of them at their heads aside: what deleting the
 thread, and those, would free once git collects its garbage. NOTES is the
 disk space of its notes' folder, which is only its. Working out a GIT takes a

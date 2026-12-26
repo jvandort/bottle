@@ -28,12 +28,15 @@ pub enum Walk {
     /// The disk space of what's under a directory (dir_size): a few milliseconds each, but a
     /// thread's notes each, and slower at once than one after another, on a Mac.
     Dir(PathBuf),
+    /// All of these together: what a thread holds in each repo it works in. None if one can't be had.
+    All(Vec<Walk>),
 }
 
 impl Walk {
     pub fn size(&self) -> Option<u64> {
         let (repo, revs, excluded) = match self {
             Walk::Dir(path) => return dir_size(path),
+            Walk::All(walks) => return walks.iter().map(Walk::size).sum(),
             Walk::Git {
                 repo,
                 revs,
