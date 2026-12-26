@@ -34,7 +34,7 @@ Name every branch you push `genie/<feature>`, giving each distinct line of work
 its own name. This thread's first is `genie/{thread}`. When a branch becomes superseded
 or abandoned, delete it from `agent` (`git push agent --delete <branch>`) and say so.
 If a push is refused as not a fast-forward, the lane moved since you fetched it. Fetch
-`agent`, merge, and push again. After a push to `/workspace`, tell the user the branch
+`agent`, merge, and push again. After a push to `{workspace}`, tell the user the branch
 and how to pick it up:
 
     git fetch bottle/{thread} && git switch genie/<feature>
@@ -58,7 +58,7 @@ and how to pick it up:
 const OTHERS: &str = r#"
 ## Your other repos
 
-This thread's work spans more than one repo. `{repo}`, at `/workspace`, is its main
+This thread's work spans more than one repo. `{repo}`, at `{workspace}`, is its main
 one, and it works in these too:
 
 {others}
@@ -198,8 +198,8 @@ ssh work as well.
   find there, and run `git pull` before you push, both there and here. The
   shared notes are there too, but propose from one checkout only.
 - Your work gets there over ssh, committed or not. Push it with
-  `git push sidecar:/workspace $(git stash create || git rev-parse HEAD):refs/heads/job`,
-  then run `ssh sidecar 'cd /workspace && git checkout -q --detach job && ...'`.
+  `git push sidecar:{workspace} $(git stash create || git rev-parse HEAD):refs/heads/job`,
+  then run `ssh sidecar 'cd {workspace} && git checkout -q --detach job && ...'`.
 - It's scratch space. A pause deletes it and keeps nothing of it, and a resume
   makes a new one. Push what's worth keeping before then, from there or from
   here.
@@ -242,8 +242,8 @@ pub fn durable(checkouts: &[Told]) -> String {
     DURABLE.replace("{kept}", &kept.join(", "))
 }
 
-/// What a thread's agent is told about its sidecar.
-pub fn sidecar(runner: &str, spec: &Spec) -> String {
+/// What a thread's agent, whose repo is at `workspace`, is told about its sidecar.
+pub fn sidecar(runner: &str, spec: &Spec, workspace: &str) -> String {
     let features: Vec<String> = spec.features.iter().map(|f| format!("`{f}`")).collect();
     let features = if features.is_empty() {
         "none".to_string()
@@ -253,6 +253,7 @@ pub fn sidecar(runner: &str, spec: &Spec) -> String {
     SIDECAR
         .replace("{where}", &format!("runner `{runner}`"))
         .replace("{memory}", &spec.memory)
+        .replace("{workspace}", workspace)
         .replace("{features}", &features)
 }
 
@@ -288,7 +289,10 @@ pub fn advice(thread: &str, repo: &str, checkouts: &[Told], sidecar: &str) -> St
         .iter()
         .map(|c| format!("| `{}` | {} | {} |", c.path, c.what, c.push))
         .collect();
+    // A thread's first is its own repo.
+    let workspace = checkouts.first().map_or("", |c| c.path.as_str());
     (ADVICE.to_string() + &others(checkouts) + NOTES + SHARED)
+        .replace("{workspace}", workspace)
         .replace("{thread}", thread)
         .replace("{repo}", repo)
         .replace("{checkouts}", &rows.join("\n"))
@@ -314,7 +318,9 @@ mod tests {
         };
         let spec = Spec::of(json!({"features": [], "memory": "2G"}));
         assert_eq!(
-            sidecar_itself("fix-it", "project") + &durable(&[notes]) + &sidecar("box", &spec),
+            sidecar_itself("fix-it", "project")
+                + &durable(&[notes])
+                + &sidecar("box", &spec, "/workspace"),
             include_str!("../tests/fixtures/advice-sidecar.txt")
         );
     }

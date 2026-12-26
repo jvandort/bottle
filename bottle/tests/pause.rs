@@ -159,7 +159,7 @@ fn a_resume_checks_out_only_what_its_snapshot_lacks() {
             .filter(|s| s.contains("safe.directory"))
             .collect()
     };
-    for path in ["/workspace", "/notes"] {
+    for path in ["/workspace/project", "/notes"] {
         assert!(scripts(&f).contains(&format!(
             "git -C {path} -c checkout.workers=0 reset -q --hard"
         )));
@@ -173,8 +173,8 @@ fn a_resume_checks_out_only_what_its_snapshot_lacks() {
     fs::remove_file(slot(&f).join(NOTES_ARCHIVE)).unwrap();
     f.ok(&["claude", "fix-it"]);
     let made = scripts(&f);
-    assert!(made.contains("safe.directory /workspace"), "{made}");
-    assert!(!made.contains("git -C /workspace"), "{made}");
+    assert!(made.contains("safe.directory /workspace/project"), "{made}");
+    assert!(!made.contains("git -C /workspace/project"), "{made}");
     assert!(
         made.contains("git -C /notes -c checkout.workers=0 reset -q --hard"),
         "{made}"
@@ -380,7 +380,7 @@ fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_
     let repos = f.thread("fix-it")["repos"].clone();
     // A bottle made of it has it, and your repo there has a remote for the thread's lane.
     f.ok(&["shell", "fix-it"]);
-    let checkout = f.there("fix-it").join("repos/tool");
+    let checkout = f.there("fix-it").join("workspace/tool");
     assert_eq!(
         fs::read_to_string(checkout.join("tool.txt")).unwrap(),
         "v1\n"
@@ -390,7 +390,7 @@ fn another_repo_the_thread_has_is_checked_out_snapshotted_and_given_a_lane_with_
     // A snapshot keeps what's only there, and a resume brings it back.
     fs::write(checkout.join("new.txt"), "never committed\n").unwrap();
     f.ok(&["pause", "fix-it"]);
-    assert!(slot(&f).join("repos-tool.tar.gz").exists());
+    assert!(slot(&f).join("workspace-tool.tar.gz").exists());
     assert_eq!(f.thread("fix-it")["repos"], repos);
     f.ok(&["shell", "fix-it"]);
     assert_eq!(
@@ -425,7 +425,7 @@ fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_t
     f.ok(&["pause", "fix-it"]);
     let tool = f.give_another_repo("fix-it");
     f.ok(&["shell", "fix-it"]);
-    let checkout = f.there("fix-it").join("repos/tool");
+    let checkout = f.there("fix-it").join("workspace/tool");
     fs::write(checkout.join("new.txt"), "never committed\n").unwrap();
     f.ok(&["pause", "fix-it"]);
     let away = f.tmp.join("away");
@@ -435,7 +435,7 @@ fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_t
     let out = f.bottle(&["shell", "fix-it"]);
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert!(
-        out.stderr.contains("works in /repos/tool too")
+        out.stderr.contains("works in /workspace/tool too")
             && out.stderr.contains("bottle claude fix-it --force"),
         "{}",
         out.stderr
@@ -444,11 +444,11 @@ fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_t
     let out = f.bottle(&["shell", "fix-it", "--force"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
-        out.stderr.contains("/repos/tool is left out"),
+        out.stderr.contains("/workspace/tool is left out"),
         "{}",
         out.stderr
     );
-    assert!(!f.there("fix-it").join("repos/tool").exists());
+    assert!(!f.there("fix-it").join("workspace/tool").exists());
     // Attaching again needs no --force, and what only the snapshot has is still said to be lost.
     f.ok(&["shell", "fix-it"]);
     let (code, out) = f.on_terminal(
@@ -457,18 +457,18 @@ fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_t
     );
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("whatever was never pushed in /repos/tool, in the snapshot"),
+        out.contains("whatever was never pushed in /workspace/tool, in the snapshot"),
         "{out}"
     );
     // A pause without it keeps what the one before had of it.
     f.ok(&["pause", "fix-it"]);
-    assert!(slot(&f).join("repos-tool.tar.gz").exists());
-    assert!(slot(&f).join("work-repos-tool.txt").exists());
+    assert!(slot(&f).join("workspace-tool.tar.gz").exists());
+    assert!(slot(&f).join("work-workspace-tool.txt").exists());
 
     // Back, it's checked out again as it was left.
     fs::rename(&away, &tool).unwrap();
     f.ok(&["shell", "fix-it"]);
-    let checkout = f.there("fix-it").join("repos/tool");
+    let checkout = f.there("fix-it").join("workspace/tool");
     assert_eq!(
         fs::read_to_string(checkout.join("new.txt")).unwrap(),
         "never committed\n"
@@ -480,7 +480,7 @@ fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_t
     let says = |args: &[&str]| {
         let said = f.ok(args);
         assert!(
-            said.contains("nothing's changed in the repo of its /repos/tool"),
+            said.contains("nothing's changed in the repo of its /workspace/tool"),
             "{said}"
         );
     };
@@ -543,7 +543,7 @@ fn deleting_a_thread_says_what_would_be_lost_in_each_repo_it_works_in() {
     assert_eq!(loses(), nothing);
 
     // In the other repo alone: a branch pushed to its lane there, one never pushed, and a draft.
-    let checkout = f.there("fix-it").join("repos/tool");
+    let checkout = f.there("fix-it").join("workspace/tool");
     git_in(&checkout, &["switch", "-q", "-c", "genie/local"]);
     f.commit(&checkout, "never pushed");
     fs::write(checkout.join("draft.txt"), "draft\n").unwrap();
@@ -556,14 +556,14 @@ fn deleting_a_thread_says_what_would_be_lost_in_each_repo_it_works_in() {
     let lost = |place: &str| {
         [
             "Deleting fix-it loses:".to_string(),
-            "genie/x in /repos/tool: pushed, but not on your branches or origin's".into(),
-            format!("genie/local in /repos/tool: in {place}, never pushed"),
-            format!("uncommitted changes in /repos/tool, in {place}"),
+            "genie/x in /workspace/tool: pushed, but not on your branches or origin's".into(),
+            format!("genie/local in /workspace/tool: in {place}, never pushed"),
+            format!("uncommitted changes in /workspace/tool, in {place}"),
         ]
     };
     assert_eq!(loses(), lost("the bottle"));
     f.ok(&["pause", "fix-it"]);
-    assert!(slot(&f).join("work-repos-tool.txt").exists());
+    assert!(slot(&f).join("work-workspace-tool.txt").exists());
     assert_eq!(loses(), lost("the snapshot"));
     // Once its lane there has the branch, it isn't lost with the bottle.
     f.ok(&["shell", "fix-it"]);
@@ -609,7 +609,7 @@ fn a_resume_says_what_its_doing_and_where_its_time_went() {
         "Starting its machine",
         "Setting it up",
         "Making way for its repos",
-        "Restoring /workspace",
+        "Restoring /workspace/project",
         "Restoring Claude's conversation",
         "Starting Claude",
     ];
@@ -689,7 +689,7 @@ fn the_sessions_are_stopped_before_the_snapshot() {
         .iter()
         .position(|r| {
             r.last()
-                .is_some_and(|s| s.starts_with(&workspace_out("/workspace")))
+                .is_some_and(|s| s.starts_with(&workspace_out("/workspace/project")))
         })
         .unwrap();
     assert!(kill < archive);

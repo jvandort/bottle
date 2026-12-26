@@ -16,8 +16,8 @@ use crate::{builds, features, runners, services};
 use super::context::{context, machine_env};
 use super::machine::runner_of;
 use super::machine::{
-    delete, ensure_running, exec, in_bottle, memory_mib, network, point_at_host, sh, start_machine,
-    verify_contract,
+    delete, ensure_running, exec, exec_setting_up, in_bottle, memory_mib, network, point_at_host,
+    sh, start_machine, verify_contract,
 };
 use super::record::Made;
 use super::record::{now, save};
@@ -55,6 +55,9 @@ pub struct MountRequest {
     /// The remote whose branch of the same name the checked-out branch tracks, so `git pull` and
     /// `git push` know where; None: it tracks nothing.
     pub tracks: Option<String>,
+    /// Whether the repo's own feature is the bottle's too (features/repo.rs). One mount's at most, and
+    /// never one whose commits an agent makes without review.
+    pub feature: bool,
 }
 
 /// Create a bottle from a spec: its features and memory, from the thread's (threads.rs).
@@ -94,7 +97,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     let grants = plan_sidecar(sidecar, &existing)?;
     let planned = plan_mounts(mounts)?;
     // The repo's own feature, if it has one, and the features it needs with the spec's.
-    let repo_feature = repo_feature(&planned)?;
+    let repo_feature = repo_feature(mounts, &planned)?;
     let wanted = match &repo_feature {
         Some(found) => features::repo::merge(&spec.features, &found.requires)?,
         None => spec.features.clone(),
@@ -157,12 +160,13 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     Ok(bottle)
 }
 
-/// The feature of the repo the bottle is for, its /workspace's, at the commit it starts at.
-fn repo_feature(planned: &[(Mount, Repo)]) -> Result<Option<features::repo::RepoFeature>, String> {
-    let Some((mount, repo)) = planned
-        .iter()
-        .find(|(m, _)| m.path == crate::threads::WORKSPACE)
-    else {
+/// The feature of the repo the bottle is for, as `asked` says which that is, at the commit it starts
+/// at.
+fn repo_feature(
+    asked: &[MountRequest],
+    planned: &[(Mount, Repo)],
+) -> Result<Option<features::repo::RepoFeature>, String> {
+    let Some((_, (mount, repo))) = asked.iter().zip(planned).find(|(a, _)| a.feature) else {
         return Ok(None);
     };
     features::repo::find(&repo.key(), &repo.path, &mount.commit)
@@ -320,6 +324,27 @@ pub(super) fn start_at(repo: &Repo, checkout: Option<&str>) -> Result<repos::Sta
     }
 }
 
+/// How many mounts too many a machine was asked for, if that's what `refusal`, bottle-vm's, says
+/// (room_for, in its boot.rs): how many it has room for depends on where it runs and its image.
+fn too_many(refusal: &str) -> Option<usize> {
+    let (before, _) = refusal.split_once(" fewer mounts or stages")?;
+    before.rsplit(' ').next()?.parse().ok()
+}
+
+/// Have the last `n` of the mounted ones fetched instead, as many as there are: their paths.
+fn fetch_last(mounts: &mut [Mount], n: usize) -> Vec<String> {
+    mounts
+        .iter_mut()
+        .rev()
+        .filter(|m| m.objects.is_some())
+        .take(n)
+        .map(|m| {
+            m.objects = None;
+            m.path.clone()
+        })
+        .collect()
+}
+
 /// Create and start a fresh machine for the bottle from image `tag`, and set it up from scratch.
 pub(super) fn run_machine(
     known: &Known,
@@ -341,35 +366,55 @@ pub(super) fn run_machine(
             refs.insert(mount.path.clone(), packed);
         }
     }
-    let mut mounts = Vec::new();
-    for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
-        if let Some(objects) = &mount.objects {
-            mounts.push(if runner.name == runners::LOCAL {
-                runner.mount(repo, objects)?
-            } else {
-                let copying = format!("Copying {} to runner {}", repo.name, runner.name);
-                step(&copying, || runner.mount(repo, objects))?
-            });
+    loop {
+        let mut mounts = Vec::new();
+        for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
+            if let Some(objects) = &mount.objects {
+                mounts.push(if runner.name == runners::LOCAL {
+                    runner.mount(repo, objects)?
+                } else {
+                    let copying = format!("Copying {} to runner {}", repo.name, runner.name);
+                    step(&copying, || runner.mount(repo, objects))?
+                });
+            }
         }
+        let made = step("Creating its machine", || {
+            runner.create(
+                Create {
+                    name: bottle.machine(),
+                    image: tag,
+                    mounts,
+                    env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
+                    memory_mib: Some(memory_mib(bottle.memory())?),
+                    cpus: 0,
+                    disk_gib: bottle.spec.disk_gib(),
+                    // What bottle-vm's exec and shell use unless told, and what its ls shows.
+                    user: Some(USER),
+                    workdir: Some(bottle.workdir()),
+                    labels: bottle.spec.labels.clone(),
+                },
+                Some(&network(&bottle)?),
+            )
+        });
+        let Err(e) = made else { break };
+        // As many are mounted as the machine has room for, the first ones first.
+        let fetched = match too_many(&e) {
+            Some(n) => fetch_last(&mut bottle.mounts, n),
+            None => Vec::new(),
+        };
+        if fetched.is_empty() {
+            return Err(e);
+        }
+        crate::log::log!(
+            "bottles",
+            "{}: no room to mount {}: fetched instead",
+            bottle.name,
+            fetched.join(", ")
+        );
+        // Without the objects, it hasn't what its refs are of until it's fetched them.
+        refs.retain(|path, _| !fetched.contains(path));
+        save(&bottle, None)?;
     }
-    step("Creating its machine", || {
-        runner.create(
-            Create {
-                name: bottle.machine(),
-                image: tag,
-                mounts,
-                env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
-                memory_mib: Some(memory_mib(bottle.memory())?),
-                cpus: 0,
-                disk_gib: bottle.spec.disk_gib(),
-                // What bottle-vm's exec and shell use unless told, and what its ls shows.
-                user: Some(USER),
-                workdir: Some(bottle.workdir()),
-                labels: bottle.spec.labels.clone(),
-            },
-            Some(&network(&bottle)?),
-        )
-    })?;
     bottle.network_version = NETWORK;
     save(&bottle, None)?;
     start_machine(known, &bottle)?;
@@ -524,11 +569,10 @@ pub(super) fn init_mounts(
     let paths: Vec<String> = bottle.mounts.iter().map(|m| q(&m.path)).collect();
     let paths = paths.join(" ");
     if !paths.is_empty() {
-        exec(
+        exec_setting_up(
             bottle,
             &sh(&format!("install -d -o {USER} -g {USER} {paths}")),
-            Some("root"),
-            None,
+            "root",
         )
         .map_err(|e| format!("making {paths} failed: {e}"))?;
     }

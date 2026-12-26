@@ -22,7 +22,7 @@ fn exec_runs_in_the_bottle_and_exits_as_the_command_does() {
         "--",
         "sh",
         "-c",
-        "echo made > /workspace/made",
+        "echo made > /workspace/project/made",
     ]);
     assert_eq!(
         fs::read_to_string(f.workspace("fix-it").join("made")).unwrap(),
@@ -77,7 +77,7 @@ fn cp_out_of_a_bottle_and_into_one() {
     fs::write(tree.join("sub/f"), "a fixture").unwrap();
     assert_eq!(
         f.ok(&["cp", &tree.display().to_string(), "fix-it:"]).trim(),
-        "fix-it:/workspace/fixtures"
+        "fix-it:/workspace/project/fixtures"
     );
     assert_eq!(
         fs::read_to_string(workspace.join("fixtures/sub/f")).unwrap(),
@@ -127,7 +127,7 @@ fn a_thread_of_another_repo_is_named_with_it_wherever_its_run() {
         .enumerate()
     {
         let thread = format!("{repo}/fix-it");
-        let write = format!("echo {n} > /workspace/made");
+        let write = format!("echo {n} > /workspace/project/made");
         f.ok_in(cwd, &["exec", &thread, "--", "sh", "-c", &write]);
         let made = f.workspace("fix-it").join("made");
         assert_eq!(fs::read_to_string(made).unwrap(), format!("{n}\n"));
@@ -139,7 +139,7 @@ fn a_thread_of_another_repo_is_named_with_it_wherever_its_run() {
             format!("{n}\n")
         );
         let out = f.ok_in(cwd, &["cp", "here", &format!("{thread}:back")]);
-        assert_eq!(out.trim(), format!("{thread}:/workspace/back"));
+        assert_eq!(out.trim(), format!("{thread}:/workspace/project/back"));
     }
     // What's to be done next is said as it'd work there.
     let out = f.ok_in(&other, &["pause", "--force", &format!("{name}/fix-it")]);
@@ -158,7 +158,13 @@ fn a_copy_goes_between_two_repos_threads() {
     let key = f.key();
     let from = format!("{key}/fix-it:report.txt");
     f.ok_in(&other, &["cp", &from, "theirs:copied.txt"]);
-    let out = f.ok(&["exec", "other/theirs", "--", "cat", "/workspace/copied.txt"]);
+    let out = f.ok(&[
+        "exec",
+        "other/theirs",
+        "--",
+        "cat",
+        "/workspace/other/copied.txt",
+    ]);
     assert_eq!(out, "a report");
 }
 

@@ -3,15 +3,15 @@
 //! its bottle, snapshotting and resuming it, what its agent is told) walks this list, so a
 //! checkout added here is added everywhere.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::advice::{self, Told};
 use crate::engine::Mount;
 use crate::lanes::Lane;
-use crate::repos::Repo;
+use crate::repos::{Repo, is_there};
 use crate::{notes, snapshots};
 
-use super::{Thread, WORKSPACE, notes_dir};
+use super::{Thread, notes_dir};
 
 /// One repo the thread's bottle checks out.
 pub(super) struct Checkout {
@@ -27,8 +27,10 @@ pub(super) struct Checkout {
 
 /// What a checkout is of, which says how its mount is made.
 enum Of {
-    /// A repo it works in, from `base` (None: the repo's default), served the thread's lane in it.
+    /// A repo it works in, its `own` or another, from `base` (None: the repo's default), served the
+    /// thread's lane in it.
     Work {
+        own: bool,
         repo: PathBuf,
         base: Option<String>,
         lane: Lane,
@@ -57,11 +59,12 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
         return vec![notes("The broker's notes".into())];
     }
     let mut all = vec![Checkout {
-        path: WORKSPACE.into(),
-        archive: snapshots::archive_name(WORKSPACE),
+        path: thread.workspace.clone(),
+        archive: snapshots::archive_name(&thread.workspace),
         what: "the work".into(),
         push: advice::BRANCHES,
         of: Of::Work {
+            own: true,
             repo: repo.path.clone(),
             base: thread.base.clone(),
             lane: Lane::of(&thread.name),
@@ -74,6 +77,7 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
             what: "more of the work, in another repo".into(),
             push: advice::BRANCHES,
             of: Of::Work {
+                own: false,
                 repo: other.repo.clone(),
                 // The thread's base is a branch of its own repo.
                 base: None,
@@ -100,12 +104,6 @@ pub(super) fn paths(checkouts: &[Checkout]) -> Vec<String> {
     checkouts.iter().map(|c| c.path.clone()).collect()
 }
 
-/// Whether the repo at `path` is still there: one a thread works in beside its own can be moved or
-/// deleted, or be on a disk that isn't attached.
-fn is_there(path: &Path) -> bool {
-    path.join(".git").exists()
-}
-
 /// `checkouts` as the agent is told of them, in order.
 fn told(checkouts: &[Checkout]) -> Vec<Told> {
     checkouts
@@ -115,7 +113,9 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
             what: c.what.clone(),
             push: c.push,
             remote: match &c.of {
-                Of::Work { lane, .. } if c.path != WORKSPACE => Some(lane.remote().to_string()),
+                Of::Work {
+                    own: false, lane, ..
+                } => Some(lane.remote().to_string()),
                 _ => None,
             },
         })
@@ -175,8 +175,10 @@ pub(super) fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
     checkouts(repo, thread)
         .into_iter()
         .filter_map(|c| match c.of {
-            Of::Work { repo, lane, .. } => {
-                let other = c.path != WORKSPACE;
+            Of::Work {
+                own, repo, lane, ..
+            } => {
+                let other = !own;
                 Some(Working {
                     // The thread's own keeps the name snapshots have always had.
                     work: if other {
@@ -248,7 +250,7 @@ impl Checkout {
     /// Whether there's a repo to check out: another the thread works in may be gone.
     pub fn is_there(&self) -> bool {
         match &self.of {
-            Of::Work { repo, .. } => self.path == WORKSPACE || is_there(repo),
+            Of::Work { own, repo, .. } => *own || is_there(repo),
             _ => true,
         }
     }
@@ -257,7 +259,12 @@ impl Checkout {
     /// there, with the thread's lane in it.
     pub fn mount(self) -> Result<Mount, String> {
         Ok(match self.of {
-            Of::Work { repo, base, lane } => Mount {
+            Of::Work {
+                own,
+                repo,
+                base,
+                lane,
+            } => Mount {
                 path: self.path,
                 repo,
                 checkout: base,
@@ -270,6 +277,7 @@ impl Checkout {
                 .collect(),
                 fetched: false,
                 tracks: None,
+                feature: own,
             },
             // Fetched, as the shared notes are: nearly all its objects are the agent's, in the
             // bottle already, and a snapshot keeps them; mounted, it would cost a VM one of the
@@ -281,6 +289,7 @@ impl Checkout {
                 remotes: notes::remotes(),
                 fetched: true,
                 tracks: Some(notes::PUSHED_TO.into()),
+                feature: false,
             },
             Of::Shared(shared) => Mount {
                 path: self.path,
@@ -292,6 +301,7 @@ impl Checkout {
                 fetched: true,
                 // Its main is the user's, as they approved it.
                 tracks: Some(notes::APPROVED.into()),
+                feature: false,
             },
         })
     }
@@ -305,12 +315,12 @@ mod tests {
     use crate::threads::record::WorkRepo;
     use serde_json::json;
 
-    /// A repo that's there, for a thread to work in, and the thread with it at /repos/tool.
+    /// A repo that's there, for a thread to work in, and the thread with it at /workspace2/tool.
     fn with_tool(tag: &str) -> (PathBuf, Thread) {
         let tool = std::env::temp_dir().join(format!("checkouts-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(tool.join(".git")).unwrap();
         let repos = vec![WorkRepo {
-            path: "/repos/tool".into(),
+            path: "/workspace2/tool".into(),
             repo: tool.clone(),
         }];
         let thread = Thread {
@@ -329,6 +339,7 @@ mod tests {
             broker,
             settings: Settings::default(),
             sidecar: None,
+            workspace: crate::threads::WORKSPACE.into(),
             repos: Vec::new(),
             archived: None,
         }
@@ -359,7 +370,7 @@ mod tests {
     #[test]
     fn a_threads_agent_is_told_of_its_checkouts_as_it_was() {
         let spec = Spec::of(json!({"features": ["tools", "jvm:version=21"], "memory": "8G"}));
-        let sidecar = advice::sidecar("box", &spec);
+        let sidecar = advice::sidecar("box", &spec, "/workspace");
         let repo = Repo::new("project", "/src/project");
         let says = |thread: &Thread| {
             let told = told(&checkouts(&repo, thread));
@@ -370,7 +381,7 @@ mod tests {
         // Another repo is a row more, one more that a snapshot keeps, and a section of its own.
         let two = Thread {
             repos: vec![WorkRepo {
-                path: "/repos/tool".into(),
+                path: "/workspace2/tool".into(),
                 repo: "/src/tool".into(),
             }],
             ..thread(false)
@@ -380,12 +391,12 @@ mod tests {
             .replace(
                 row,
                 &format!(
-                    "{row}| `/repos/tool` | more of the work, in another repo | `genie/<feature>` branches |\n"
+                    "{row}| `/workspace2/tool` | more of the work, in another repo | `genie/<feature>` branches |\n"
                 ),
             )
             .replace(
                 "(`/workspace`, `/notes`",
-                "(`/workspace`, `/repos/tool`, `/notes`",
+                "(`/workspace`, `/workspace2/tool`, `/notes`",
             );
         let said = says(&two);
         let from = said.find("\n## Your other repos\n").unwrap();
@@ -425,13 +436,16 @@ mod tests {
             paths(&all),
             [
                 "/workspace",
-                "/repos/tool",
+                "/workspace2/tool",
                 "/notes",
                 "/repo-notes",
                 "/global-notes"
             ]
         );
-        assert_eq!(archive_at(&all, "/repos/tool"), Some("repos-tool.tar.gz"));
+        assert_eq!(
+            archive_at(&all, "/workspace2/tool"),
+            Some("workspace2-tool.tar.gz")
+        );
         let lane = Lane::of_repos(&repo.key(), "fix-it");
         let tool = all.remove(1).mount().unwrap();
         assert_eq!(tool.repo, at);
@@ -450,7 +464,7 @@ mod tests {
         assert_eq!((own.work.as_str(), &*own.name("x")), ("work.txt", "x"));
         assert_eq!(
             (tool.work.as_str(), &*tool.name("x")),
-            ("work-repos-tool.txt", "x in /repos/tool")
+            ("work-workspace2-tool.txt", "x in /workspace2/tool")
         );
         assert_eq!(unchanged(&repo, &thread), "");
         // Gone, it's still the thread's, but has no lane to do anything with.
@@ -458,7 +472,7 @@ mod tests {
         assert_eq!(working(&repo, &thread).len(), 2);
         assert_eq!(lanes(&repo, &thread).len(), 1);
         assert!(!checkouts(&repo, &thread)[1].is_there());
-        assert!(unchanged(&repo, &thread).contains("/repos/tool"));
+        assert!(unchanged(&repo, &thread).contains("/workspace2/tool"));
     }
 
     #[test]

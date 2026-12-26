@@ -27,7 +27,8 @@ bottle is named `<repo key>-<thread>`, so the same thread name in two repos
 never clashes. The repo key is the repo's name and a hash of its path.
 
 - **Its bottle** is made from the repo's spec, with what it's given of its own over it (see `bottle configure`), with
-  the repo checked out at `/workspace`. In it, Claude and a shell each run in a
+  the repo checked out at `/workspace/<repo>` (`/workspace` itself, for a thread
+  made before it could have others beside it). In it, Claude and a shell each run in a
   [shpool](https://github.com/shell-pool/shpool) session of their own, started
   the first time you attach to it. Attaching starts the bottle and the session
   if they've stopped. Closing the terminal only detaches it, and whatever is
@@ -64,6 +65,30 @@ never clashes. The repo key is the repo's name and a hash of its path.
   a rewrite can't leave your work behind. Once the agent has taken all of your
   copy and rewritten the branch, bottle deletes your copy, so your next push
   isn't refused as behind.
+
+**Other repos.** A repo's threads can work in others too, a library's beside
+the program that uses it, say:
+
+```sh
+bottle configure --git=~/src/app     # at /workspace/app in every thread's bottle
+bottle configure --no-git app        # not in new threads' any more
+```
+
+Each is checked out at `/workspace/<name>`, at its own default branch, and the thread
+has a lane there as it has in its own repo. Your remote for it, in that repo, is
+`bottle/<repo key>/<thread>`, since that repo may have a thread of the same name.
+The agent is told what they are, and to name a change's branch the same in each.
+A thread keeps the path it was first given for each. One whose own repo is
+`/workspace` has the others in `/workspace2`, since `/workspace` is a checkout.
+A snapshot keeps them all. It goes one way: the other repo's own threads don't
+get this one.
+
+A new thread has them from the start, and one there already gets them with its
+next bottle, a paused one as it resumes. A thread keeps each repo it's had, even
+once that's taken away from the settings. If one has moved, `--git` with where it is
+now tells every thread that has it, as long as its name is the same. A paused
+thread isn't resumed while one it has is missing, unless with `--force`: it goes on
+without that one, whose part of the snapshot is kept until it's back.
 
 A thread is **running**; **stopped**, its VM stopped with the disk intact (a
 crash, a restart); **paused**, its bottle deleted and a snapshot kept; or
@@ -393,7 +418,7 @@ bottle sidecar configure fix-it   # shows it
 bottle sidecar remove fix-it
 bottle sidecar shell fix-it     # a shell of your own there, while the thread runs
 bottle sidecar exec fix-it -- make test           # one command there
-bottle sidecar cp fix-it:/workspace/build/report .  # a copy out of it (or into it)
+bottle sidecar cp fix-it:build/report .  # a copy out of it (or into it)
 ```
 
 `bottle sidecar configure` takes what `bottle configure THREAD` does (below), for
@@ -666,7 +691,7 @@ A repo can have one feature of its own, in `.bottle/feature/`
 needs), for what that repo alone needs,
 such as the cross compilers its build uses. Every bottle made for the repo
 gets it, without its spec saying so, read from the commit the bottle's
-`/workspace` starts at, so an uncommitted change doesn't reach an image. It
+checkout of it starts at, so an uncommitted change doesn't reach an image. It
 supports less of the format: `name` and `description`; `dependsOn`, which
 names features bottle ships, with options (`{"rust": {"targets": "..."}}`),
 merged into the spec's own option by option, an option both set differently
@@ -703,10 +728,11 @@ permissions as `BOTTLE_PERMISSIONS`, so its tools know what to offer. Bottle
 never gives a thread's bottle permissions.
 
 Each of its repos is checked out at a path of its own, any absolute path
-(bottle's: the thread's repo at `/workspace`, its notes at `/notes`). Its objects are mounted read-only, so nothing is
+(bottle's: the thread's repo at `/workspace/<repo>`, its notes at `/notes`). Its objects are mounted read-only, so nothing is
 cloned and the bottle can't change the repo except by pushing to a remote
 it's served; a small repo's, such as bottle's notes, are fetched instead, since
-each mount is one of the few devices a VM can have on x86_64. The first is its machine's workdir, where `bottle vm shell` and
+each mount is one of the few devices a VM can have on x86_64. If a machine has no
+room for all the mounts asked for, the last of them are fetched as well. The first is its machine's workdir, where `bottle vm shell` and
 `bottle vm exec` start, and where an SSH login goes. What's checked out there is
 a branch (the repo's, else origin's) or a commit, by default the origin
 remote's default branch, or, if there's no origin, whatever the repo has
@@ -812,6 +838,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
 | `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner]` | The repo's spec and runner, or a thread's: features, memory and disk, and where it runs; shown without options |
+| `bottle configure [--git PATH] [--no-git NAME]` | The other repos its threads work in too (see Threads) |
 | `bottle sidecar configure` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar (see Sidecars): `shell`, `exec` and `cp` as for its bottle |
 | `bottle broker [claude\|shell\|pause\|notes]` | The broker: attach, pause, or open its notes |
 | `bottle repo list` (`ls`) | Every repo bottle has state for |
@@ -883,7 +910,8 @@ checked against the runner each bottle is made on. A repo's spec can't give `per
 or `labels`: bottle labels each thread's bottle with its thread itself, and never
 gives it permissions. Every repo's spec has `tools`, which has the shpool
 every thread's sessions run in: it can't be taken away, and a spec saved
-without it gets it. A repo with no spec gets just that, and 2G of memory; add
+without it gets it. `--git` and `--no-git` are for the other repos its threads
+work in (see Threads). A repo with no spec gets just that, and 2G of memory; add
 `claude` for Claude.
 
 When what Claude runs takes all of a bottle's memory, Claude and your sessions

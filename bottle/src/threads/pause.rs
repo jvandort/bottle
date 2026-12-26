@@ -17,6 +17,7 @@ use super::checkouts::{
     Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, working,
 };
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
+use super::others::with_others;
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
 use super::state::state_of;
@@ -366,13 +367,19 @@ pub(super) fn resume(
             continue;
         }
         return Err(format!(
-            "thread {name} works in {path} too, and its repo, {repo}, isn't there. Put it back, or \
-             go on without it, what the snapshot has of it kept: `bottle claude {name} --force`",
+            "thread {name} works in {path} too, and its repo, {repo}, isn't there. Put it back, say \
+             where it is now (`bottle configure --git PATH`), or go on without it, what the snapshot has of it kept: `bottle claude {name} --force`",
             name = thread.name,
             path = one.path,
             repo = one.repo.display()
         ));
     }
+    // Saved before the bottle's made: having a repo that no snapshot has yet is nothing to undo.
+    let has = with_others(repo, thread, false)?;
+    if has != *thread {
+        save(repo, &has, Vec::new())?;
+    }
+    let thread = &has;
     let slot = snapshot(repo, thread).unwrap();
     if !thread.broker {
         register_lanes(repo, thread)?; // repairs them, if they were edited meanwhile

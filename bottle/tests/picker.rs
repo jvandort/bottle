@@ -39,7 +39,7 @@ fn attach_argv(session: &str) -> Vec<String> {
         "attach",
         session,
         &session_command(session),
-        "/workspace",
+        "/workspace/project",
     ])
 }
 

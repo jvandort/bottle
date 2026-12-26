@@ -88,6 +88,11 @@ pub struct Thread {
     pub settings: Settings,
     /// Its sidecar, if it has one: a runner of its own, always.
     pub sidecar: Option<Settings>,
+    /// Where its bottles have its repo checked out: chosen as it's made, and kept (others::place), as
+    /// Claude's conversation, its snapshot, and what its agent knows are all of that path. Unsaid,
+    /// it's WORKSPACE itself, as every thread's was once.
+    #[serde(default = "workspace", skip_serializing_if = "is_workspace")]
+    pub workspace: String,
     /// The repos it works in beside its own, each since a bottle of it was made with it. Its own to
     /// say, not the repo's settings: a repo taken out of those is still one the thread has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -97,13 +102,33 @@ pub struct Thread {
     pub archived: Option<Archived>,
 }
 
+fn workspace() -> String {
+    super::WORKSPACE.into()
+}
+
+fn is_workspace(path: &str) -> bool {
+    path == super::WORKSPACE
+}
+
 /// A repo a thread works in beside its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkRepo {
-    /// Where its bottle has it checked out: `/repos/app`.
+    /// Where its bottle has it checked out, kept as the thread's own is: `/workspace/app`.
     pub path: String,
     /// Where it is on this machine.
     pub repo: PathBuf,
+}
+
+impl WorkRepo {
+    /// Its name, as the settings of the thread's repo have it.
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or_default()
+    }
+
+    /// Whether it's still there (repos::is_there).
+    pub fn is_there(&self) -> bool {
+        repos::is_there(&self.repo)
+    }
 }
 
 /// What archiving a thread put away, to give back when it's unarchived.
@@ -278,7 +303,7 @@ pub fn archived(repo: &Repo) -> Result<Vec<Thread>, String> {
 }
 
 /// Every thread of the repo's, archived or not, by name.
-fn every(repo: &Repo) -> Result<Vec<Thread>, String> {
+pub(super) fn every(repo: &Repo) -> Result<Vec<Thread>, String> {
     let mut threads = Vec::new();
     for entry in fs::read_dir(repo.directory())
         .into_iter()
@@ -388,8 +413,9 @@ mod tests {
                 memory: Some("32G".into()),
                 ..Settings::default()
             }),
+            workspace: "/workspace/r".into(),
             repos: vec![WorkRepo {
-                path: "/repos/app".into(),
+                path: "/workspace/app".into(),
                 repo: "/src/app".into(),
             }],
             archived: Some(Archived {
@@ -408,13 +434,14 @@ mod tests {
     }
 
     #[test]
-    fn a_record_from_before_a_thread_had_repos_has_none_and_one_with_none_says_nothing() {
+    fn a_record_from_before_threads_had_paths_and_other_repos_reads_and_is_written_as_it_was() {
         let old = json!({
             "name": "t", "bottle": "r-t", "created": 1.5, "base": null, "broker": false,
             "settings": {}, "sidecar": null,
         });
         let thread: Thread = serde_json::from_value(old.clone()).unwrap();
         assert!(thread.repos.is_empty());
+        assert_eq!(thread.workspace, "/workspace");
         assert_eq!(serde_json::to_value(&thread).unwrap(), old);
     }
 

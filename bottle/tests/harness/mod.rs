@@ -407,8 +407,8 @@ impl Bottle {
         self.home.join(self.key()).join(thread)
     }
 
-    /// Another repo, `tool`, that `thread` has from its next bottle on, at /repos/tool. Nothing
-    /// gives a thread one yet, so its record is told of it.
+    /// Another repo, `tool`, that `thread` has from its next bottle on, at /workspace/tool: its alone, by
+    /// its record, where `bottle configure --git` is every thread's.
     pub fn give_another_repo(&self, thread: &str) -> PathBuf {
         let tool = self.tmp.join("tool");
         let path = tool.to_str().unwrap();
@@ -420,7 +420,7 @@ impl Bottle {
             .expect("a thread record")
             .join("thread.json");
         let mut told = read_json(&record).unwrap();
-        told["repos"] = json!([{"path": "/repos/tool", "repo": tool}]);
+        told["repos"] = json!([{"path": "/workspace/tool", "repo": tool}]);
         write_json(&record, &told);
         tool
     }
@@ -526,7 +526,7 @@ impl Bottle {
 
     /// A thread's machine's workspace.
     pub fn workspace(&self, thread: &str) -> PathBuf {
-        self.there(thread).join("workspace")
+        self.there(thread).join("workspace/project")
     }
 
     /// A table `bottle` prints without a terminal, the one whose header starts with `first`
@@ -686,7 +686,7 @@ impl Runner {
             .unwrap()
             .join("machines")
             .join(format!("{}-{thread}", self.key))
-            .join("workspace")
+            .join("workspace/project")
     }
 
     /// Turned off, or on again.
@@ -731,7 +731,7 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// What each session runs, and the script that attaches to one (threads.rs).
-pub const CLAUDE_SESSION: &str = r#"for notes in /repo-notes /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[/.]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
+pub const CLAUDE_SESSION: &str = r#"for notes in /repo-notes /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[^A-Za-z0-9]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
 pub const SHELL_SESSION: &str = "exec bash -l";
 pub const ATTACH: &str = r#"attach() {
   for i in $(seq 20); do [ "$(stty size)" = "0 0" ] || { shpool attach -f "$1"; return; }; sleep 0.1; done
@@ -830,7 +830,7 @@ pub fn argv(words: &[&str]) -> Vec<String> {
 }
 
 /// What a snapshot is (snapshots.rs): its files.
-pub const WORKSPACE_ARCHIVE: &str = "workspace.tar.gz";
+pub const WORKSPACE_ARCHIVE: &str = "workspace-project.tar.gz";
 pub const NOTES_ARCHIVE: &str = "notes.tar.gz";
 pub const REPO_NOTES_ARCHIVE: &str = "repo-notes.tar.gz";
 pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";

@@ -52,7 +52,7 @@ fn new_makes_the_bottle_and_lane_and_runs_nothing_in_it() {
     assert_eq!(notes["repo"], json!(f.thread_dir("fix-it").join("notes")));
     assert_eq!(
         (&workspace["path"], &workspace["repo"]),
-        (&json!("/workspace"), &json!(f.repo))
+        (&json!("/workspace/project"), &json!(f.repo))
     );
     assert_eq!(
         remote_specs(workspace),
@@ -169,7 +169,7 @@ fn attach_argv(session: &str) -> Vec<String> {
         "attach",
         session,
         &session_command(session),
-        "/workspace",
+        "/workspace/project",
     ])
 }
 
@@ -714,7 +714,7 @@ fn a_threads_context_says_what_a_pause_keeps() {
     let context = record["context"].as_str().unwrap();
     for told in [
         "## Snapshots and pauses",
-        "bottle snapshots this thread's checkouts (`/workspace`, `/notes`, `/repo-notes`, `/global-notes`)",
+        "bottle snapshots this thread's checkouts (`/workspace/project`, `/notes`, `/repo-notes`, `/global-notes`)",
         "an event from the\n`snapshot` address",
         "## Shared notes",
         "## Your notes",

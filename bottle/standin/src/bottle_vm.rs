@@ -427,6 +427,18 @@ fn create(name: &str, rest: &[String]) -> ExitCode {
             "--network",
         ],
     );
+    // As bottle-vm's room_for says it, for a machine with room for $FAKE_CLI_ROOM mounts.
+    let room = std::env::var("FAKE_CLI_ROOM").ok();
+    if let Some(room) = room.and_then(|n| n.parse::<usize>().ok()) {
+        let mounts = values(&given, "-v").len();
+        if mounts > room {
+            return fail(&format!(
+                "{mounts} mount(s) and an image of 3 stage(s) make 20 devices, and a VM here has room \
+                 for 19: {} fewer mounts or stages",
+                mounts - room
+            ));
+        }
+    }
     let network: Value = if values(&given, "--network") == ["-"] {
         match taken::<Policy>("-", &stdin_text()) {
             Ok(network) => network,
@@ -505,6 +517,8 @@ impl Paths {
                 repos.push(path.to_string());
             }
         }
+        // Another repo of the thread's, one that's fetched and so has no mount to say it.
+        repos.push("/workspace2".into());
         for repo in repos {
             mounts.push((repo.clone(), format!("{}{repo}", here.display())));
         }
@@ -514,6 +528,18 @@ impl Paths {
             name: name.into(),
             here,
             mounts,
+        }
+    }
+
+    /// Where a command runs: where it's told to, else the machine's own.
+    fn workdir(&self, machine: &Value, given: &[(String, String)]) -> PathBuf {
+        match values(given, "-w")
+            .first()
+            .map(|w| w.to_string())
+            .or_else(|| machine["workdir"].as_str().map(String::from))
+        {
+            Some(w) if w != "/" => PathBuf::from(self.here(&w)),
+            _ => self.here.clone(),
         }
     }
 
@@ -715,6 +741,15 @@ fn exec(name: &str, rest: &[String]) -> ExitCode {
         }
     }
     let paths = Paths::of(name, &machine);
+    // As in a real one, whose agent can't start a command in a directory that isn't there, and says
+    // so of the command. Its image has /workspace.
+    fs::create_dir_all(paths.here("/workspace")).unwrap();
+    if !paths.workdir(&machine, &given).is_dir() {
+        return fail(&format!(
+            "{}: No such file or directory (os error 2)",
+            command[0]
+        ));
+    }
     match step {
         "contract" => {
             if let Ok(missing) = std::env::var("FAKE_CLI_MISSING")
@@ -952,13 +987,7 @@ fn run(
     let home = paths.here.join("home");
     fs::create_dir_all(&home).unwrap();
     let argv: Vec<String> = command.iter().map(|a| paths.here(a)).collect();
-    let workdir = values(given, "-w")
-        .first()
-        .map(|w| w.to_string())
-        .or_else(|| machine["workdir"].as_str().map(String::from))
-        .map(|w| PathBuf::from(paths.here(&w)))
-        .filter(|w| w.is_dir())
-        .unwrap_or_else(|| paths.here.clone());
+    let workdir = paths.workdir(machine, given);
     let mut child = Command::new(&argv[0]);
     child
         .args(&argv[1..])

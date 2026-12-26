@@ -1,0 +1,281 @@
+//! The other repos a repo's threads work in (`bottle configure --git`), on the stand-in bottle-vm,
+//! whose machines' checkouts are real.
+
+mod harness;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use harness::{Bottle, git_in};
+use serde_json::{Value, json};
+
+/// A repo called `name`, in a directory of its own under `under`.
+fn repo(f: &Bottle, under: &str, name: &str) -> PathBuf {
+    let dir = f.tmp.join(under).join(name);
+    fs::create_dir_all(&dir).unwrap();
+    git_in(&dir, &["init", "-q", "-b", "main"]);
+    fs::write(dir.join("tool.txt"), "v1\n").unwrap();
+    git_in(&dir, &["add", "."]);
+    f.commit(&dir, "a tool");
+    dir
+}
+
+fn git_arg(at: &Path) -> String {
+    format!("--git={}", at.display())
+}
+
+/// Where thread `t`'s bottle has `name`.
+fn checkout(f: &Bottle, t: &str, name: &str) -> PathBuf {
+    f.there(t).join("workspace").join(name)
+}
+
+#[test]
+fn a_repos_threads_get_its_other_repos_with_their_next_bottles_and_keep_them() {
+    let f = Bottle::new();
+    f.ok(&["new", "old"]);
+    f.ok(&["pause", "old"]);
+    let tool = repo(&f, "src", "tool");
+    let said = f.ok(&["configure", &git_arg(&tool)]);
+    assert!(
+        said.contains(&format!("other repos: tool ({})", tool.display())),
+        "{said}"
+    );
+    assert!(f.ok(&["configure"]).contains("other repos tool ("));
+    // Its runner and its other repos are kept by each other's changes.
+    f.ok(&["configure", "--runner", "local"]);
+    assert!(
+        f.ok(&["configure"])
+            .contains("runner local, other repos tool (")
+    );
+
+    // A new thread has it from the start, and one there already as it resumes.
+    f.ok(&["new", "fresh"]);
+    f.ok(&["shell", "old"]);
+    for t in ["fresh", "old"] {
+        assert!(checkout(&f, t, "tool").join("tool.txt").exists(), "{t}");
+        assert_eq!(
+            f.thread(t)["repos"],
+            json!([{"path": "/workspace/tool", "repo": tool}])
+        );
+        assert!(
+            f.ok(&["configure", t]).contains("other repos tool ("),
+            "{t}"
+        );
+    }
+    let mut remotes: Vec<String> = git_in(&tool, &["remote"])
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    remotes.sort();
+    assert_eq!(
+        remotes,
+        ["fresh", "old"].map(|t| format!("bottle/{}/{t}", f.key()))
+    );
+
+    // Taken away, a thread with it keeps it, and a new one hasn't got it.
+    f.ok(&["configure", "--no-git", "tool"]);
+    assert!(!f.ok(&["configure"]).contains("other repos"));
+    f.ok(&["pause", "old"]);
+    f.ok(&["shell", "old"]);
+    assert!(checkout(&f, "old", "tool").exists());
+    f.ok(&["new", "newer"]);
+    assert!(!checkout(&f, "newer", "tool").exists());
+}
+
+#[test]
+fn what_the_agent_pushes_to_another_repo_is_in_its_lane_there_for_you_to_fetch() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["configure", &git_arg(&tool)]);
+    f.ok(&["new", "fix-it"]);
+    let there = checkout(&f, "fix-it", "tool");
+    git_in(&there, &["switch", "-q", "-c", "genie/x"]);
+    let commit = f.commit(&there, "for the tool");
+    // As the bottle's git reaches bottle serve, as its machine. The stand-in's own remotes aren't
+    // bottle serve's.
+    let machines = f.cli()["machines"].as_object().unwrap().clone();
+    let machine = machines.keys().next().unwrap().clone();
+    let port = harness::bridge(f.home.join("services/git.sock"), machine);
+    let pushed = Command::new("git")
+        .args([
+            "-c",
+            &format!("url.http://127.0.0.1:{port}/.insteadOf=http://git.bottle.internal/"),
+        ])
+        .args([
+            "push",
+            "-q",
+            "http://git.bottle.internal/workspace/tool/agent",
+            "genie/x",
+        ])
+        .current_dir(&there)
+        .envs(f.env.iter().cloned())
+        .output()
+        .unwrap();
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+    let remote = format!("bottle/{}/fix-it", f.key());
+    git_in(&tool, &["fetch", "-q", &remote]);
+    let fetched = git_in(&tool, &["rev-parse", &format!("{remote}/genie/x")]);
+    assert_eq!(fetched.trim(), commit.trim());
+    assert_eq!(
+        git_in(&f.repo, &["for-each-ref", "refs/namespaces/"]).trim(),
+        ""
+    );
+}
+
+#[test]
+fn one_that_cant_be_another_repo_is_refused_and_nothing_is_saved() {
+    let f = Bottle::new();
+    f.ok(&["new", "fix-it"]);
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["configure", &git_arg(&tool)]);
+    let was = f.ok(&["configure"]);
+    let refused = |args: &[&str], why: &str| {
+        let out = f.bottle(args);
+        assert_ne!(out.code, 0, "{args:?}");
+        assert!(out.stderr.contains(why), "{args:?}: {}", out.stderr);
+        assert_eq!(f.ok(&["configure"]), was, "{args:?}");
+    };
+    refused(&["configure", &git_arg(&f.repo)], "itself");
+    // A worktree of it is the same repo.
+    let tree = f.tmp.join("tree");
+    git_in(&f.repo, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    refused(&["configure", &git_arg(&tree)], "itself");
+    let same = repo(&f, "elsewhere", "tool");
+    refused(&["configure", &git_arg(&same)], "take that away first");
+    refused(&["configure", &git_arg(&f.tmp)], "is not a git repo");
+    let empty = f.tmp.join("empty");
+    fs::create_dir(&empty).unwrap();
+    git_in(&empty, &["init", "-q"]);
+    refused(&["configure", &git_arg(&empty)], "has no commits");
+    refused(&["configure", "--no-git", "app"], "(it has: tool)");
+    // Nothing else asked for with it is saved either.
+    refused(
+        &["configure", "--memory", "9G", "--no-git", "app"],
+        "no other repo app",
+    );
+    refused(
+        &["configure", "fix-it", &git_arg(&tool)],
+        "leave the thread out",
+    );
+    // Given again, it's there once.
+    f.ok(&["configure", &git_arg(&tool)]);
+    assert_eq!(f.ok(&["configure"]), was);
+}
+
+#[test]
+fn one_thats_moved_is_found_again_once_its_said_where() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["configure", &git_arg(&tool)]);
+    f.ok(&["new", "fix-it"]);
+    fs::write(checkout(&f, "fix-it", "tool").join("new.txt"), "draft\n").unwrap();
+    f.ok(&["pause", "fix-it"]);
+    let moved = f.tmp.join("moved/tool");
+    fs::create_dir(f.tmp.join("moved")).unwrap();
+    fs::rename(&tool, &moved).unwrap();
+    // Until then, no thread is begun without it, nor gone on with.
+    for args in [["new", "other"], ["shell", "fix-it"]] {
+        let out = f.bottle(&args);
+        assert_eq!(out.code, 1, "{}", out.stderr);
+        assert!(
+            out.stderr.contains("bottle configure --git PATH"),
+            "{}",
+            out.stderr
+        );
+    }
+    assert_eq!(f.threads(), ["fix-it"]);
+    // As a shell leaves a ~ in the middle of a word.
+    let home = [("HOME", f.tmp.to_str().unwrap())];
+    let out = f.with(&["configure", "--git=~/moved/tool"], &home);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    f.ok(&["shell", "fix-it"]);
+    let there = checkout(&f, "fix-it", "tool");
+    assert_eq!(
+        fs::read_to_string(there.join("new.txt")).unwrap(),
+        "draft\n"
+    );
+    assert_eq!(f.thread("fix-it")["repos"][0]["repo"], json!(moved));
+}
+
+#[test]
+fn as_many_are_mounted_as_the_machine_has_room_for_and_the_rest_fetched() {
+    let f = Bottle::new();
+    for name in ["one", "two"] {
+        f.ok(&["configure", &git_arg(&repo(&f, "src", name))]);
+    }
+    let out = f.with(&["new", "fix-it"], &[("FAKE_CLI_ROOM", "2")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let mounted = |t: &str| -> Vec<String> {
+        let record = f.record(t);
+        let mounts = record["mounts"].as_array().unwrap();
+        let mounted = mounts.iter().filter(|m| m["objects"] != Value::Null);
+        mounted
+            .map(|m| m["path"].as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(mounted("fix-it"), ["/workspace/project", "/workspace/one"]);
+    // The one fetched has all its refs are of.
+    let two = |args: &[&str]| {
+        let all = [
+            &["exec", "fix-it", "--", "git", "-C", "/workspace/two"],
+            args,
+        ]
+        .concat();
+        f.ok(&all)
+    };
+    two(&["fsck"]);
+    assert_eq!(
+        two(&["rev-parse", "host/main"]).trim(),
+        harness::git_in(&f.tmp.join("src/two"), &["rev-parse", "main"])
+    );
+    f.ok(&["new", "roomy"]);
+    assert_eq!(
+        mounted("roomy"),
+        ["/workspace/project", "/workspace/one", "/workspace/two"]
+    );
+}
+
+#[test]
+fn a_thread_from_before_keeps_its_repo_where_it_was_and_gets_others_beside_it() {
+    let f = Bottle::new();
+    f.ok(&["new", "old"]);
+    f.ok(&["pause", "old"]);
+    // As such a thread is: its record doesn't say where its repo is, which is /workspace.
+    let slot = harness::current_slot(&f.thread_dir("old")).unwrap();
+    let mut record = f.thread("old");
+    assert_eq!(record["workspace"], "/workspace/project");
+    record.as_object_mut().unwrap().remove("workspace");
+    harness::write_json(&slot.join("thread.json"), &record);
+    fs::rename(
+        slot.join("workspace-project.tar.gz"),
+        slot.join("workspace.tar.gz"),
+    )
+    .unwrap();
+    f.ok(&["shell", "old"]);
+    let workspace = f.there("old").join("workspace");
+    assert!(workspace.join(".git").exists());
+    fs::write(workspace.join("draft.txt"), "draft\n").unwrap();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["configure", &git_arg(&tool)]);
+    f.ok(&["pause", "old"]);
+    f.ok(&["shell", "old"]);
+    assert_eq!(
+        fs::read_to_string(workspace.join("draft.txt")).unwrap(),
+        "draft\n"
+    );
+    assert!(f.there("old").join("workspace2/tool/tool.txt").exists());
+    let record = f.thread("old");
+    assert!(record.get("workspace").is_none(), "{record}");
+    assert_eq!(record["repos"][0]["path"], "/workspace2/tool");
+    let told = f.record("old")["context"].as_str().unwrap().to_string();
+    assert!(
+        told.contains("After a push to `/workspace`, tell"),
+        "{told}"
+    );
+    assert!(told.contains("- `/workspace2/tool`"), "{told}");
+}

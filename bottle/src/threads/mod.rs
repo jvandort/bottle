@@ -38,6 +38,7 @@ mod archive;
 mod busy;
 mod checkouts;
 mod lifecycle;
+mod others;
 mod pause;
 mod record;
 mod sessions;
@@ -51,6 +52,7 @@ pub use lifecycle::{
     Plan, YourLane, create, delete, delete_branch, delete_left_notes, drop_review, left_notes,
     rename, set_settings, unmerged,
 };
+pub use others::{others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
     Settings, Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_other_repos,
@@ -62,6 +64,8 @@ pub use sidecar::{set_sidecar, sidecar_shell};
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{clear_left, takeover, takeover_plan};
 
+/// The directory a thread's repos are checked out in, or, for a thread made before it had more than
+/// one, where its own is.
 pub const WORKSPACE: &str = "/workspace";
 pub const CLAUDE: &str = "claude";
 pub const SHELL: &str = "shell";

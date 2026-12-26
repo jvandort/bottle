@@ -73,6 +73,10 @@ name = "notes"
 required-features = ["integration"]
 
 [[test]]
+name = "others"
+required-features = ["integration"]
+
+[[test]]
 name = "pause"
 required-features = ["integration"]
 

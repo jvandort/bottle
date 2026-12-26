@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use harness::{Bottle, Runner};
 use serde_json::json;
 
-const FETCH: &[u8] = b"GET /workspace/origin/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: git.bottle.internal\r\n\r\n";
-const PUSH: &[u8] = b"GET /workspace/agent/info/refs?service=git-receive-pack HTTP/1.1\r\nHost: git.bottle.internal\r\n\r\n";
+const FETCH: &[u8] = b"GET /workspace/project/origin/info/refs?service=git-upload-pack HTTP/1.1\r\nHost: git.bottle.internal\r\n\r\n";
+const PUSH: &[u8] = b"GET /workspace/project/agent/info/refs?service=git-receive-pack HTTP/1.1\r\nHost: git.bottle.internal\r\n\r\n";
 
 /// A thread `t` on runner box, its repo a clone of an upstream that gets commits the repo never
 /// fetched (named as the repo is, so the repo's name, which is its origin's, stays the same).
@@ -391,7 +391,7 @@ fn a_takeover_and_whats_left_say_what_another_repo_has_too() {
     d.f.ok(&["pause", "t"]);
     d.f.give_another_repo("t");
     d.f.ok(&["shell", "t"]);
-    let there = d.box_.workspace("t").with_file_name("repos").join("tool");
+    let there = d.box_.workspace("t").with_file_name("tool");
     std::fs::write(there.join("draft.txt"), "draft\n").unwrap();
     d.f.ok(&["pause", "t"]);
     d.f.ok(&["shell", "t"]);
@@ -400,7 +400,7 @@ fn a_takeover_and_whats_left_say_what_another_repo_has_too() {
         d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("  uncommitted changes in /repos/tool, in the snapshot"),
+        out.contains("  uncommitted changes in /workspace/tool, in the snapshot"),
         "{out}"
     );
     d.box_.power(true);
@@ -409,7 +409,7 @@ fn a_takeover_and_whats_left_say_what_another_repo_has_too() {
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(&format!(
-            "  uncommitted changes in /repos/tool, in {}, left on box",
+            "  uncommitted changes in /workspace/tool, in {}, left on box",
             d.machine
         )),
         "{out}"

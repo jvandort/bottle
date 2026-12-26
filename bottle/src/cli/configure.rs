@@ -4,7 +4,7 @@ use clap::ArgMatches;
 
 use crate::bottles::State;
 use crate::engine::{self, Engine};
-use crate::repos::{self, Repo};
+use crate::repos::{self, OtherRepo, Repo};
 use crate::runners;
 use crate::specs::Spec;
 use crate::threads::{self, Settings, Thread};
@@ -136,12 +136,20 @@ pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
 
 pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
     thread_first(matches, "configure");
+    let (add, remove) = (args(matches, "git"), args(matches, "no-git"));
+    let changes_others = !add.is_empty() || !remove.is_empty();
+    if changes_others && arg(matches, "thread").is_some() {
+        usage_error(
+            "configure",
+            "--git and --no-git are the repo's, and all its threads': leave the thread out",
+        );
+    }
     let named = Named::of(matches)?;
     let repo = &named.repo;
     if let Some(name) = &named.name {
         return thread_configure(engine, matches, &named, &threads::load(repo, name)?);
     }
-    if !changes(matches) {
+    if !changes(matches) && !changes_others {
         let shown = match repo.spec()? {
             Some(spec) => spec_text(&spec),
             None => format!(
@@ -149,10 +157,15 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
                 spec_text(&repos::default_spec())
             ),
         };
-        println!("{shown}{}", runner_text(repo)?);
+        println!(
+            "{shown}{}{}",
+            runner_text(repo)?,
+            others_text(&listed_others(&repo.repos()?))
+        );
         return Ok(0);
     }
     let mut spec = Spec::default();
+    let others = threads::others_changed(repo, &add, &remove)?;
     if changes_spec(matches) {
         // Checked before anything's saved, the runner included.
         let current = repo.spec()?.unwrap_or_else(repos::default_spec);
@@ -172,14 +185,60 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
             spec_text(&spec),
             runner_text(repo)?
         );
-    } else {
+    } else if changes(matches) {
         println!(
             "Set {}'s runner: {}",
             repo.name,
             repo.runner()?.unwrap_or_else(|| "this machine".into())
         );
     }
+    if changes_others {
+        save_others(repo, &others)?;
+    }
     Ok(0)
+}
+
+fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<(), String> {
+    let moved = threads::save_others(repo, others)?;
+    println!(
+        "Set {}'s other repos: {}. A thread gets one with its next bottle, a paused one as it resumes, and \
+         keeps those it has.",
+        repo.name,
+        match others {
+            [] => "none".into(),
+            _ => listed_others(others),
+        }
+    );
+    if !moved.is_empty() {
+        println!("Threads that have it where it is now: {}", moved.join(", "));
+    }
+    Ok(())
+}
+
+fn listed_others(others: &[OtherRepo]) -> String {
+    let each: Vec<String> = others
+        .iter()
+        .map(|o| format!("{} ({})", o.name, o.repo.display()))
+        .collect();
+    each.join(", ")
+}
+
+/// A repo's other repos, or a thread's, `listed`, as configure shows them after the rest.
+fn others_text(listed: &str) -> String {
+    match listed {
+        "" => String::new(),
+        _ => format!(", other repos {listed}"),
+    }
+}
+
+/// Those a thread has, each with where its bottle has it.
+fn threads_others(thread: &Thread) -> String {
+    let each: Vec<String> = thread
+        .repos
+        .iter()
+        .map(|r| format!("{} ({}, at {})", r.name(), r.repo.display(), r.path))
+        .collect();
+    each.join(", ")
 }
 
 /// `current`, a thread's settings or its sidecar's, as a configure command changes them: features
@@ -279,8 +338,9 @@ pub(super) fn thread_configure(
             .status
             .state;
         println!(
-            "{}; thread {}, {state}",
+            "{}{}; thread {}, {state}",
             thread_text(repo, &thread.settings)?,
+            others_text(&threads_others(thread)),
             thread.name
         );
         return Ok(0);

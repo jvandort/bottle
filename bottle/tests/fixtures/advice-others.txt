@@ -4,7 +4,7 @@
 This thread's work spans more than one repo. `project`, at `/workspace`, is its main
 one, and it works in these too:
 
-- `/repos/tool`
+- `/workspace2/tool`
 
 The Git workflow above holds in each of them, and each has a lane of its own.
 
@@ -14,5 +14,5 @@ The Git workflow above holds in each of them, and each has a lane of its own.
   and how to pick it up. Their remote for your lane has a longer name there, and
   they run this in their own copy of that repo:
 
-      # /repos/tool
+      # /workspace2/tool
       git fetch bottle/project-1234/fix-it && git switch genie/<feature>

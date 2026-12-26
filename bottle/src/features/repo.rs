@@ -1,7 +1,7 @@
 //! A repo's own feature: `.bottle/feature` in the repo a bottle is for, beside the features bottle
 //! ships, for what that repo alone needs, such as bottle's own build's cross compilers.
 //!
-//! It's read from the commit the bottle's /workspace starts at, so it always matches what the
+//! It's read from the commit the bottle's checkout of it starts at, so it always matches what the
 //! bottle has checked out, and an edit doesn't change an image until it's committed. Every bottle
 //! made for the repo gets it, without its spec saying so.
 //!

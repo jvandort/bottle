@@ -135,7 +135,7 @@ pub(super) fn command() -> Command {
         .subcommand(Command::new("remove").about("take the thread's sidecar away").arg(thread_arg(true)))
         .subcommand(
             Command::new("shell")
-                .about("a shell in the running thread's sidecar, at /workspace, for as long as you're in it")
+                .about("a shell in the running thread's sidecar, at its repo, for as long as you're in it")
                 .arg(thread_arg(true)),
         );
     for c in exec_and_cp(true) {
@@ -248,7 +248,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(configure_arguments(
             Command::new("configure")
-                .about("the repo's spec and runner, or a thread's: features, memory and disk, and where it runs")
+                .about("the repo's spec, runner, and other repos, or a thread's spec and runner")
                 .override_usage("bottle configure [THREAD] [OPTIONS]")
                 .long_about(
                     "The repo's spec and runner, or, given a thread, the thread's: shown without options, changed \
@@ -262,7 +262,15 @@ pub(super) fn command() -> Command {
                     Arg::new("thread")
                         .value_name("THREAD")
                         .help("the thread to configure, or REPO/THREAD, another repo's (default: the repo you're in)"),
-                ),
+                )
+                .arg(Arg::new("git").long("git").value_name("PATH").action(ArgAction::Append).help(
+                    "another repo the repo's threads work in too, beside it in their bottles, by its name; one \
+                     that has moved, where it is now (the repo only; repeatable)",
+                ))
+                .arg(Arg::new("no-git").long("no-git").value_name("NAME").action(ArgAction::Append).help(
+                    "take another repo away by its name; threads that have it \
+                     keep it (the repo only; repeatable)",
+                )),
             "the runner bottles are made on (`bottle runner ls` lists them; `local`: this machine; default: the \
              repo's, else this machine)",
         ))

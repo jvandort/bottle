@@ -14,11 +14,13 @@ use crate::repos::{Repo, check_repo_spec, default_spec};
 use crate::{broker, lanes, notes, runners, store};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
+use super::others::{place, with_others};
 use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
 use super::{
-    Settings, Thread, directory, exists, is_name, notes_dir, runner_of, save, sidecar_base, taken,
+    Settings, Thread, WORKSPACE, directory, exists, is_name, notes_dir, runner_of, save,
+    sidecar_base, taken,
 };
 
 /// The paths of the mounts the thread's bottle has, as bottle has them -- a bottle made before this
@@ -91,9 +93,11 @@ pub fn create(
             ..Settings::default()
         },
         sidecar: None,
+        workspace: place(WORKSPACE, &repo.name, &[]),
         repos: Vec::new(),
         archived: None,
     };
+    let thread = with_others(repo, &thread, true)?;
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     make_bottle(engine, repo, &thread, &[])?;
@@ -178,6 +182,7 @@ pub(super) fn make_bottle(
                 told = sidecar_advice(
                     sidecar.runner.as_deref().unwrap_or_default(),
                     &sidecar.over(&sidecar_base()),
+                    &thread.workspace,
                 );
                 sidecar_bottle = Some(thread.sidecar_bottle());
             }

@@ -105,7 +105,7 @@ pub(super) fn point_at_host(bottle: &Bottle) -> Result<(), String> {
             )
         })
         .collect();
-    exec(bottle, &sh(&script.join("; ")), Some("root"), None)
+    exec_setting_up(bottle, &sh(&script.join("; ")), "root")
         .map(|_| ())
         .map_err(|e| {
             format!(
@@ -148,6 +148,16 @@ pub(super) fn exec(
     input: Option<&str>,
 ) -> Result<String, String> {
     runner_of(bottle)?.exec(bottle.machine(), argv, user, input)
+}
+
+/// As exec, for what sets the bottle up: at /, since its workdir is a checkout that's made only once
+/// it's set up (init_mounts), and a command can't start in a directory that isn't there.
+pub(super) fn exec_setting_up(
+    bottle: &Bottle,
+    argv: &[String],
+    user: &str,
+) -> Result<String, String> {
+    runner_of(bottle)?.exec_at_root(bottle.machine(), argv, user)
 }
 
 pub(super) fn in_bottle(bottle: &Bottle, argv: &[String]) -> Result<String, String> {
@@ -221,10 +231,12 @@ pub(super) fn verify_contract(bottle: &Bottle) -> Result<(), String> {
         .iter()
         .map(|(what, test)| format!("sh -c {} >/dev/null 2>&1 || echo {}", q(test), q(what)))
         .collect();
-    let missing = in_bottle(
+    let missing = exec_setting_up(
         bottle,
         &sh(&format!("# bottle contract\n{}", checks.join("\n"))),
+        USER,
     )
+    .map(|said| said.trim().to_string())
     .unwrap_or_else(|e| format!("couldn't run the checks as {USER} ({e})"));
     if !missing.is_empty() {
         let problems: Vec<&str> = missing.lines().collect();

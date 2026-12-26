@@ -31,8 +31,9 @@ pub(super) fn session_script(session: &str) -> &'static str {
             "[ \"$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)\" != main ] || ",
             "git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ",
             "set --; ",
-            // Claude keeps a directory's conversations under its path, /s and .s made -s.
-            "if ls \"$HOME/.claude/projects/$(pwd | sed \"s|[/.]|-|g\")\"/*.jsonl >/dev/null 2>&1; ",
+            // Claude keeps a directory's conversations under its path, all but letters and digits
+            // made -s.
+            "if ls \"$HOME/.claude/projects/$(pwd | sed \"s|[^A-Za-z0-9]|-|g\")\"/*.jsonl >/dev/null 2>&1; ",
             "then set -- --continue; fi; ",
             "if command -v bottle-event >/dev/null; ",
             "then set -- \"$@\" --dangerously-load-development-channels server:events; fi; ",

@@ -1,6 +1,7 @@
 //! Snapshots: what a paused thread keeps of its bottle, in an archive per mount and one of Claude's.
 //!
-//! Each mount is archived the same way: `workspace.tar.gz` is /workspace, `notes.tar.gz` /notes, and
+//! Each mount is archived the same way, by its path in the bottle: `workspace-app.tar.gz` is
+//! /workspace/app (and `workspace.tar.gz` /workspace, an older thread's), `notes.tar.gz` /notes, and
 //! `repo-notes.tar.gz` and `global-notes.tar.gz` the notes it shares (a snapshot from before one of
 //! them has none, and a resume then checks it out afresh). An
 //! archive holds the checkout's `.git` (config, HEAD, the index, every ref, the stash, the reflog,
@@ -35,8 +36,8 @@
 //! config can make git run commands (`core.fsmonitor`, a filter driver), so git run on the agent's
 //! `.git` here would be running the agent's commands outside the sandbox. What bottle needs to know
 //! about a paused thread's checkouts of the repos it works in -- what in them was never pushed -- it
-//! records in the bottle at pause, as `work.txt` for /workspace, and by its path for another repo's
-//! (`work-repos-app.txt` for /repos/app).
+//! records in the bottle at pause, as `work.txt` for its own repo's, and by its path for another's
+//! (`work-workspace-app.txt` for /workspace/app).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -54,7 +55,7 @@ pub const WORK: &str = "work.txt";
 const OTHER_WORK: &str = "work-";
 
 /// The name of the archive of the checkout at `path` in a bottle: its path without the leading /,
-/// each further / a -. So /workspace's is workspace.tar.gz, and /repos/app's repos-app.tar.gz.
+/// each further / a -. So /notes's is notes.tar.gz, and /workspace/app's workspace-app.tar.gz.
 pub fn archive_name(path: &str) -> String {
     format!(
         "{}{ARCHIVE}",
@@ -63,7 +64,7 @@ pub fn archive_name(path: &str) -> String {
 }
 
 /// The name of the work found in the checkout at `path` of a repo beside the thread's own, whose is
-/// WORK: /repos/app's is work-repos-app.txt.
+/// WORK: /workspace/app's is work-workspace-app.txt.
 pub fn work_name(path: &str) -> String {
     format!(
         "{OTHER_WORK}{}.txt",
@@ -263,15 +264,15 @@ mod tests {
         assert_eq!(archive_name("/notes"), "notes.tar.gz");
         assert_eq!(archive_name("/repo-notes"), "repo-notes.tar.gz");
         assert_eq!(archive_name("/global-notes"), "global-notes.tar.gz");
-        assert_eq!(archive_name("/repos/app"), "repos-app.tar.gz");
+        assert_eq!(archive_name("/workspace/app"), "workspace-app.tar.gz");
     }
 
     #[test]
     fn every_archive_in_a_slot_but_claudes_is_a_checkouts_and_so_is_other_repos_work() {
-        assert_eq!(work_name("/repos/app"), "work-repos-app.txt");
+        assert_eq!(work_name("/workspace/app"), "work-workspace-app.txt");
         assert!(is_a_checkouts("workspace.tar.gz"));
-        assert!(is_a_checkouts("repos-app.tar.gz"));
-        assert!(is_a_checkouts(&work_name("/repos/app")));
+        assert!(is_a_checkouts("workspace-app.tar.gz"));
+        assert!(is_a_checkouts(&work_name("/workspace/app")));
         assert!(!is_a_checkouts(CLAUDE_ARCHIVE));
         assert!(!is_a_checkouts(WORK));
         assert!(!is_a_checkouts("thread.json"));

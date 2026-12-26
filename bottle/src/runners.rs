@@ -241,6 +241,21 @@ impl Runner {
         bottle_vm::exec(machine, argv, &how, input, &self.cli)
     }
 
+    /// As exec, at / rather than where the machine's commands run, which may not be there yet.
+    pub fn exec_at_root(
+        &self,
+        machine: &str,
+        argv: &[String],
+        user: &str,
+    ) -> Result<String, String> {
+        let how = Exec {
+            user: Some(user),
+            workdir: Some("/"),
+            ..Default::default()
+        };
+        bottle_vm::exec(machine, argv, &how, None, &self.cli)
+    }
+
     pub fn exec_command(&self, machine: &str, argv: &[String], how: &Exec) -> Vec<String> {
         bottle_vm::exec_command(machine, argv, how, &self.cli)
     }

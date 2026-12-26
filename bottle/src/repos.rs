@@ -155,16 +155,19 @@ impl Repo {
     /// Give the repo its directory, if it hasn't one yet.
     pub fn remember(&self) -> Result<(), String> {
         if !self.record_path().exists() {
-            store::write_json(
-                &self.record_path(),
-                &Record {
-                    name: &self.name,
-                    path: self.path.to_string_lossy().into_owned(),
-                    runner: None,
-                },
-            )?;
+            self.save_record(None, &[])?;
         }
         Ok(())
+    }
+
+    fn save_record(&self, runner: Option<&str>, repos: &[OtherRepo]) -> Result<(), String> {
+        let record = Record {
+            name: &self.name,
+            path: self.path.to_string_lossy().into_owned(),
+            runner,
+            repos,
+        };
+        store::write_json(&self.record_path(), &record)
     }
 
     /// The runner its threads' bottles are made on, unless a thread says otherwise; None: bottle's
@@ -175,13 +178,22 @@ impl Repo {
     }
 
     pub fn save_runner(&self, runner: Option<&str>) -> Result<(), String> {
-        self.remember()?;
-        let record = Record {
-            name: &self.name,
-            path: self.path.to_string_lossy().into_owned(),
-            runner: runner.filter(|r| !r.is_empty()),
-        };
-        store::write_json(&self.record_path(), &record)
+        self.save_record(runner.filter(|r| !r.is_empty()), &self.repos()?)
+    }
+
+    /// The other repos its threads work in too, from their next bottles on. What a thread has is its
+    /// own record's to say (threads/others.rs).
+    pub fn repos(&self) -> Result<Vec<OtherRepo>, String> {
+        let record = store::read_json(&self.record_path())?;
+        match record.and_then(|mut r| r.get_mut("repos").map(Value::take)) {
+            None => Ok(Vec::new()),
+            Some(repos) => serde_json::from_value(repos)
+                .map_err(|e| format!("{}: {e}", self.record_path().display())),
+        }
+    }
+
+    pub fn save_repos(&self, repos: &[OtherRepo]) -> Result<(), String> {
+        self.save_record(self.runner()?.as_deref(), repos)
     }
 }
 
@@ -191,6 +203,29 @@ struct Record<'a> {
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     runner: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    repos: &'a [OtherRepo],
+}
+
+/// Another repo that a repo's threads work in too, as its settings have it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OtherRepo {
+    pub name: String,
+    /// Where it is on this machine.
+    pub repo: PathBuf,
+}
+
+impl OtherRepo {
+    /// Whether it's still there: it can have been moved or deleted, or be on a disk that isn't
+    /// attached.
+    pub fn is_there(&self) -> bool {
+        is_there(&self.repo)
+    }
+}
+
+/// Whether there's a repo with its toplevel at `path`.
+pub fn is_there(path: &Path) -> bool {
+    path.join(".git").exists()
 }
 
 pub fn path_hash(path: &Path) -> String {

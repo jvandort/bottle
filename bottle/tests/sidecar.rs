@@ -148,7 +148,7 @@ fn a_resume_makes_it_first_and_the_threads_bottle_ssh_es_to_it() {
     assert_eq!(
         paths,
         [
-            &json!("/workspace"),
+            &json!("/workspace/project"),
             &json!("/notes"),
             &json!("/repo-notes"),
             &json!("/global-notes")

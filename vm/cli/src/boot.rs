@@ -257,7 +257,7 @@ const KRUN_DEVICES: usize = 3;
 /// Refused if a VM with `mounts` and `disks` stage disks has more devices than libkrun has
 /// interrupt lines for: each virtio device has one of its own, from IRQ_BASE to IRQ_MAX, and
 /// libkrun fails to start a VM it has run out for. On x86_64 that's 19 (5 to 23, of the IOAPIC's
-/// 24); on arm64, 128.
+/// 24); on arm64, 128. bottle reads how many fewer from what this says (bottles/create.rs).
 pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
     // Ours, as boot adds them: the vsock, the root, each mount, each stage disk, the machine's own.
     let devices = KRUN_DEVICES + 1 + 1 + mounts + disks + 1;
@@ -570,7 +570,7 @@ mod tests {
         assert!(room_for(mounts, 3).is_ok());
         let refused = room_for(mounts + 1, 3).unwrap_err().to_string();
         assert!(
-            refused.contains(&format!("room for {lines}: 1 fewer")),
+            refused.contains(&format!("room for {lines}: 1 fewer mounts or stages")),
             "{refused}"
         );
         if cfg!(target_arch = "x86_64") {
