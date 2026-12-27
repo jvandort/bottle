@@ -508,7 +508,7 @@ mod tests {
         let image: Vec<u8> = (0..0x3000u32).map(|i| (i % 251) as u8).collect();
         const LOAD: u64 = 0x100_0000;
         const ENTRY: u64 = 0x100_0123;
-        let elf = elf_kernel(&image, LOAD, ENTRY);
+        let elf = crate::kernel::elf_kernel(&image, LOAD, ENTRY);
         let memory = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x200_0000)]).unwrap();
         let loaded = Elf::load(&memory, None, &mut std::io::Cursor::new(elf), None).unwrap();
         assert_eq!(loaded.kernel_load, GuestAddress(ENTRY));
