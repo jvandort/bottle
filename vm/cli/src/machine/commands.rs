@@ -1,108 +1,168 @@
-//! The machine commands: create, start, configure, rename, status, exec, delete, info.
+//! The machine commands: create, start, configure, status, exec, delete, info.
 
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, channel};
 use std::{fs, io, thread};
 
-use bottle_disk::build::Store;
+use bottle_agent_client::{Control, Start};
 use bottle_formats::listing;
+use bottle_formats::policy::Policy;
 
 use crate::FAILED;
 
 use super::lifecycle::Machine;
-use super::{Config, Image, USAGE, machines, other};
+use super::{Config, STOP_TIMEOUT, USAGE, machines, other};
 
-pub(super) fn create(machine: &Machine, args: &[String]) -> io::Result<()> {
-    let mut image = None;
-    let mut config = Config {
-        image: Vec::new(),
-        cpus: 2,
-        mem_mib: 2048,
-        storage_gib: 64,
-        env: Vec::new(),
-        mounts: Vec::new(),
-        writable: Vec::new(),
-        run: None,
-        user: None,
-        workdir: None,
-        labels: Default::default(),
-    };
-    let mut network = None;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let mut value = || {
-            args.next()
-                .cloned()
-                .ok_or_else(|| other(format!("{arg} needs a value")))
-        };
-        let number = |v: String| {
-            v.parse()
-                .map_err(|_| other(format!("{arg} {v}: not a number")))
-        };
-        match arg.as_str() {
-            "--image" => image = Some(value()?),
-            // As many as the hypervisor has for it, at most: boot sees to that.
-            "--cpus" => config.cpus = number(value()?).map(|n: u64| n.min(255) as u8)?,
-            "--mem" => config.mem_mib = number(value()?)? as u32,
-            "--storage" => config.storage_gib = number(value()?)?,
-            "-e" => {
-                let pair = value()?;
-                let (k, v) = pair
-                    .split_once('=')
-                    .ok_or_else(|| other(format!("-e {pair}: not NAME=VALUE")))?;
-                config.env.push((k.into(), v.into()));
-            }
-            "--user" => config.user = Some(value()?),
-            "--workdir" => config.workdir = Some(value()?),
-            // Refused now, not when it's started.
-            "--network" => network = Some(crate::boot::policy_given(&value()?)?),
-            "--label" => {
-                let pair = value()?;
-                let (k, v) = pair
-                    .split_once('=')
-                    .ok_or_else(|| other(format!("--label {pair}: not NAME=VALUE")))?;
-                config.labels.insert(k.into(), v.into());
-            }
-            // Read-only, unless it says :rw.
-            "-v" => {
-                let given = value()?;
-                let (spec, writable) = match given.strip_suffix(":rw") {
-                    Some(spec) => (spec, true),
-                    None => (given.strip_suffix(":ro").unwrap_or(&given), false),
-                };
-                let (source, target) = spec
-                    .rsplit_once(':')
-                    .ok_or_else(|| other(format!("-v {given}: not SOURCE:TARGET[:ro|:rw]")))?;
-                config
-                    .mounts
-                    .push((fs::canonicalize(source)?, target.into()));
-                if writable {
-                    config.writable.push(target.into());
-                }
-            }
-            other_arg => return Err(other(format!("unknown option {other_arg}"))),
+/// A machine to make: what `create` is told.
+pub struct New {
+    /// The disks it's on, bottom first: kept ones by name, or paths.
+    pub disks: Vec<String>,
+    /// The disk its own starts as a copy of.
+    pub from: Option<String>,
+    /// All of this machine's, unless it says: boot sees to it that the hypervisor has as many.
+    pub cpus: u64,
+    pub mem_mib: u32,
+    pub storage_gib: u64,
+    pub env: Vec<(String, String)>,
+    pub mounts: Vec<Mount>,
+    /// What's run at each start.
+    pub run: Vec<String>,
+    pub user: Option<String>,
+    pub workdir: Option<String>,
+    pub labels: BTreeMap<String, String>,
+    /// Its name, if this is None; empty for none.
+    pub hostname: Option<String>,
+    pub network: Option<Policy>,
+}
+
+/// A directory of the host's, at `target` in a machine.
+pub struct Mount {
+    pub source: PathBuf,
+    pub target: String,
+    pub writable: bool,
+}
+
+impl Default for New {
+    fn default() -> New {
+        New {
+            disks: Vec::new(),
+            from: None,
+            cpus: info_of().cpus,
+            mem_mib: 2048,
+            storage_gib: 64,
+            env: Vec::new(),
+            mounts: Vec::new(),
+            run: Vec::new(),
+            user: None,
+            workdir: None,
+            labels: BTreeMap::new(),
+            hostname: None,
+            network: None,
         }
     }
-    let image = image.ok_or_else(|| other("no --image"))?;
-    if machine.exists() {
-        return Err(other(format!("there's a machine {} already", machine.name)));
+}
+
+impl New {
+    /// What `create`'s options, `args`, say.
+    pub fn given(args: &[String]) -> io::Result<New> {
+        let mut new = New::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next()
+                    .cloned()
+                    .ok_or_else(|| other(format!("{arg} needs a value")))
+            };
+            let number = |v: String| {
+                v.parse::<u64>()
+                    .map_err(|_| other(format!("{arg} {v}: not a number")))
+            };
+            let pair = |v: String| match v.split_once('=') {
+                Some((k, v)) => Ok((k.to_string(), v.to_string())),
+                None => Err(other(format!("{arg} {v}: not NAME=VALUE"))),
+            };
+            match arg.as_str() {
+                "--disk" => new.disks.push(value()?),
+                "--cpus" => new.cpus = number(value()?)?,
+                "--mem" => new.mem_mib = number(value()?)? as u32,
+                "--storage" => new.storage_gib = number(value()?)?,
+                "-e" => new.env.push(pair(value()?)?),
+                "--user" => new.user = Some(value()?),
+                "--workdir" => new.workdir = Some(value()?),
+                "--network" => new.network = Some(crate::boot::policy_given(&value()?)?),
+                "--label" => new.labels.extend([pair(value()?)?]),
+                // Read-only, unless it says :rw.
+                "-v" => {
+                    let given = value()?;
+                    let (spec, writable) = match given.strip_suffix(":rw") {
+                        Some(spec) => (spec, true),
+                        None => (given.strip_suffix(":ro").unwrap_or(&given), false),
+                    };
+                    let (source, target) = spec
+                        .rsplit_once(':')
+                        .ok_or_else(|| other(format!("-v {given}: not SOURCE:TARGET[:ro|:rw]")))?;
+                    new.mounts.push(Mount {
+                        source: source.into(),
+                        target: target.into(),
+                        writable,
+                    });
+                }
+                "--" => new.run = args.by_ref().cloned().collect(),
+                other_arg => return Err(other(format!("unknown option {other_arg}"))),
+            }
+        }
+        Ok(new)
     }
-    let (disks, image_env, run) = image_of(&disk_of(&image)?)?;
-    // The image's environment first: a machine's own -e overrides it.
-    config.env.splice(0..0, image_env);
-    (config.image, config.run) = (disks, run);
-    // Refused now, not when it's started.
-    crate::boot::room_for(config.mounts.len(), config.image.len())?;
+}
+
+/// Makes machine `name`, stopped. What it can't be is refused now, not when it's started.
+pub fn make(name: &str, new: New) -> io::Result<()> {
+    let machine = Machine::new(name)?;
+    let disks = new.disks.iter().map(|d| crate::disks::find(d));
+    let from = new.from.as_deref().map(crate::disks::find).transpose()?;
+    let mut config = Config {
+        disks: disks.collect::<io::Result<_>>()?,
+        cpus: new.cpus.min(255) as u8,
+        mem_mib: new.mem_mib,
+        storage_gib: new.storage_gib,
+        env: new.env,
+        mounts: Vec::new(),
+        writable: Vec::new(),
+        run: Some(new.run).filter(|r| !r.is_empty()),
+        user: new.user,
+        workdir: new.workdir,
+        labels: new.labels,
+        hostname: new.hostname,
+    };
+    for mount in new.mounts {
+        let source = fs::canonicalize(&mount.source)
+            .map_err(|e| other(format!("{}: {e}", mount.source.display())))?;
+        if mount.writable {
+            config.writable.push(mount.target.clone());
+        }
+        config.mounts.push((source, mount.target));
+    }
+    if machine.exists() {
+        return Err(other(format!("there's a machine {name} already")));
+    }
+    crate::boot::room_for(config.mounts.len(), config.disks.len())?;
     let mke2fs = crate::mke2fs()?;
     fs::create_dir_all(&machine.dir)?;
     let made = (|| {
-        bottle_disk::mke2fs::empty(&mke2fs, &machine.disk(), config.storage_gib << 30)?;
-        if let Some(network) = &network {
-            fs::write(machine.network(), network)?;
+        match &from {
+            Some(disk) => bottle_disk::copy::disk(disk, &machine.disk())
+                .map_err(|e| other(format!("copying {}: {e}", disk.display())))?,
+            None => bottle_disk::mke2fs::empty(&mke2fs, &machine.disk(), config.storage_gib << 30)?,
+        }
+        if let Some(network) = &new.network {
+            fs::write(machine.network(), serde_json::to_vec(network)?)?;
         }
         fs::write(
             machine.dir.join("config.json"),
-            serde_json::to_vec_pretty(&config).unwrap(),
+            serde_json::to_vec_pretty(&config)?,
         )
     })();
     if made.is_err() {
@@ -111,55 +171,62 @@ pub(super) fn create(machine: &Machine, args: &[String]) -> io::Result<()> {
     made
 }
 
-/// The top stage's disk of `image`: a stage's disk as given, else a tag in the store.
-pub(super) fn disk_of(image: &str) -> io::Result<PathBuf> {
-    if Path::new(image).is_file() {
-        return Ok(image.into());
-    }
-    let dir = crate::store();
-    let store = Store {
-        dir: dir.clone(),
-        mke2fs: PathBuf::new(),
-    };
-    let name = store.resolve(image).map_err(|e| {
-        other(format!(
-            "{image}: not a disk, nor an image in {}: {e}",
-            dir.display()
-        ))
-    })?;
-    store
-        .disks(&name)?
-        .pop()
-        .ok_or_else(|| other(format!("{image} has no stages")))
+/// Starts machine `name`. If it has no network of its own, every connection is allowed if `direct`,
+/// else none.
+pub fn start_now(name: &str, direct: bool) -> io::Result<()> {
+    Machine::new(name)?.start(match direct {
+        true => &crate::boot::Net::Direct,
+        false => &crate::boot::Net::None,
+    })
 }
 
-/// The disks of the image whose top stage's disk is `disk`, bottom first, its environment, and what
-/// it runs (its entrypoint, then its command): its store says, if it's in one; else it's an image
-/// of one stage, with no environment, that runs nothing.
-pub(super) fn image_of(disk: &Path) -> io::Result<Image> {
-    let disk = fs::canonicalize(disk).map_err(|e| other(format!("{}: {e}", disk.display())))?;
-    let (Some(dir), Some(name)) = (disk.parent(), disk.file_stem().and_then(|s| s.to_str())) else {
-        return Ok((vec![disk], Vec::new(), None));
-    };
-    if !dir.join(format!("{name}.json")).exists() {
-        return Ok((vec![disk], Vec::new(), None));
+/// Runs `start` in machine `name`, which must be running, as the agent's client does (see run
+/// there): its exit status, as a shell has it.
+pub fn run(
+    name: &str,
+    start: Start,
+    stdin: impl Read + Send + 'static,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    controls: Receiver<Control>,
+) -> io::Result<i32> {
+    let machine = Machine::new(name)?;
+    machine.must_exist()?;
+    if !machine.running() {
+        return Err(other(format!("{name} isn't running")));
     }
-    let store = Store {
-        dir: dir.to_path_buf(),
-        mke2fs: PathBuf::new(),
+    bottle_agent_client::run(&machine.socket(), start, stdin, stdout, stderr, controls)
+        .map(bottle_agent_client::status)
+        .map_err(|e| other(e.to_string()))
+}
+
+/// What puts the tar on its stdin in `dir`, run in a machine: its agent, by whatever name, as it's
+/// what starts this. As itself, root, not by that name, which a machine on nothing has no
+/// /etc/passwd to find.
+fn unpacking(dir: &str) -> Vec<String> {
+    ["/proc/self/exe", "unpack", dir].map(String::from).into()
+}
+
+/// Puts the tar `tar` in `dir` in machine `name`, what's said of it on `said`.
+pub fn unpack_from(
+    name: &str,
+    dir: &str,
+    tar: impl Read + Send + 'static,
+    said: &mut impl Write,
+) -> io::Result<()> {
+    let start = Start {
+        argv: unpacking(dir),
+        cwd: Some("/".into()),
+        ..Start::default()
     };
-    let stage = store.stage(name)?;
-    let run: Vec<String> = stage
-        .entrypoint
-        .into_iter()
-        .flatten()
-        .chain(stage.cmd.into_iter().flatten())
-        .collect();
-    Ok((
-        store.disks(name)?,
-        stage.env.into_iter().collect(),
-        Some(run).filter(|r| !r.is_empty()),
-    ))
+    let (_, controls) = channel();
+    let status = run(name, start, tar, &mut io::sink(), said, controls)?;
+    match status {
+        0 => Ok(()),
+        _ => Err(other(format!(
+            "unpacking into {dir} failed (exit {status})"
+        ))),
+    }
 }
 
 /// `start NAME [--net-direct]`: the network is its policy's, if it has one; else the start's.
@@ -175,7 +242,7 @@ pub(super) fn start(machine: &Machine, args: &[String]) -> io::Result<()> {
     machine.start(&net)
 }
 
-/// The disks of every machine's image, running or not: what `gc` keeps.
+/// The disks every machine is on, running or not.
 pub fn disks_in_use() -> io::Result<Vec<PathBuf>> {
     let mut disks = Vec::new();
     let Ok(entries) = fs::read_dir(machines()) else {
@@ -188,28 +255,54 @@ pub fn disks_in_use() -> io::Result<Vec<PathBuf>> {
         if let Ok(machine) = Machine::new(&name)
             && machine.exists()
         {
-            disks.extend(machine.config()?.image);
+            disks.extend(machine.config()?.disks);
         }
     }
     Ok(disks)
 }
 
 pub(super) fn delete(machine: &Machine, args: &[String]) -> io::Result<()> {
-    machine.must_exist()?;
     if let Some(arg) = args.iter().find(|a| *a != "-f") {
+        machine.must_exist()?;
         return Err(other(format!("unknown option {arg}")));
     }
-    if args.iter().any(|a| a == "-f") {
-        if let Some(pid) = machine.pid() {
-            machine.kill(pid);
-        }
-    } else {
+    delete_now(&machine.name, !args.is_empty())
+}
+
+/// Deletes machine `name`, stopped first, or with `kill`, its VM killed.
+pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
+    let machine = Machine::new(name)?;
+    machine.must_exist()?;
+    if !kill {
         machine.stop()?;
+    } else if let Some(pid) = machine.pid() {
+        machine.kill(pid);
     }
     let _ = fs::remove_file(machine.socket());
     fs::remove_dir_all(&machine.dir)?;
     // Its caching CA too (see bottle-net's ca): another machine of its name gets a new one.
     bottle_net::ca::forget(&machine.name)
+}
+
+/// Machine `name`'s own disk, for `take` to put elsewhere, and the machine gone after: stopped first,
+/// if it runs, and refused, the machine as it was, unless the disk was left clean.
+pub fn give_up(name: &str, take: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let machine = Machine::new(name)?;
+    machine.must_exist()?;
+    if machine.running() {
+        bottle_agent_client::stop(&machine.socket())
+            .map_err(|e| other(format!("stopping {name}: {e}")))?;
+        if !machine.ends(STOP_TIMEOUT) {
+            return Err(other(format!("{name} hasn't stopped")));
+        }
+    }
+    if !bottle_disk::clean(&machine.disk())? {
+        return Err(other(format!(
+            "{name}'s disk wasn't left clean: its VM was killed, or crashed"
+        )));
+    }
+    take(&machine.disk())?;
+    delete_now(name, false)
 }
 
 /// `configure NAME --network FILE|-`: a stopped machine's network policy, given again (its
@@ -225,27 +318,8 @@ pub(super) fn configure(machine: &Machine, args: &[String]) -> io::Result<()> {
     }
     let network = crate::boot::policy_given(network)?;
     let staged = machine.dir.join(".network.json");
-    fs::write(&staged, network)?;
+    fs::write(&staged, serde_json::to_vec(&network)?)?;
     fs::rename(staged, machine.network())
-}
-
-/// `rename NAME NEW`: a stopped machine, under another name; its disk, config and logs with it.
-pub(super) fn rename(machine: &Machine, args: &[String]) -> io::Result<()> {
-    let [to] = args else {
-        return Err(other("rename takes the machine's new name"));
-    };
-    let new = Machine::new(to)?;
-    machine.must_exist()?;
-    if machine.running() {
-        return Err(other(format!("{} is running: stop it first", machine.name)));
-    }
-    if new.exists() || new.dir.exists() {
-        return Err(other(format!("there's a machine {} already", new.name)));
-    }
-    let _ = fs::remove_file(machine.dir.join("pid"));
-    fs::rename(&machine.dir, &new.dir)?;
-    // Its caching CA is its old name's: one is made for the new name as it's next started.
-    bottle_net::ca::forget(&machine.name)
 }
 
 pub(super) fn status(machine: &Machine, args: &[String]) -> io::Result<()> {
@@ -270,9 +344,27 @@ pub(super) fn status(machine: &Machine, args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-/// `exec NAME`: `exec --socket` on the machine's socket. -i is taken and ignored, stdin being always
+/// `exec NAME`: a command in the machine. -i is taken and ignored, stdin being always
 /// passed on.
 pub(super) fn exec(machine: &Machine, rest: Vec<String>) -> ExitCode {
+    // Its creator's user and directory, unless the command says.
+    let options = &rest[..rest.iter().position(|a| a == "--").unwrap_or(rest.len())];
+    let given = |flag: &str| options.iter().any(|a| a == flag);
+    let mut args = Vec::new();
+    if let Ok(config) = machine.config() {
+        if let Some(user) = config.user.filter(|_| !given("-u")) {
+            args.extend(["-u".to_string(), user]);
+        }
+        if let Some(dir) = config.workdir.filter(|_| !given("-w")) {
+            args.extend(["-w".to_string(), dir]);
+        }
+    }
+    args.extend(rest);
+    exec_as_given(machine, args)
+}
+
+/// `exec --socket` on the machine's socket, if it's running.
+fn exec_as_given(machine: &Machine, args: Vec<String>) -> ExitCode {
     if machine.state().is_none() {
         eprintln!("bottle-vm: no machine {}", machine.name);
         return ExitCode::from(FAILED);
@@ -281,29 +373,37 @@ pub(super) fn exec(machine: &Machine, rest: Vec<String>) -> ExitCode {
         eprintln!("bottle-vm: {} isn't running", machine.name);
         return ExitCode::from(FAILED);
     }
-    // Its creator's user and directory, unless the command says.
-    let options = &rest[..rest.iter().position(|a| a == "--").unwrap_or(rest.len())];
-    let given = |flag: &str| options.iter().any(|a| a == flag);
-    let mut defaults = Vec::new();
-    if let Ok(config) = machine.config() {
-        if let Some(user) = config.user.filter(|_| !given("-u")) {
-            defaults.extend(["-u".to_string(), user]);
-        }
-        if let Some(dir) = config.workdir.filter(|_| !given("-w")) {
-            defaults.extend(["-w".to_string(), dir]);
-        }
-    }
     let socket = machine.socket().to_string_lossy().into_owned();
-    crate::exec::main(std::iter::once(socket).chain(defaults).chain(rest))
+    crate::exec::main(std::iter::once(socket).chain(args))
 }
 
-/// `info [--json]`: this machine's memory (MiB) and cores, and where bottle's things are on it
-/// ($BOTTLE_VM_HOME).
+/// What machine `name`'s VM's process and its console said, since it was last started.
+pub fn logs_of(name: &str) -> io::Result<Vec<u8>> {
+    let machine = Machine::new(name)?;
+    machine.must_exist()?;
+    let mut all = Vec::new();
+    for name in ["boot.log", "console.log"] {
+        let said = fs::read(machine.dir.join(name)).unwrap_or_default();
+        all.extend(format!("{name}:\n").bytes());
+        all.extend(&said);
+        if !said.ends_with(b"\n") {
+            all.push(b'\n');
+        }
+    }
+    Ok(all)
+}
+
+/// `info --json`.
 pub fn info(args: impl Iterator<Item = String>) -> ExitCode {
-    let args: Vec<String> = args.collect();
-    if !(args.is_empty() || args == ["--json"]) {
+    if args.collect::<Vec<_>>() != ["--json"] {
         return crate::usage_error(USAGE);
     }
+    println!("{}", serde_json::to_string(&info_of()).unwrap());
+    ExitCode::SUCCESS
+}
+
+/// This machine's memory (MiB) and cores, and where bottle-vm's things are on it ($BOTTLE_VM_HOME).
+pub fn info_of() -> listing::Info {
     // SAFETY: sysconf has no preconditions.
     let (pages, page) = unsafe {
         (
@@ -311,21 +411,10 @@ pub fn info(args: impl Iterator<Item = String>) -> ExitCode {
             libc::sysconf(libc::_SC_PAGESIZE),
         )
     };
-    let memory_mib = (pages.max(0) as u64 * page.max(0) as u64) >> 20;
-    let cpus = thread::available_parallelism().map_or(1, |n| n.get());
-    let home = crate::home();
-    if args.is_empty() {
-        println!(
-            "memory  {memory_mib} MiB\ncpus    {cpus}\nhome    {}",
-            home.display()
-        );
-    } else {
-        let info = listing::Info {
-            memory_mib,
-            cpus: cpus as u64,
-            home,
-        };
-        println!("{}", serde_json::to_string(&info).unwrap());
+    listing::Info {
+        memory_mib: (pages.max(0) as u64 * page.max(0) as u64) >> 20,
+        cpus: thread::available_parallelism().map_or(1, |n| n.get()) as u64,
+        arch: std::env::consts::ARCH.into(),
+        home: crate::home(),
     }
-    ExitCode::SUCCESS
 }

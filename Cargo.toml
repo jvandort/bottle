@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "bottle", "bottle/standin", "curate"]
+members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "bottle", "bottle/image", "bottle/runner", "bottle/standin", "curate"]
 # xtask, a workspace of its own: it makes .libkrun, which loading this one takes (see
 # xtask/src/libkrun.rs). .libkrun's crates are libkrun's, not this workspace's (their tests and
 # dev-dependencies too), though they're in its directory.
@@ -16,7 +16,9 @@ bottle-agent-client = { path = "vm/agent-client" }
 bottle-agent-proto = { path = "vm/agent-proto" }
 bottle-disk = { path = "vm/disk" }
 bottle-formats = { path = "vm/formats" }
+bottle-image = { path = "bottle/image" }
 bottle-net = { path = "vm/net" }
+bottle-vm = { path = "vm/cli" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 # xz, which Debian's package indexes are, in Rust alone: read, never written.
@@ -54,7 +56,7 @@ tar = { version = "0.4", default-features = false }
 opt-level = 3
 
 # What `cargo xtask dist --release` builds with: smaller (no symbols; one unit, optimized across
-# crates), slower to build. The dev shims' distributions (libexec/bottle-vm-build) are cargo's release
+# crates), slower to build. The dev shims' distributions (libexec/bottle-runner-build) are cargo's release
 # profile, unchanged, to build quickly.
 [profile.distribution]
 inherits = "release"

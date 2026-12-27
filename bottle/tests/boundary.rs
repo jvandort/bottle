@@ -1,23 +1,56 @@
-//! bottle runs the VM side's code (vm/) by running bottle-vm, never by linking it: bottle depends
-//! on none of vm/'s crates but bottle-formats, the types of the JSON bottle-vm takes and gives.
-//! Libraries both use (serde, sha2) are fine.
+//! What's in which crate, by what each depends on:
+//!
+//! - bottle runs machines, and builds their images, by running bottle-runner, never by linking it: it
+//!   depends on nothing of it but bottle-formats, the types of what they say to each other.
+//! - bottle-runner has bottle-vm and bottle-image, and nothing of bottle's own.
+//! - bottle-vm, and the rest of vm/, knows machines and disks, and not what they're for: none of it
+//!   depends on images, or on bottle-runner.
+//!
+//! Libraries that several use (serde, sha2) are fine.
 
-#[test]
-fn bottle_depends_on_none_of_the_vms_crates_but_its_formats() {
-    let manifest =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-    let mut section = "";
+use std::fs;
+use std::path::Path;
+
+/// The crates of this repo that the one in `dir` depends on.
+fn ours(dir: &Path) -> Vec<String> {
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    let (mut section, mut found) = ("", Vec::new());
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
             section = line;
-            continue;
-        }
-        if section.contains("dependencies") {
+        } else if section.contains("dependencies") {
             let name = line.split(['=', '.', ' ']).next().unwrap_or_default();
-            assert!(
-                !name.starts_with("bottle-") || name == "bottle-formats",
-                "bottle depends on {name}: run bottle-vm instead"
-            );
+            if name == "bottle" || name.starts_with("bottle-") {
+                found.push(name.to_string());
+            }
         }
     }
+    found
+}
+
+#[test]
+fn bottle_depends_on_none_of_what_its_runner_has_but_their_formats() {
+    let bottle = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(ours(bottle), ["bottle-formats"]);
+    let image = ["bottle-formats", "bottle-vm"];
+    assert_eq!(ours(&bottle.join("image")), image);
+    let runner = ["bottle-formats", "bottle-image", "bottle-vm"];
+    assert_eq!(ours(&bottle.join("runner")), runner);
+}
+
+#[test]
+fn the_vm_depends_on_none_of_bottles() {
+    let vm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vm");
+    let mut seen = 0;
+    for entry in fs::read_dir(vm).unwrap() {
+        let dir = entry.unwrap().path();
+        if dir.join("Cargo.toml").exists() {
+            let ours = ours(&dir);
+            for above in ["bottle", "bottle-image", "bottle-runner"] {
+                assert!(!ours.contains(&above.into()), "{}", dir.display());
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 3);
 }

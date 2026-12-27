@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::bottle_vm::Create;
 use crate::control::{HEADS, NO_FETCH_THROUGH, Remote, UPSTREAM};
 use crate::git::bottle_git;
+use crate::machines::Create;
 use crate::progress::step;
 use crate::repos::{self, Repo};
 use crate::shell::quote as q;
@@ -111,9 +111,12 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         .iter()
         .map(|f| f.spec())
         .collect();
-    let tag = step("Checking its image", || {
-        builds::ensure_built(&installed, &repo_features, &on)
-    })?;
+    let image = || {
+        step("Checking its image", || {
+            builds::ensure_built(&installed, &repo_features, &on)
+        })
+    };
+    let found = image()?;
     known.warn_unset(name, &installed)?;
 
     let now = now();
@@ -123,7 +126,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         image: features::BASE.into(),
         created: now,
         status: Made::Creating,
-        features: installed,
+        features: installed.clone(),
         spec,
         mounts: planned.iter().map(|(m, _)| m.clone()).collect(),
         context: context.into(),
@@ -133,7 +136,12 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         last_active: now,
     };
     let repos: Vec<Repo> = planned.into_iter().map(|(_, r)| r).collect();
-    let bottle = bring_up(known, bottle, &repos, restored, &tag, owner)?;
+    let bring_up = |image: &str| bring_up(known, bottle.clone(), &repos, restored, image, owner);
+    let bottle = match bring_up(&found) {
+        // Another bottle process found it stale, and deleted it, since this one found it.
+        Err(e) if builds::is_gone(&e) => bring_up(&image()?)?,
+        made => made?,
+    };
     let mounts: Vec<String> = bottle
         .mounts
         .iter()
@@ -272,14 +280,14 @@ pub(super) fn plan_sidecar(
     }])
 }
 
-/// Create the bottle's machine from `tag`, and set it up, its record in `owner`'s; roll it all back
+/// Create the bottle's machine on `image`, and set it up, its record in `owner`'s; roll it all back
 /// on failure.
 pub(super) fn bring_up(
     known: &Known,
     bottle: Bottle,
     mounted: &[Repo],
     restored: &[String],
-    tag: &str,
+    image: &str,
     owner: &Path,
 ) -> Result<Bottle, String> {
     // Never build on a name something else is using: rollback would then be cleaning up after it.
@@ -303,7 +311,7 @@ pub(super) fn bring_up(
         ));
     }
     save(&bottle, Some(owner))?;
-    let mut bottle = match run_machine(known, bottle.clone(), mounted, restored, tag) {
+    let mut bottle = match run_machine(known, bottle.clone(), mounted, restored, image) {
         Ok(bottle) => bottle,
         Err(failure) => {
             crate::log::say!(
@@ -358,7 +366,7 @@ pub(super) fn start_at(repo: &Repo, checkout: Option<&str>) -> Result<repos::Sta
 /// How many mounts too many a machine was asked for, if that's what `refusal`, bottle-vm's, says
 /// (room_for, in its boot.rs): how many it has room for depends on where it runs and its image.
 fn too_many(refusal: &str) -> Option<usize> {
-    let (before, _) = refusal.split_once(" fewer mounts or stages")?;
+    let (before, _) = refusal.split_once(" fewer mounts or disks")?;
     before.rsplit(' ').next()?.parse().ok()
 }
 
@@ -376,13 +384,13 @@ fn fetch_last(mounts: &mut [Mount], n: usize) -> Vec<String> {
         .collect()
 }
 
-/// Create and start a fresh machine for the bottle from image `tag`, and set it up from scratch.
+/// Create and start a fresh machine for the bottle on `image`, and set it up from scratch.
 pub(super) fn run_machine(
     known: &Known,
     mut bottle: Bottle,
     mounted: &[Repo],
     restored: &[String],
-    tag: &str,
+    image: &str,
 ) -> Result<Bottle, String> {
     let runner = runner_of(&bottle)?;
     // The bottle gets stand-ins, never credentials (see auth.rs), and no proxy: its flows are
@@ -413,18 +421,17 @@ pub(super) fn run_machine(
             runner.create(
                 Create {
                     name: bottle.machine(),
-                    image: tag,
+                    image,
                     mounts,
                     env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
                     memory_mib: Some(memory_mib(bottle.memory())?),
-                    cpus: 0,
                     disk_gib: bottle.spec.disk_gib(),
-                    // What bottle-vm's exec and shell use unless told, and what its ls shows.
+                    // What bottle-runner's exec uses unless told, and what its ls shows.
                     user: Some(USER),
                     workdir: Some(bottle.workdir()),
                     labels: bottle.spec.labels.clone(),
                 },
-                Some(&network(&bottle)?),
+                &network(&bottle)?,
             )
         });
         let Err(e) = made else { break };

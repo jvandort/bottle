@@ -232,18 +232,6 @@ fn add(
     }
 }
 
-/// An OCI layer deleting y/a, and everything that was in z.
-fn deletions() -> Vec<u8> {
-    let mut b = tar::Builder::new(Vec::new());
-    for path in ["y/.wh.a", "z/.wh..wh..opq", "z/new"] {
-        let mut h = tar::Header::new_gnu();
-        h.set_mode(0o644);
-        h.set_size(0);
-        b.append_data(&mut h, path, &[][..]).unwrap();
-    }
-    b.into_inner().unwrap()
-}
-
 #[test]
 fn stacks_unpacks_and_stops_clean() {
     if !root() {
@@ -301,16 +289,6 @@ fn stacks_unpacks_and_stops_clean() {
         "yes"
     );
 
-    bottle.ok(
-        &["sh", "-c", "mkdir -p /y /z && touch /y/a /y/b /z/old"],
-        b"",
-    );
-    bottle.ok(&["/proc/self/exe", "unpack", "/", "--oci"], &deletions());
-    assert_eq!(
-        bottle.ok(&["sh", "-c", "ls /y /z"], b""),
-        "/y:\nb\n\n/z:\nnew\n"
-    );
-
     // Files deleted every way a bottle does (git, builds): open while deleted, copied up from a
     // lower then deleted, directories, renames over, hard links. It still stops clean.
     bottle.ok(
@@ -363,10 +341,8 @@ fn stacks_unpacks_and_stops_clean() {
         .arg(format!("ro,lowerdir={}:/", m.join("rootfs").display()))
         .arg(&st));
     assert_eq!(fs::read_to_string(st.join("x/file")).unwrap(), "hello\n");
-    assert!(!Path::new(&st.join("y/a")).exists());
-    assert!(st.join("y/b").exists());
-    assert!(!st.join("z/old").exists());
-    assert!(st.join("z/new").exists());
+    assert!(Path::new("/etc/hostname").exists());
+    assert!(!st.join("etc/hostname").exists());
 }
 
 fn kill(pid: u32) {

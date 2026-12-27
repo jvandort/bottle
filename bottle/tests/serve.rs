@@ -1,6 +1,6 @@
 //! `bottle-cli serve`, end to end: started as bottle starts it, on sockets of its own, driven as
-//! bottle-vm drives it (a PROXY header, then the bottle's bytes) and as bottle does (JSON lines on its
-//! control socket). bottle-vm itself is a stand-in, for ssh and messages. Credentials are
+//! bottle-runner drives it (a PROXY header, then the bottle's bytes) and as bottle does (JSON lines on its
+//! control socket). bottle-runner itself is a stand-in, for ssh and messages. Credentials are
 //! tests/credentials.rs'.
 
 use std::fs;
@@ -226,11 +226,15 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
 fn ssh_reaches_the_bottle_granted_at_an_address_and_nothing_else() {
     let dir = PathBuf::from(format!("/tmp/fsssh{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    // bottle-vm's exec: whatever it's asked to run, cat.
-    let fake = dir.join("bottle-vm");
+    // bottle-runner's exec: whatever it's asked to run, cat.
+    let fake = dir.join("bottle-runner");
     fs::write(&fake, "#!/bin/sh\nexec cat\n").unwrap();
     Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
-    let serve = Serve::start("s", &[("BOTTLE_VM", fake.display().to_string())], json!([]));
+    let serve = Serve::start(
+        "s",
+        &[("BOTTLE_RUNNER", fake.display().to_string())],
+        json!([]),
+    );
     serve.ok(bind("sidecar", "m-side", json!({"id": "7"})));
     serve.ok(bind("b", "m1", json!({"ssh": [{"name": "sidecar", "bottle": "sidecar", "id": "7", "address": "192.0.2.2"}]})));
     let echoed = serve.flow(
@@ -384,9 +388,9 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     let dir = PathBuf::from(format!("/tmp/fsmsg{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    // bottle-vm's exec: what it was asked to run and given, and it exits as $FAKE_DIR/exit says,
+    // bottle-runner's exec: what it was asked to run and given, and it exits as $FAKE_DIR/exit says,
     // saying $FAKE_DIR/err.
-    let fake = dir.join("bottle-vm");
+    let fake = dir.join("bottle-runner");
     fs::write(
         &fake,
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_DIR/argv\"\ncat > \"$FAKE_DIR/stdin\"\n\
@@ -397,7 +401,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     let serve = Serve::start(
         "m",
         &[
-            ("BOTTLE_VM", fake.display().to_string()),
+            ("BOTTLE_RUNNER", fake.display().to_string()),
             ("FAKE_DIR", dir.display().to_string()),
         ],
         json!([]),
@@ -432,7 +436,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         ))
         .into_owned()
     };
-    // What bottle-vm was asked to run, in which machine, and from whom it said it was.
+    // What bottle-runner was asked to run, in which machine, and from whom it said it was.
     let ran = || -> Option<(String, Vec<String>, String)> {
         let argv: Vec<String> = fs::read_to_string(dir.join("argv"))
             .ok()?

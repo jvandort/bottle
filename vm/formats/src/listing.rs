@@ -1,5 +1,5 @@
-//! What bottle-vm says of its machines, images and machine with `--json`: `ls`, `status`,
-//! `images`, `info`.
+//! What bottle-vm says of its machines, and the machine it's on, with `--json`: `ls`, `status`,
+//! `info`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -49,26 +49,15 @@ pub struct Machine {
     pub made: Option<Made>,
 }
 
-/// How a machine was made: its resources, its image (by tag where it has one, else its stage's
-/// name), and its labels.
+/// How a machine was made: its resources, the disks under its own (bottom first, by name, or by
+/// path for one that isn't kept), and its labels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Made {
     pub cpus: u8,
     pub mem_mib: u32,
     pub storage_gib: u64,
-    pub image: String,
     #[serde(default)]
-    pub labels: BTreeMap<String, String>,
-}
-
-/// A row of `bottle-vm images --json`: a tag, the stage it names, the stage's disks (bottom
-/// first; none if the stage is gone) and its labels.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Image {
-    pub tag: String,
-    pub name: String,
-    #[serde(default)]
-    pub disks: Vec<PathBuf>,
+    pub disks: Vec<String>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
 }
@@ -78,6 +67,8 @@ pub struct Image {
 pub struct Info {
     pub memory_mib: u64,
     pub cpus: u64,
+    /// Its architecture, and its VMs', as Rust names it: `aarch64`, `x86_64`.
+    pub arch: String,
     /// Its home, $BOTTLE_VM_HOME.
     pub home: PathBuf,
 }
@@ -96,7 +87,7 @@ mod tests {
         );
         let made: Machine = serde_json::from_str(
             r#"{"name": "m", "state": "running", "cpus": 2, "mem_mib": 4096, "storage_gib": 64,
-                "image": "debian", "labels": {"bottle": "1"}}"#,
+                "disks": ["debian"], "labels": {"bottle": "1"}}"#,
         )
         .unwrap();
         assert_eq!(made.made.unwrap().labels["bottle"], "1");

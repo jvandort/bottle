@@ -1,13 +1,11 @@
-//! `bottle-agent unpack DIR [--oci]`: extracts the tar on stdin into DIR, as root, everything as
-//! the tar says: owners, modes, times, xattrs, hard links, devices and fifos. The host runs it as
-//! a command, `/proc/self/exe unpack ...` (the agent's own binary, whatever root it's in), to copy
-//! files in for a build, or to apply an image's layer: with --oci, the layer's whiteouts are
-//! applied as it goes, what they name removed, and an overlayfs above makes the whiteouts.
+//! `bottle-agent unpack DIR`: extracts the tar on stdin into DIR, as root, everything as the tar
+//! says: owners, modes, times, xattrs, hard links, devices and fifos. The host runs it as a command,
+//! `/proc/self/exe unpack ...` (the agent's own binary, whatever root it's in), to put files in a
+//! machine that needn't have anything to do it with.
 //!
 //! The tar crate reads; the writing is here, its unpacking turning devices into files. Paths
 //! resolve as they would for anything else in the bottle: through its symlinks, in its root.
 
-use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read};
@@ -17,27 +15,20 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, CWD, FileType, Gid, Mode, Uid, XattrFlags};
 
-const OPAQUE: &[u8] = b".wh..wh..opq";
-const WHITEOUT: &[u8] = b".wh.";
-
 pub fn main(args: &[String]) -> Result<(), String> {
-    let (dir, oci) = match args {
-        [dir] => (dir, false),
-        [dir, flag] if flag == "--oci" => (dir, true),
-        _ => return Err("usage: bottle-agent unpack DIR [--oci]".into()),
+    let [dir] = args else {
+        return Err("usage: bottle-agent unpack DIR".into());
     };
-    unpack(io::stdin().lock(), Path::new(dir), oci).map_err(|e| e.to_string())
+    unpack(io::stdin().lock(), Path::new(dir)).map_err(|e| e.to_string())
 }
 
-/// Extracts the tar `tar` into `dir`, applying its whiteouts if `oci`.
-pub fn unpack(tar: impl Read, dir: &Path, oci: bool) -> io::Result<()> {
+/// Extracts the tar `tar` into `dir`.
+pub fn unpack(tar: impl Read, dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o755)
         .create(dir)?;
     let mut archive = tar::Archive::new(tar);
-    // What this tar made: its whiteouts are of what was there before it, never of its own.
-    let mut made = HashSet::new();
     // Directories' times are set last: what's made in them changes them.
     let mut dir_times = Vec::new();
     for entry in archive.entries()? {
@@ -49,27 +40,7 @@ pub fn unpack(tar: impl Read, dir: &Path, oci: bool) -> io::Result<()> {
         let rel = normalize(&entry.path_bytes())?;
         let what =
             |e: io::Error| io::Error::other(format!("{}: {e}", String::from_utf8_lossy(&rel)));
-        let (parent, name) = split(&rel);
-        if oci && name == OPAQUE {
-            let parent_path = dir.join(path(parent));
-            if let Ok(children) = fs::read_dir(&parent_path) {
-                for child in children {
-                    let child = child?;
-                    let child_rel = join(parent, child.file_name().as_bytes());
-                    if !made.contains(&child_rel) {
-                        remove(&child.path()).map_err(what)?;
-                    }
-                }
-            }
-            continue;
-        }
-        if oci && let Some(hidden) = name.strip_prefix(WHITEOUT) {
-            let target = join(parent, hidden);
-            if !made.contains(&target) {
-                remove(&dir.join(path(&target))).map_err(what)?;
-            }
-            continue;
-        }
+        let (parent, _) = split(&rel);
         let dst = dir.join(path(&rel));
         if !parent.is_empty() {
             fs::DirBuilder::new()
@@ -79,7 +50,6 @@ pub fn unpack(tar: impl Read, dir: &Path, oci: bool) -> io::Result<()> {
                 .map_err(what)?;
         }
         write(&mut entry, kind, dir, &dst, &mut dir_times).map_err(what)?;
-        made.insert(rel);
     }
     for (dst, mtime) in dir_times.into_iter().rev() {
         set_time(&dst, mtime)?;
@@ -252,14 +222,6 @@ fn split(rel: &[u8]) -> (&[u8], &[u8]) {
     match rel.iter().rposition(|&b| b == b'/') {
         Some(i) => (&rel[..i], &rel[i + 1..]),
         None => (&[], rel),
-    }
-}
-
-fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
-    if dir.is_empty() {
-        name.to_vec()
-    } else {
-        [dir, b"/", name].concat()
     }
 }
 

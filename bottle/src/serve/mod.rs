@@ -108,15 +108,15 @@ impl Bottle {
 }
 
 /// The command line, for this machine, that runs `argv` in `bottle`'s machine as `user`, its stdin
-/// attached: bottle-vm's exec, here ($BOTTLE_VM, else bottle-vm on PATH), or a runner's, through
+/// attached: bottle-runner's exec, here ($BOTTLE_RUNNER, else bottle-runner on PATH), or a runner's, through
 /// this program's `on`.
 pub fn exec_command(bottle: &Bottle, argv: &[&str], user: &str) -> Vec<String> {
     let mut command: Vec<String> = if bottle.runner == LOCAL {
         vec![
-            std::env::var("BOTTLE_VM")
+            std::env::var("BOTTLE_RUNNER")
                 .ok()
                 .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| "bottle-vm".into()),
+                .unwrap_or_else(|| "bottle-runner".into()),
         ]
     } else {
         let me = std::env::current_exe()

@@ -35,14 +35,9 @@ impl Fixture {
             .arg(dir.join("boot"))
             .status()
             .unwrap();
-        // An image: a store's stage, of nothing, which the stand-in boot never mounts.
+        // A disk, of nothing, which the stand-in boot never mounts.
         fs::create_dir_all(dir.join("store")).unwrap();
         fs::write(dir.join("store/s.ext4"), "").unwrap();
-        fs::write(
-            dir.join("store/s.json"),
-            r#"{"lowers":[],"env":{},"entrypoint":null,"cmd":null,"labels":{}}"#,
-        )
-        .unwrap();
         Fixture { dir }
     }
 
@@ -111,7 +106,7 @@ fn given(var: &str) -> PathBuf {
 #[test]
 fn cp_copies_into_out_of_and_between_machines() {
     let f = Fixture::new("c");
-    let image = f.dir.join("store/s.ext4").display().to_string();
+    let disk = f.dir.join("store/s.ext4").display().to_string();
     let work = f.dir.join("work");
     fs::create_dir_all(&work).unwrap();
     let workdir = work.display().to_string();
@@ -119,8 +114,8 @@ fn cp_copies_into_out_of_and_between_machines() {
         f.ok(&[
             "create",
             name,
-            "--image",
-            &image,
+            "--disk",
+            &disk,
             "--storage",
             "1",
             "--workdir",

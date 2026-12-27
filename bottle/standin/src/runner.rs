@@ -1,6 +1,6 @@
-//! bottle-vm, for tests that drive bottle: $BOTTLE_VM is this, linked as `bottle-vm`.
+//! bottle-runner, for tests that drive bottle: $BOTTLE_RUNNER is this, linked as `bottle-runner`.
 //!
-//! Its machines, images and every call are in $FAKE_CLI_STATE, a JSON file. A machine is what it
+//! Its machines, disks and every call are in $FAKE_CLI_STATE, a JSON file. A machine is what it
 //! was made with (its arguments, environment, mounts, labels and network policy), its state, and a
 //! directory of its own beside the state file, which stands in for its disk: what runs in it runs
 //! here, in that directory, with its home there ($HOME, and /home/genie), its repos there
@@ -14,14 +14,16 @@
 //! hosts and directories a bottle's set up with are taken as given, a key script says a key, and
 //! shpool is pretended, its sessions kept in the state (a session in a machine's "exited" is one
 //! whose program has, which shpool lists all the same), as is an event sent to its agent (event).
-//! Anything else runs, its paths in the machine made its directory's. An image build records its
-//! recipe and policy, and the image is then built, with the recipe's labels, on the disks of the one
-//! it's from. What a label step's command says is in the state's `says`, by the label.
+//! Anything else runs, its paths in the machine made its directory's.
 //!
-//! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-vm would: create,
+//! Nothing of an image's build runs: each is in the state's `builds`, with its tag, its
+//! recipe, and its network. What dpkg-query says there is the state's `says`. With $FAKE_CLI_SWEPT,
+//! every image is gone as the first build or create begins.
+//!
+//! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-runner would: create,
 //! configure, start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
 //! delete for one machine alone as create:NAME, delete:NAME); failures
-//! look like bottle-vm's, `bottle-vm: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
+//! look like bottle-runner's, `bottle-vm: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
 //! $FAKE_CLI_SLOW_SECONDS (default 30), to be interrupted. An exec whose command has
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
 //! 3. One with $FAKE_CLI_CHANGED in it fails as tar does on a file that changes as it reads it,
@@ -32,18 +34,20 @@
 //! $FAKE_CLI_CPU (comma-separated) in turn, and the last one for every read after. It's at rest
 //! when that isn't set. The second core is always at rest.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use bottle_formats::image::{Build, Image, Network, On, Step};
 use bottle_formats::listing;
 use bottle_formats::policy::Policy;
-use bottle_formats::recipe::Recipe;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 /// Where a thread's machine has its repos, and its user's home.
 const GUEST_REPOS: [&str; 4] = ["/workspace", "/notes", "/repo-notes", "/global-notes"];
@@ -80,7 +84,7 @@ impl State {
             .unwrap_or_else(|| json!({}));
         for (key, empty) in [
             ("machines", json!({})),
-            ("images", json!([])),
+            ("disks", json!([])),
             ("calls", json!([])),
             ("execs", json!([])),
             ("builds", json!([])),
@@ -112,8 +116,8 @@ impl State {
     }
 }
 
-/// `text`, from `path`, if it's what bottle-vm takes as a `T` (bottle-formats': refused as
-/// bottle-vm would refuse it, a key it doesn't know too); kept as it was given.
+/// `text`, from `path`, if it's what bottle-runner takes as a `T` (bottle-formats': refused as
+/// bottle-runner would refuse it, a key it doesn't know too); kept as it was given.
 fn taken<T: DeserializeOwned>(path: &str, text: &str) -> Result<Value, ExitCode> {
     match serde_json::from_str::<T>(text) {
         Ok(_) => Ok(serde_json::from_str(text).unwrap()),
@@ -121,7 +125,7 @@ fn taken<T: DeserializeOwned>(path: &str, text: &str) -> Result<Value, ExitCode>
     }
 }
 
-/// bottle-vm's own failure.
+/// Its own failure, as bottle-vm in it says one.
 fn fail(message: &str) -> ExitCode {
     eprintln!("bottle-vm: {message}");
     ExitCode::from(1)
@@ -201,7 +205,7 @@ fn step_of(argv: &[String]) -> &'static str {
 }
 
 pub fn main(args: Vec<String>) -> ExitCode {
-    // Not bottle-vm's: the agent answering, as event() starts it.
+    // Not bottle-runner's: the agent answering, as event() starts it.
     if let [first, socket, machine, from, texts @ ..] = args.as_slice()
         && first == ANSWER
     {
@@ -227,94 +231,22 @@ pub fn main(args: Vec<String>) -> ExitCode {
             let info = listing::Info {
                 memory_mib: memory,
                 cpus: 8,
+                arch: "aarch64".into(),
                 home,
             };
             println!("{}", serde_json::to_string(&info).unwrap());
             ExitCode::SUCCESS
         }
         ["images", "--json"] => {
-            let state = State::open();
-            let images: Vec<listing::Image> = state.value["images"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|i| listing::Image {
-                    tag: i["tag"].as_str().unwrap().into(),
-                    name: i["stage"].as_str().unwrap_or_default().into(),
-                    disks: serde_json::from_value(i["disks"].clone()).unwrap_or_default(),
-                    labels: serde_json::from_value(i["labels"].clone()).unwrap_or_default(),
-                })
-                .collect();
-            println!("{}", serde_json::to_string(&images).unwrap());
-            ExitCode::SUCCESS
-        }
-        ["image", "build", recipe, "--tag", tag, "--network", network] => {
-            if failing("build") {
-                return fail("image build failed");
-            }
-            let read = |path: &str| fs::read_to_string(path).unwrap();
-            let recipe = match taken::<Recipe>(recipe, &read(recipe)) {
-                Ok(recipe) => recipe,
-                Err(code) => return code,
-            };
-            let network = match taken::<Policy>(network, &read(network)) {
-                Ok(network) => network,
-                Err(code) => return code,
-            };
-            eprintln!("installing {tag}");
-            let mut state = State::open();
-            // What a recipe's label steps' commands say, by their labels: the test's, else nothing.
-            let mut says = state.value["says"].clone();
-            if !says.is_object() {
-                says = json!({"bottle.packages": ""});
-            }
-            let builds = state.value["builds"].as_array_mut().unwrap();
-            builds.push(json!({"tag": tag, "recipe": recipe, "network": network}));
-            let stage = format!("stage-{}", builds.len());
-            let images = state.value["images"].as_array_mut().unwrap();
-            // On the disks of the image it's from, or updates, but for the last of those.
-            let on = |key: &str| {
-                let image = images.iter().find(|i| i["tag"] == recipe[key])?;
-                let disks = image["disks"].as_array()?.clone();
-                Some((disks, image["labels"].as_object()?.clone()))
-            };
-            let (mut disks, mut labels) = match on("update") {
-                Some((mut disks, labels)) => {
-                    disks.pop();
-                    (disks, labels)
-                }
-                None => on("from").unwrap_or_default(),
-            };
-            disks.push(json!(format!("{stage}.ext4")));
-            labels.extend(
-                recipe["labels"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(k, v)| (k.clone(), v.clone())),
+            println!(
+                "{}",
+                serde_json::to_string(&images(&State::open())).unwrap()
             );
-            for step in recipe["steps"].as_array().into_iter().flatten() {
-                if let Some(label) = step["label"].as_str() {
-                    labels.insert(label.into(), says[label].clone());
-                }
-            }
-            images.retain(|i| i["tag"] != *tag);
-            images.push(json!({"tag": tag, "stage": stage, "disks": disks, "labels": labels}));
-            state.save();
-            println!("/stages/{stage}.ext4");
             ExitCode::SUCCESS
         }
-        ["image", "rm", tag] => {
-            let mut state = State::open();
-            state.value["images"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|i| i["tag"] != *tag);
-            state.save();
-            ExitCode::SUCCESS
-        }
-        ["gc"] => ExitCode::SUCCESS,
-        ["create", name, ..] => create(name, &args[2..]),
+        ["image", "build"] => done(build()),
+        ["image", "rm", ..] => done(remove(&args[2..])),
+        ["create", name, ..] => done(create(name, &args[2..])),
         ["configure", name, "--network", "-"] => {
             if failing("configure") {
                 return fail("configure failed");
@@ -403,73 +335,255 @@ pub fn main(args: Vec<String>) -> ExitCode {
     }
 }
 
+/// The images there are, as bottle-runner lists them: those whose disks are all there.
+fn images(state: &State) -> Vec<Image> {
+    let disks = state.value["disks"].as_array().unwrap();
+    disks
+        .iter()
+        .filter_map(|disk| {
+            let kept: Value =
+                serde_json::from_str(disk["labels"]["bottle.image"].as_str()?).unwrap();
+            let mut on = kept["lowers"].as_array().unwrap().clone();
+            on.push(disk["name"].clone());
+            if !on
+                .iter()
+                .all(|d| disks.iter().any(|there| there["name"] == *d))
+            {
+                return None;
+            }
+            let mut image = kept;
+            image["name"] = disk["name"].clone();
+            image["disks"] = json!(on);
+            image["made"] = disk["made"].clone();
+            Some(serde_json::from_value(image).unwrap())
+        })
+        .collect()
+}
+
+fn done(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("bottle-runner: {e}");
+            ExitCode::from(255)
+        }
+    }
+}
+
+/// With $FAKE_CLI_SWEPT, every image gone, once.
+fn swept() {
+    if std::env::var_os("FAKE_CLI_SWEPT").is_some() {
+        let mut state = State::open();
+        if state.value.get("swept").is_none() {
+            state.value["swept"] = json!(true);
+            state.value["disks"] = json!([]);
+            state.save();
+        }
+    }
+}
+
+/// `image rm`: `stale` gone, but for what machines and images that stay are on.
+fn remove(stale: &[String]) -> Result<(), String> {
+    let mut state = State::open();
+    let there = images(&state);
+    let mut kept: Vec<Value> = there
+        .iter()
+        .filter(|i| !stale.contains(&i.name))
+        .flat_map(|i| i.disks.iter().map(|d| json!(d)))
+        .collect();
+    for machine in state.value["machines"].as_object().unwrap().values() {
+        kept.extend(machine["disks"].as_array().unwrap().iter().cloned());
+    }
+    for name in stale {
+        if there.iter().any(|i| i.name == *name) && !kept.contains(&json!(name)) {
+            let disks = state.value["disks"].as_array_mut().unwrap();
+            disks.retain(|d| d["name"] != *name);
+            println!("{name}");
+        }
+    }
+    state.save();
+    Ok(())
+}
+
+/// `image build`: the image, or the one there is of the same. Its recipe is recorded with what it's on
+/// by what bottle calls that (`pull`, `from`, or `update`), and what runs in it. What dpkg-query would
+/// say is the state's `says`.
+fn build() -> Result<(), String> {
+    let mut stdin = BufReader::new(std::io::stdin());
+    let (asked, tar) = Build::read(&mut stdin).map_err(|e| e.to_string())?;
+    swept();
+    slow("build");
+    let mut state = State::open();
+    let there = images(&state);
+    let named = |name: &String| {
+        let found = there.iter().find(|i| i.name == *name);
+        found.cloned().ok_or_else(|| format!("no image {name}"))
+    };
+    let recipe = &asked.recipe;
+    let (on, base) = match &recipe.on {
+        On::Pull(reference) => {
+            let labels = BTreeMap::from([("bottle.pulled".to_string(), reference.clone())]);
+            let name = hash(reference.as_bytes());
+            let pulled = there.iter().find(|i| i.name == name).cloned();
+            let pulled = pulled.unwrap_or_else(|| {
+                let image = Image {
+                    disks: vec![name.clone()],
+                    name,
+                    labels,
+                    ..Image::default()
+                };
+                keep(&mut state, &image);
+                image
+            });
+            (json!({"pull": reference}), pulled)
+        }
+        On::Image(name) => (json!({"from": named(name)?.tag}), named(name)?),
+        On::Update(name) => (json!({"update": named(name)?.tag}), named(name)?),
+        On::Nothing => return Err("it's on nothing".into()),
+    };
+    let inputs = json!([recipe, base.name, hash(&tar)]).to_string();
+    let name = hash(inputs.as_bytes());
+    let made = |image: &Image| println!("{}", serde_json::to_string(image).unwrap());
+    if let Some(image) = there.iter().find(|i| i.name == name) {
+        made(image);
+        return Ok(());
+    }
+    let mut image = Image {
+        name: name.clone(),
+        tag: asked.tag.clone(),
+        labels: match base.tag.as_str() {
+            "" => BTreeMap::new(),
+            _ => base.labels.clone(),
+        },
+        entrypoint: recipe.entrypoint.clone().unwrap_or(base.entrypoint),
+        cmd: recipe.cmd.clone().unwrap_or(base.cmd),
+        env: base.env,
+        disks: base.disks,
+        ..Image::default()
+    };
+    if matches!(recipe.on, On::Update(_)) {
+        image.disks.pop();
+    }
+    image.disks.push(name);
+    for step in &recipe.steps {
+        let run = match step {
+            Step::Env { env } => {
+                image.env.extend(env.clone());
+                continue;
+            }
+            Step::Run { run, .. } | Step::Label { run, .. } => run,
+        };
+        eprintln!("installing with {}", run[0]);
+        if failing("build") {
+            eprintln!("the image build failed");
+            return Err(format!("{} failed (exit 1)", run.join(" ")));
+        }
+        if let Step::Label { label, .. } = step {
+            let says = state.value["says"].as_str().unwrap_or_default();
+            image.labels.insert(label.clone(), says.trim().to_string());
+        }
+    }
+    image.labels.extend(recipe.labels.clone());
+    let mut done = json!({
+        "steps": recipe.steps, "given": asked.context, "labels": image.labels,
+        "entrypoint": image.entrypoint, "cmd": image.cmd,
+    });
+    for (what, name) in on.as_object().unwrap() {
+        done[what] = name.clone();
+    }
+    let network = match &asked.network {
+        Network::Policy(policy) => json!(policy),
+        _ => Value::Null,
+    };
+    let build = json!({"tag": asked.tag, "recipe": done, "network": network});
+    state.value["builds"].as_array_mut().unwrap().push(build);
+    keep(&mut state, &image);
+    state.save();
+    made(&image);
+    Ok(())
+}
+
+/// `image`'s disk, labelled as bottle-runner labels one.
+fn keep(state: &mut State, image: &Image) {
+    let below = &image.disks[..image.disks.len() - 1];
+    let kept = json!({
+        "tag": image.tag, "lowers": below, "env": image.env, "entrypoint": image.entrypoint,
+        "cmd": image.cmd, "labels": image.labels,
+    });
+    let labels = json!({"bottle.image": kept.to_string()});
+    let disks = state.value["disks"].as_array_mut().unwrap();
+    let last = disks.last().and_then(|d| d["made"].as_u64()).unwrap_or(0);
+    disks.push(json!({"name": image.name, "made": last + 1, "labels": labels}));
+}
+
+fn hash(of: &[u8]) -> String {
+    let digest = Sha256::digest(of);
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// A machine's directory: its disk, as far as what runs in it goes.
 fn directory(name: &str) -> PathBuf {
     state_path().parent().unwrap().join("machines").join(name)
 }
 
-fn create(name: &str, rest: &[String]) -> ExitCode {
+fn create(name: &str, options: &[String]) -> Result<(), String> {
+    swept();
     if failing_for("create", name) {
-        return fail("create failed");
+        return Err("create failed".into());
     }
-    let (given, _) = options(
-        rest,
-        &[
-            "--image",
-            "--cpus",
-            "--mem",
-            "--storage",
-            "--user",
-            "--workdir",
-            "--label",
-            "-v",
-            "-e",
-            "--network",
-        ],
-    );
+    let takes = [
+        "--image",
+        "--mem",
+        "--storage",
+        "--user",
+        "--workdir",
+        "--label",
+        "-v",
+        "-e",
+        "--network",
+    ];
+    let (given, rest) = self::options(options, &takes);
+    if !rest.is_empty() {
+        return Err(format!("unknown options {rest:?}"));
+    }
+    let mounts = values(&given, "-v");
     // As bottle-vm's room_for says it, for a machine with room for $FAKE_CLI_ROOM mounts.
     let room = std::env::var("FAKE_CLI_ROOM").ok();
-    if let Some(room) = room.and_then(|n| n.parse::<usize>().ok()) {
-        let mounts = values(&given, "-v").len();
-        if mounts > room {
-            return fail(&format!(
-                "{mounts} mount(s) and an image of 3 stage(s) make 20 devices, and a VM here has room \
-                 for 19: {} fewer mounts or stages",
-                mounts - room
-            ));
-        }
+    if let Some(room) = room.and_then(|n| n.parse::<usize>().ok())
+        && mounts.len() > room
+    {
+        return Err(format!(
+            "{} mount(s) and 3 disk(s) make 20 devices, and a VM here has room for 19: {} \
+             fewer mounts or disks",
+            mounts.len(),
+            mounts.len() - room
+        ));
     }
-    let network: Value = if values(&given, "--network") == ["-"] {
-        match taken::<Policy>("-", &stdin_text()) {
-            Ok(network) => network,
-            Err(code) => return code,
-        }
+    let network = if values(&given, "--network") == ["-"] {
+        serde_json::from_str::<Policy>(&stdin_text()).map_err(|e| e.to_string())?
     } else {
-        Value::Null
+        return Err("no --network -".into());
+    };
+    let one = |option: &str| values(&given, option).last().map(|v| v.to_string());
+    let pairs = |option: &str| -> BTreeMap<String, String> {
+        let given = values(&given, option).into_iter();
+        let split = given.map(|v| v.split_once('=').expect("NAME=VALUE"));
+        split.map(|(k, v)| (k.into(), v.into())).collect()
     };
     let mut state = State::open();
+    let asked = one("--image").unwrap_or_default();
+    let image = images(&state).into_iter().find(|i| i.name == asked);
+    let image = image.ok_or_else(|| format!("no image {asked}"))?;
     if state.machine(name).is_some() {
-        return fail(&format!("machine {name} already exists"));
+        return Err(format!("there's a machine {name} already"));
     }
-    let single = |option: &str| {
-        values(&given, option)
-            .first()
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null)
-    };
-    let pairs = |option: &str| -> Value {
-        values(&given, option)
-            .iter()
-            .filter_map(|p| p.split_once('='))
-            .map(|(k, v)| (k.to_string(), json!(v)))
-            .collect::<serde_json::Map<_, _>>()
-            .into()
-    };
+    let mut env = image.env.clone();
+    env.extend(pairs("-e"));
     state.value["machines"][name] = json!({
-        "state": "created", "image": single("--image"), "cpus": single("--cpus"), "mem": single("--mem"),
-        "storage": single("--storage"), "user": single("--user"), "workdir": single("--workdir"),
-        "labels": pairs("--label"), "mounts": values(&given, "-v"), "env": pairs("-e"),
-        "network": network, "started": 0, "sessions": {}, "exited": [],
+        "state": "created", "disks": image.disks, "run": image.run(), "mem": one("--mem"),
+        "storage": one("--storage"), "user": one("--user"), "workdir": one("--workdir"),
+        "labels": pairs("--label"), "mounts": mounts, "env": env, "network": network, "started": 0,
+        "sessions": {}, "exited": [],
     });
     state.save();
     // Its home, as an image gives it.
@@ -480,7 +594,7 @@ fn create(name: &str, rest: &[String]) -> ExitCode {
         r#"{"from": "the image"}"#,
     )
     .unwrap();
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// How paths in a machine are this machine's: each mount's target its source, its repos and home
@@ -913,7 +1027,7 @@ fn event(machine: &str, command: &[&str]) -> ExitCode {
         );
         let mut answering = Command::new(std::env::current_exe().unwrap());
         answering
-            .arg0("bottle-vm")
+            .arg0("bottle-runner")
             .args([ANSWER, &socket, machine, from])
             .args(answers.split('|'))
             .stdin(Stdio::null())
@@ -951,7 +1065,7 @@ fn answer(socket: &str, machine: &str, to: &str, texts: &[String]) {
     }
 }
 
-/// A PROXY protocol v2 header, as bottle-vm's router writes one for a flow from `machine`'s guest
+/// A PROXY protocol v2 header, as bottle-runner's router writes one for a flow from `machine`'s guest
 /// to messages.bottle.internal: its address and port, the name asked for, and the machine.
 fn proxy_header(machine: &str) -> Vec<u8> {
     let mut fields = Vec::new();
@@ -1034,7 +1148,7 @@ fn side(arg: &str) -> Result<(PathBuf, Option<(String, Paths)>), String> {
         if let Some(machine) = state.machine(name) {
             let machine = machine.clone();
             let paths = Paths::of(name, &machine);
-            // Relative, from its workdir, as bottle-vm's exec runs there.
+            // Relative, from its workdir, as bottle-runner's exec runs there.
             let workdir = machine["workdir"]
                 .as_str()
                 .unwrap_or("/")
@@ -1053,7 +1167,7 @@ fn side(arg: &str) -> Result<(PathBuf, Option<(String, Paths)>), String> {
     Ok((PathBuf::from(arg), None))
 }
 
-/// As bottle-vm's cp: into DST if it's a directory, else as DST; where it went said, NAME:PATH
+/// As bottle-runner's cp: into DST if it's a directory, else as DST; where it went said, NAME:PATH
 /// (absolute) if it's in a machine.
 fn copy(src: &str, dst: &str) -> ExitCode {
     let result = (|| -> Result<String, String> {

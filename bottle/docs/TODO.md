@@ -10,8 +10,8 @@
 - **Build a thread's and its sidecar's images in parallel.** Bottle makes the
   sidecar, building its image on its runner, and only then the thread's
   bottle, building its own. The builds don't depend on each other, so they
-  could run at once, with logins checked first since they can ask. Two builds
-  on the same runner would share the image's `.partial` in its store and race
-  `remove_stale` (bottle/src/builds.rs), so that wants a build lock per runner
-  first. Two builds would stream to one terminal, so prefix each line
+  could run at once, with logins checked first since they can ask. On
+  the same runner, both would build what they share (the base image, say), and
+  the second to finish would use the first's, so building what's shared first
+  saves that. Two builds would stream to one terminal, so prefix each line
   (`sidecar: `, `thread: `), or show one and log the other.

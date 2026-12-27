@@ -1,4 +1,4 @@
-//! The other repos a repo's threads work in (`bottle configure --git`), on the stand-in bottle-vm,
+//! The other repos a repo's threads work in (`bottle configure --git`), on the stand-in bottle-runner,
 //! whose machines' checkouts are real.
 
 mod harness;

@@ -54,10 +54,12 @@ bottle configure --feature claude
 bottle claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
 ```
 
-bottle-vm runs every bottle's VM, its *machine*. You reach it through bottle, as `bottle vm`.
+bottle-vm runs every bottle's VM, its *machine*. It's a library in bottle-runner, the program bottle
+runs where its machines are, which also [builds images](../bottle/README.md#bottle-runner). You reach
+it through bottle, as `bottle vm`.
 `bottle vm ls` lists this machine's machines (a thread's say which, as a label), and
-`bottle vm shell MACHINE` opens a shell in one. A runner's are its own bottle-vm's, which bottle
-runs there.
+`bottle vm shell MACHINE` opens a shell in one. A runner's are its own bottle-runner's, which
+bottle runs there.
 
 ## Prerequisites
 
@@ -66,22 +68,22 @@ runs there.
   (`rustup target add aarch64-unknown-linux-musl`), and Xcode's command line
   tools
 
-Bottle builds bottle-vm, which runs its VMs, from this repo (`cargo xtask
+Bottle builds bottle-runner, which runs its VMs, from this repo (`cargo xtask
 dist`, into `target/dist`) when it's missing or its sources have changed;
-`BOTTLE_VM` names another to use instead.
+`BOTTLE_RUNNER` names another to use instead.
 
-bottle-vm is built for Linux too, x86_64 and arm64, static, so it runs on any
+bottle-runner is built for Linux too, x86_64 and arm64, static, so it runs on any
 distribution: what [bottle](bottle/README.md#runners) copies to a runner, the
 other machines it makes bottles on, where it's all there is of bottle. Your
-Mac builds Linux's in a Linux VM of its own bottle-vm, whenever it builds its
-own (in a checkout, `bin/bottle-vm` does; the first time takes a while).
+Mac builds Linux's in a Linux VM of its own bottle-runner, whenever it builds its
+own (in a checkout, `bin/bottle` does; the first time takes a while).
 
 ## Commands
 
 bottle-vm's commands take this machine's machines, by their names. Bottles -- a machine with a
 repo, served its remotes, its features and credentials -- are [bottle](bottle/README.md)'s, one for
 each thread (and its sidecar), as are credentials, features, `bottle serve`, and runners: other
-machines, where bottle runs their bottle-vm over ssh.
+machines, where bottle runs their bottle-runner over ssh.
 
 | Command | |
 | --- | --- |
@@ -90,7 +92,7 @@ machines, where bottle runs their bottle-vm over ssh.
 | `bottle vm exec MACHINE` | Run one command in a machine |
 | `bottle vm cp SRC DST` | Copy into, out of, or between machines |
 | `bottle vm start` / `stop MACHINE` | Start or stop a machine |
-| `bottle vm create` / `configure` / `rename` / `delete MACHINE` | A machine itself, as bottle makes one |
+| `bottle vm create` / `configure` / `delete MACHINE` | A machine itself, as bottle makes one |
 
 <details>
 <summary><b>Full reference</b> — every command, its arguments and its rules.</summary>
@@ -180,16 +182,22 @@ the directory to empty it sooner. bottle-vm logs each request to a cached host
 in the machine's `boot.log` (`~/.bottle/vm/krun/machines/<machine>/boot.log`), and
 whether it was a `hit`, `stored`, or `passed` on.
 
-**apt's packages are kept too**, with nothing for a feature to name: bottle-vm
-knows Debian's repositories and those features declare, and keeps their
-packages (each repository's `.deb` files, whose names carry their versions;
+**apt's packages are kept too**, with nothing for a feature to name: bottle
+tells each machine's policy Debian's repositories and those features declare, and
+bottle-vm keeps their packages (each repository's `.deb` files, whose names carry their versions;
 never its indexes), for every image built and every bottle, whatever the
 server says about keeping them, since apt checks each against the signed
 index. Debian's are asked over plain http, which bottle-vm answers without
-terminating anything and fetches over https. An https repository at build
-time is answered behind a caching CA builds share (`bottle-builds`), which the
-build's apt step trusts for those hosts alone; a bottle trusts its machine's
-CA for them, as for any cached host.
+terminating anything and fetches over https. An https repository is
+answered behind the machine's CA, as any cached host is. A build's apt step
+trusts it for those hosts alone, and it isn't in the image.
+
+**Disks.** bottle-vm knows machines and disks, and nothing of images. A machine is
+made on any number of kept disks, stacked read-only under its own,
+or with its own starting as a copy of one. A machine's own disk can be made a kept one,
+with labels, and the machine is then gone. There are no commands for this. It's functions
+(`vm/cli/src/disks.rs`) that the image library calls, and what it builds on them is in
+[bottle's Images](../bottle/README.md#images).
 
 </details>
 
@@ -197,7 +205,7 @@ CA for them, as for any cached host.
 
 The tests are Rust's. `cargo test` runs those that need nothing but their own
 package, once libkrun's made (below). The rest run another package's program
-(the agent, bottle-vm, bottle, bottle's stand-ins), which cargo doesn't hand a
+(the agent, bottle-runner, bottle, bottle's stand-ins), which cargo doesn't hand a
 test; `cargo xtask test` builds those first and runs them all:
 
 ```sh
@@ -214,22 +222,22 @@ repo's patches, `xtask/libkrun/*.patch`, until upstream has them. The
 workspace takes it from `.libkrun`, which `cargo xtask libkrun` makes (a clone,
 the patches applied by `git am`), and makes again when the pin or a patch
 changes; cargo can't load the workspace before it's there. `cargo xtask dist`
-and `cargo xtask test` make it first, as do `bin/bottle-vm` and `bin/bottle`. A
+and `cargo xtask test` make it first, as does `bin/bottle`. A
 patch is worked on in `.libkrun`, a commit there, then written back with `git
 format-patch --zero-commit --no-signature -o ../xtask/libkrun v2.0.0`. Each
 patch is an upstream pull request's commit, ported to the release, its message
 naming the request: it goes when a release has it.
 
-`bin/bottle-vm` and `bin/bottle`, shell scripts, build bottle-vm from the
-checkout first when its sources have changed since it was (`libexec/bottle-vm-build`:
+`bin/bottle`, a shell script, builds bottle-runner from the
+checkout first when its sources have changed since it was (`libexec/bottle-runner-build`:
 a hash of their contents, `sha256sum`'s, against the one the last build left,
 then one `cargo xtask dist` for every distribution whose sources differ,
 which builds and copies only what's changed: this machine's and the ones
 runners take, on a Mac Linux's two, by one cargo in a Linux VM, and on Linux
 the other architecture's, by the same cargo as its own, with Debian's cross
-gcc), then run bottle-vm, or bottle with `BOTTLE_VM` naming it. `bin/bottle`
-builds bottle-cli too, the same way (`libexec/bottle-build`, its own sources' hash),
-and sets `BOTTLE_CLI`. Nothing else builds them: bottle runs `$BOTTLE_VM`, else
-`bottle-vm` on `PATH`, and `$BOTTLE_CLI`, else `bottle-cli` on `PATH`. bottle's tests,
-the suites that drive bottle-vm from bottle's side among them, are in
+gcc), then runs bottle with `BOTTLE_RUNNER` naming it. It
+builds bottle too, the same way (`libexec/bottle-build`, its own sources' hash).
+Nothing else builds them: bottle runs `$BOTTLE_RUNNER`, else the `bottle-runner` beside it, else
+the one on `PATH`. bottle's tests,
+the suites that drive bottle-runner from bottle's side among them, are in
 [bottle](bottle/README.md#development).

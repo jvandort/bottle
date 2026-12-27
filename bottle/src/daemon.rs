@@ -348,7 +348,7 @@ fn launch(restore: Restore, background: bool) -> Result<Child, String> {
         .map(|bind| Request::Bind(Box::new(bind)))
         .collect();
     let restore = serde_json::to_string(&restore).unwrap();
-    let mut command = Command::new(crate::bottle_vm::me());
+    let mut command = Command::new(crate::machines::me());
     command
         .args(["serve", "--control"])
         .arg(control())
@@ -361,7 +361,7 @@ fn launch(restore: Restore, background: bool) -> Result<Child, String> {
     command
         .env("BOTTLE_HOME", crate::home())
         .env("BOTTLE_FEATURES", crate::features::dir())
-        .env("BOTTLE_VM", crate::bottle_vm::binary())
+        .env("BOTTLE_RUNNER", crate::machines::binary())
         .stdin(Stdio::piped());
     if background {
         let log = crate::log::open(LOG).map_err(|e| format!("{}: {e}", log_path().display()))?;

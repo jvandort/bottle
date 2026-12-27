@@ -1,7 +1,7 @@
 #!/bin/sh
-# The dev shim: bottle from this checkout, with bottle-vm from it, each built first if its sources
-# have changed since it was (libexec/bottle-build; libexec/bottle-vm-build, with every runner's), unless
-# $BOTTLE_CLI or $BOTTLE_VM names one.
+# The dev shim: bottle from this checkout, with bottle-runner from it, each built first if its sources
+# have changed since it was (libexec/bottle-build; libexec/bottle-runner-build, with every runner's), unless
+# $BOTTLE_CLI or $BOTTLE_RUNNER names one.
 set -eu
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
 self=$0
@@ -10,9 +10,9 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 root=$(cd "$(dirname "$self")/.." && pwd)
-if [ -z "${BOTTLE_VM:-}" ]; then
-  "$root/libexec/bottle-vm-build"
-  export BOTTLE_VM="$root/target/dist/bottle-vm"
+if [ -z "${BOTTLE_RUNNER:-}" ]; then
+  "$root/libexec/bottle-runner-build"
+  export BOTTLE_RUNNER="$root/target/dist/bottle-runner"
 fi
 if [ -n "${BOTTLE_CLI:-}" ]; then
   exec "$BOTTLE_CLI" "$@"

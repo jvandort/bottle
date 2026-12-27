@@ -1,24 +1,23 @@
 //! bottle-vm's machines: bottles' VMs, kept: made once, started and stopped any number of times,
 //! their disks kept between. By name, each command's first argument:
 //!
-//!     bottle-vm create NAME --image IMAGE [--cpus N] [--mem MIB] [--storage GIB]
+//!     bottle-vm create NAME [--disk DISK]... [--cpus N] [--mem MIB] [--storage GIB]
 //!                       [-v SOURCE:TARGET[:ro|:rw]]... [-e NAME=VALUE]... [--user USER]
-//!                       [--workdir DIR] [--label NAME=VALUE]... [--network FILE|-]
+//!                       [--workdir DIR] [--label NAME=VALUE]...
+//!                       [--network FILE|-] [-- COMMAND [ARG]...]
 //!     bottle-vm start NAME [--net-direct]
 //!     bottle-vm stop NAME
 //!     bottle-vm status NAME [--json]
 //!     bottle-vm exec NAME [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
 //!     bottle-vm shell NAME
 //!     bottle-vm configure NAME --network FILE|-
-//!     bottle-vm rename NAME NEW
 //!     bottle-vm delete NAME [-f]
 //!     bottle-vm ls [--json]
-//!     bottle-vm info [--json]
+//!     bottle-vm info --json
 //!
-//! IMAGE is a tag in the store ($BOTTLE_VM_HOME/stages, see build.rs), or a stage's disk
-//! (as `image build` prints them, the last): the image is it and the stages below it; its
-//! environment is everything's in the machine, under -e's; and what it runs, its entrypoint and
-//! command, is started at each start. Mounts are read-only, unless one says :rw. A machine is a
+//! DISKs are what the machine is on, bottom first, each a kept disk's name (see disks.rs) or a path to
+//! one: read-only, stacked under the machine's own, where all it changes goes. COMMAND, if there's one, is started at each start, with what -e
+//! gives, as everything in the machine has. Mounts are read-only, unless one says :rw. A machine is a
 //! directory, $BOTTLE_VM_HOME/krun/machines/NAME: its config, its own disk (sparse, --storage GIB at
 //! most), and, while it runs, its pid, its agent's socket and its console's log. Started, it runs
 //! in the background, as `bottle-vm boot` ($BOTTLE_BOOT instead, a program taking boot's
@@ -27,13 +26,14 @@
 //! every connection decided by it, cached and routed hosts' TLS answered with its own caching CA,
 //! made for that policy's hosts as it starts. Without one, with --net-direct, every connection's
 //! allowed; otherwise, it has none. A machine is "created" until it's first started, then "running"
-//! or "stopped". --user and --workdir are who and where `exec` runs a command unless it says;
+//! or "stopped". Its hostname is its name. It has all of this
+//! machine's cores, unless --cpus says. --user and --workdir are who and where `exec` runs a command unless it says;
 //! labels are its creator's, shown by `ls`. `shell` is a login shell, the user's own ($SHELL, as
-//! the agent sets it from /etc/passwd), in a terminal; `shell` and `exec` start a stopped machine
+//! the agent sets it from /etc/passwd), in a terminal. `shell` and `exec` start a stopped machine
 //! that has its policy. `configure` gives a stopped machine another policy. `info` is this
 //! machine's: its memory and cores, what machines here can have, and its $BOTTLE_VM_HOME.
 
-use commands::{configure, create, delete, exec, rename, start, status};
+use commands::{configure, delete, exec, start, status};
 use lifecycle::Machine;
 use ls::ls;
 
@@ -50,12 +50,15 @@ mod commands;
 mod lifecycle;
 mod ls;
 
-pub use commands::{disks_in_use, info};
+pub use commands::{
+    Mount, New, delete_now, disks_in_use, give_up, info, info_of, logs_of, make, run, start_now,
+    unpack_from,
+};
+pub use ls::all;
 
-pub const USAGE: &str = "create NAME --image IMAGE [OPTION]... | start NAME [--net-direct] \
+pub const USAGE: &str = "create NAME [--disk DISK]... [OPTION]... [-- COMMAND [ARG]...] | start NAME [--net-direct] \
     | stop NAME | status NAME [--json] | exec NAME [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]... \
-    | shell NAME | configure NAME --network FILE|- | rename NAME NEW | delete NAME [-f] | ls [--json] \
-    | info [--json] | cp SRC DST (either NAME:PATH)";
+    | shell NAME | configure NAME --network FILE|- | delete NAME [-f] | ls [--json] | info --json | cp SRC DST (either NAME:PATH)";
 
 /// How long a stopped machine's VM gets to end, before it's killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -63,8 +66,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 /// What a machine is made with.
 #[derive(Debug, Serialize, Deserialize)]
 struct Config {
-    /// Its stage disks, bottom first.
-    image: Vec<PathBuf>,
+    /// The disks under its own, bottom first. (`image`: what it was called when bottle-vm had images.)
+    #[serde(rename = "image")]
+    disks: Vec<PathBuf>,
     cpus: u8,
     mem_mib: u32,
     storage_gib: u64,
@@ -74,7 +78,7 @@ struct Config {
     /// ...but for these targets', writable (-v SOURCE:TARGET:rw).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     writable: Vec<String>,
-    /// What its image runs, its entrypoint and command, from its top stage.
+    /// What's run at each start.
     #[serde(default)]
     run: Option<Vec<String>>,
     /// Who `exec` runs a command as, and where, unless it says.
@@ -85,6 +89,9 @@ struct Config {
     /// What its creator says of it, shown by `ls`.
     #[serde(default)]
     labels: std::collections::BTreeMap<String, String>,
+    /// Its hostname, if it isn't its name; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hostname: Option<String>,
 }
 
 /// A machine command (see the module's doc): `ls`, or one whose first argument is a machine's name.
@@ -100,31 +107,29 @@ pub fn main(command: &str, args: Vec<String>) -> ExitCode {
         Err(e) => return crate::usage_error(&e.to_string()),
     };
     done(match command {
-        "create" => create(&machine, rest),
+        "create" => New::given(rest).and_then(|new| make(name, new)),
         "start" => start(&machine, rest),
         "stop" if rest.is_empty() => machine.stop(),
         "status" => status(&machine, rest),
         "configure" => configure(&machine, rest),
-        "rename" => rename(&machine, rest),
         "delete" => delete(&machine, rest),
-        "exec" | "shell" => {
-            if let Err(e) = machine.up() {
-                return done(Err(e));
-            }
-            if command == "exec" {
-                return exec(&machine, rest.to_vec());
-            }
-            if !rest.is_empty() {
-                return crate::usage_error("shell takes a machine's name alone");
-            }
-            return exec(&machine, LOGIN.map(String::from).to_vec());
+        "shell" if !rest.is_empty() => {
+            return crate::usage_error("shell takes a machine's name alone");
         }
+        "shell" => match machine.up() {
+            Ok(()) => return exec(&machine, LOGIN.map(String::from).to_vec()),
+            failed => failed,
+        },
+        "exec" => match machine.up() {
+            Ok(()) => return exec(&machine, rest.to_vec()),
+            failed => failed,
+        },
         _ => return crate::usage_error(USAGE),
     })
 }
 
 /// What `shell` runs: a login shell, the user's own, in a terminal.
-pub const LOGIN: [&str; 5] = [
+const LOGIN: [&str; 5] = [
     "-t",
     "--",
     "/bin/sh",
@@ -142,7 +147,7 @@ fn done(result: io::Result<()>) -> ExitCode {
     }
 }
 
-fn other(message: impl Into<String>) -> io::Error {
+pub fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
@@ -156,8 +161,14 @@ pub fn is_machine(name: &str) -> bool {
     Machine::new(name).is_ok_and(|m| m.exists())
 }
 
-/// An image's disks, environment and what it runs (see image_of).
-type Image = (Vec<PathBuf>, Vec<(String, String)>, Option<Vec<String>>);
+/// Whether `name` can be a machine's name, or a disk's.
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
 
 #[cfg(test)]
 mod tests {

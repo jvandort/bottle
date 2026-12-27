@@ -6,7 +6,7 @@
 //! whatever parts exist, so it also cleans up a bottle that was left half-made.
 //!
 //! Each bottle has:
-//!   - a machine, <name> (see bottle_vm.rs), with each of its mounts' repos' objects mounted
+//!   - a machine, <name> (see machines.rs), with each of its mounts' repos' objects mounted
 //!     read-only, and the network policy it decides its connections by (network), which routes
 //!     some to bottle serve: its services (git: each mount's git remotes, at git.bottle.internal;
 //!     messages; the bottles running), ssh to bottles, and its credentials' hosts (see

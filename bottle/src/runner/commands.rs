@@ -56,7 +56,7 @@ pub fn main(
     match result {
         Ok(()) => ExitCode::SUCCESS,
         // As every bottle command fails (but `runner ssh`, which is ssh, and `on`, which is
-        // bottle-vm: theirs).
+        // bottle-runner: theirs).
         Err(e) => {
             eprintln!("bottle: error: {e}");
             ExitCode::from(1)
@@ -64,7 +64,7 @@ pub fn main(
     }
 }
 
-/// Checks a machine, copies bottle-vm there, and adds it as runner `name`.
+/// Checks a machine, copies bottle-runner there, and adds it as runner `name`.
 pub(super) fn add(name: &str, destination: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "local"

@@ -22,12 +22,7 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(super) fn new(name: &str) -> io::Result<Machine> {
-        let ok = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-            && !name.starts_with('.');
-        if !ok {
+        if !super::is_name(name) {
             return Err(other(format!(
                 "{name:?}: not a machine name (letters, digits, . _ -)"
             )));
@@ -186,21 +181,20 @@ impl Machine {
             })
             .arg(&socket)
             .arg(self.disk())
-            .args(&config.image)
+            .args(&config.disks)
             .args([
                 "--cpus",
                 &config.cpus.to_string(),
                 "--mem",
                 &config.mem_mib.to_string(),
             ])
-            .args([
-                "--size",
-                &config.storage_gib.to_string(),
-                "--hostname",
-                &self.name,
-            ])
+            .args(["--size", &config.storage_gib.to_string()])
             .arg("--console")
             .arg(self.dir.join("console.log"));
+        let hostname = config.hostname.as_deref().unwrap_or(&self.name);
+        if !hostname.is_empty() {
+            boot.args(["--hostname", hostname]);
+        }
         for (name, value) in &config.env {
             boot.arg("--env").arg(format!("{name}={value}"));
         }

@@ -1,6 +1,6 @@
 //! `bottle-cli runner` and `on`, end to end, out of a VM and without root: ssh is a stand-in that
 //! runs each command here, in a home of the runner's own, and makes a forward (-R) a symlink; the
-//! runner's bottle-vm is this workspace's, copied there as from a distribution; a machine's boot
+//! runner's bottle-runner is this workspace's, copied there as from a distribution; a machine's boot
 //! is a stand-in running bottle-agent on the machine's socket, so exec reaches it.
 //!
 //! Linux only: the stand-in runner runs bottle-agent here, and bottle-agent is Linux's.
@@ -48,21 +48,16 @@ impl Fixture {
             .status()
             .unwrap();
         fs::write(dir.join("kvm"), "").unwrap();
-        // The runner's distribution, for its architecture: this workspace's bottle-vm.
+        // The runner's distribution, for its architecture: this workspace's bottle-runner.
         let arch =
             String::from_utf8(Command::new("uname").arg("-m").output().unwrap().stdout).unwrap();
         let dist = dir.join(format!("dists/dist-{}-unknown-linux-musl", arch.trim()));
         fs::create_dir_all(&dist).unwrap();
-        fs::copy(built("bottle-vm"), dist.join("bottle-vm")).unwrap();
+        fs::copy(built("bottle-runner"), dist.join("bottle-runner")).unwrap();
         manifest(&dist);
-        // An image: a store's stage, of nothing, which the stand-in boot never mounts.
+        // A disk, of nothing, which the stand-in boot never mounts.
         fs::create_dir_all(dir.join("store")).unwrap();
         fs::write(dir.join("store/s.ext4"), "").unwrap();
-        fs::write(
-            dir.join("store/s.json"),
-            r#"{"lowers":[],"env":{},"entrypoint":null,"cmd":null,"labels":{}}"#,
-        )
-        .unwrap();
         Fixture { dir }
     }
 
@@ -129,18 +124,18 @@ impl Drop for Fixture {
 
 /// A program of bottle's, as `cargo xtask test` built it: run, as bottle runs bottle's code.
 fn built(program: &str) -> PathBuf {
-    harness::given(if program == "bottle-vm" {
-        "XTASK_BOTTLE_VM"
+    harness::given(if program == "bottle-runner" {
+        "XTASK_BOTTLE_RUNNER"
     } else {
         "XTASK_BOTTLE_AGENT"
     })
 }
 
 #[test]
-fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_vm_does() {
+fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_runner_does() {
     let f = Fixture::new("r");
     f.ok(&["runner", "add", "box", "--ssh", "box"]);
-    assert!(f.there().join(".bottle/dist/bottle-vm").exists());
+    assert!(f.there().join(".bottle/dist/bottle-runner").exists());
     assert_eq!(
         f.ok(&["runner", "ls"]),
         "RUNNER  SSH  STATE     BOTTLES  LEFT\nbox     box  attached  -        -\n"
@@ -205,14 +200,14 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_vm_does() {
     );
 
     // Its machines, by their names there.
-    let image = f.dir.join("store/s.ext4").display().to_string();
+    let disk = f.dir.join("store/s.ext4").display().to_string();
     f.ok(&[
         "on",
         "box",
         "create",
         "m",
-        "--image",
-        &image,
+        "--disk",
+        &disk,
         "--storage",
         "1",
     ]);
@@ -226,8 +221,24 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_vm_does() {
     assert!(!failed.status.success());
     assert!(
         String::from_utf8_lossy(&failed.stderr).contains("bottle-vm: "),
-        "bottle-vm's failure, not an unreachable runner"
+        "bottle-runner's failure, not an unreachable runner"
     );
+    // What's made there is asked for over the same way.
+    assert_eq!(f.ok(&["on", "box", "images", "--json"]), "[]\n");
+    let mut making = f
+        .command(&["on", "box", "image", "build"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = making.stdin.take().unwrap();
+    let build = serde_json::json!({"tag": "t", "recipe": {"on": {"image": "gone"}, "steps": []}});
+    stdin.write_all(format!("{build}\n").as_bytes()).unwrap();
+    let made = making.wait_with_output().unwrap();
+    drop(stdin);
+    assert_eq!(made.status.code(), Some(255));
+    let said = String::from_utf8_lossy(&made.stderr);
+    assert!(said.contains("bottle-runner: no image gone"), "{said}");
 
     // Detached while it runs, with no one to ask: nothing's stopped, and it stays attached.
     let refused = f.cli(&["runner", "detach", "box"]);
@@ -254,7 +265,7 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_vm_does() {
     );
     assert!(!f.ok(&["runner", "ls"]).contains("detached"));
 
-    // Anything asked brings the runner's bottle-vm up to date first: an older one may not know
+    // Anything asked brings the runner's bottle-runner up to date first: an older one may not know
     // the command.
     fs::write(dist.join("kernel"), "a newer kernel").unwrap();
     manifest(&dist);
@@ -324,49 +335,32 @@ fn a_forward_makes_sockets_here_reachable_there_until_its_stopped() {
     assert!(said.contains("forwarding to box"), "{said}");
 }
 
+/// What a build sends there, it sends on a command's stdin.
 #[test]
-fn a_build_sends_its_context_with_the_recipe_and_builds_there() {
+fn what_a_command_there_reads_is_sent_to_it_and_its_failure_comes_back() {
     let f = Fixture::new("b");
-    // The runner's bottle-vm, for this: says what the build it was given mounts.
+    // The runner's bottle-runner, for this: says what it was given.
     let dist = f.dist();
     fs::write(
-        dist.join("bottle-vm"),
-        "#!/bin/sh\ncase \"$1 $2\" in\n  \"image build\") echo \"built from $(cat \"$(dirname \"$3\")/context/install.sh\")\" >&2; exit 1 ;;\n  *) echo '{}' ;;\nesac\n",
+        dist.join("bottle-runner"),
+        "#!/bin/sh\ncase \"$1\" in\n  unpack) echo \"unpacked $(cat) in $3\" >&2; exit 3 ;;\n  *) echo '{}' ;;\nesac\n",
     )
     .unwrap();
     manifest(&dist);
     f.ok(&["runner", "add", "box", "--ssh", "box"]);
-    let context = f.dir.join("context");
-    fs::create_dir_all(&context).unwrap();
-    fs::write(context.join("install.sh"), "the context's install.sh").unwrap();
-    let recipe = f.dir.join("recipe.json");
-    fs::write(
-        &recipe,
-        format!(
-            r#"{{"pull": "debian", "mount": {{"source": "{}", "target": "/run/b"}}, "steps": []}}"#,
-            context.display()
-        ),
-    )
-    .unwrap();
-    let network = f.dir.join("network.json");
-    fs::write(&network, r#"{"cache": []}"#).unwrap();
-    let built = f.cli(&[
-        "on",
-        "box",
-        "image",
-        "build",
-        recipe.to_str().unwrap(),
-        "--tag",
-        "t",
-        "--network",
-        network.to_str().unwrap(),
-    ]);
-    assert!(!built.status.success());
-    let said = String::from_utf8_lossy(&built.stderr);
-    assert!(
-        said.contains("built from the context's install.sh"),
-        "{said}"
-    );
+    let mut unpack = f
+        .command(&["on", "box", "unpack", "m", "/run/a dir"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = unpack.stdin.take().unwrap();
+    stdin.write_all(b"the tar").unwrap();
+    drop(stdin);
+    let out = unpack.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("unpacked the tar in /run/a dir"), "{said}");
 }
 
 #[test]

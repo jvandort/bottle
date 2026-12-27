@@ -125,7 +125,7 @@ fn usage() -> ExitCode {
         "usage: bottle-agent [init [--lower DISK]... --upper DISK [--hostname NAME] [--config FILE]]"
     );
     eprintln!("                    --vsock PORT | --unix PATH");
-    eprintln!("       bottle-agent unpack DIR [--oci]");
+    eprintln!("       bottle-agent unpack DIR");
     ExitCode::from(2)
 }
 

@@ -1,10 +1,10 @@
 //! What bottle's user-facing tests share: bottle, run as a person runs it, in a directory of its
-//! own, against stand-ins for what it runs (bottle-standin: bottle-vm, curl, ssh, macOS's `security`),
+//! own, against stand-ins for what it runs (bottle-standin: bottle-runner, curl, ssh, macOS's `security`),
 //! and the files bottle keeps, read as they are, without bottle's own code.
 //!
 //! Each test's [`Bottle`] has its own temporary directory with a repo in it to work in, its own
 //! BOTTLE_HOME (so its own bottle serve, stopped when it's dropped), git's config isolated from the
-//! user's, a bottle-vm whose machines are directories there, an empty Keychain, and no Obsidian.
+//! user's, a bottle-runner whose machines are directories there, an empty Keychain, and no Obsidian.
 #![allow(dead_code)]
 
 use std::fs;
@@ -160,7 +160,7 @@ pub struct Bottle {
     pub home: PathBuf,
     /// The repo it works in, made with one commit on main.
     pub repo: PathBuf,
-    /// The stand-in bottle-vm's state, for this machine.
+    /// The stand-in bottle-runner's state, for this machine.
     pub cli_state: PathBuf,
     pub env: Vec<(String, String)>,
 }
@@ -177,7 +177,7 @@ impl Bottle {
         let tmp = made.canonicalize().unwrap();
         let bin = tmp.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        for name in ["bottle-vm", "curl", "security"] {
+        for name in ["bottle-runner", "curl", "security"] {
             std::os::unix::fs::symlink(standin(), bin.join(name)).unwrap();
         }
         let home = tmp.join("bottle-home");
@@ -185,7 +185,7 @@ impl Bottle {
         let s = |p: &Path| p.display().to_string();
         let env = vec![
             ("BOTTLE_HOME", s(&home)),
-            ("BOTTLE_VM", s(&bin.join("bottle-vm"))),
+            ("BOTTLE_RUNNER", s(&bin.join("bottle-runner"))),
             ("FAKE_CLI_STATE", s(&cli_state)),
             ("BOTTLE_VM_HOME", s(&tmp.join("bottle-home"))),
             (
@@ -448,11 +448,16 @@ impl Bottle {
         format!("{}-{thread}", self.key())
     }
 
-    /// The stand-in bottle-vm's state, here.
+    /// The stand-in bottle-runner's state, here.
     pub fn cli(&self) -> Value {
         read_json(&self.cli_state).unwrap_or_else(
-            || json!({"machines": {}, "images": [], "calls": [], "execs": [], "builds": []}),
+            || json!({"machines": {}, "disks": [], "calls": [], "execs": [], "builds": []}),
         )
+    }
+
+    /// The images here, oldest first (see images_in).
+    pub fn images(&self) -> Vec<Value> {
+        images_in(&self.cli())
     }
 
     pub fn set_cli(&self, state: &Value) {
@@ -464,7 +469,7 @@ impl Bottle {
         self.cli()["machines"][self.bottle_name(thread)].clone()
     }
 
-    /// Change a thread's machine, here, as if bottle-vm had.
+    /// Change a thread's machine, here, as if bottle-runner had.
     pub fn set_machine(&self, thread: &str, fields: Value) {
         let mut state = self.cli();
         let machine = &mut state["machines"][self.bottle_name(thread)];
@@ -499,7 +504,7 @@ impl Bottle {
             .collect()
     }
 
-    /// bottle-vm's calls here of `command`, each its arguments.
+    /// bottle-runner's calls here of `command`, each its arguments.
     pub fn calls(&self, command: &str) -> Vec<Vec<String>> {
         self.cli()["calls"]
             .as_array()
@@ -584,7 +589,7 @@ impl Bottle {
     }
 
     /// A runner added, `name`: ssh to it the stand-in, running "there" here, in a home of its own,
-    /// and the bottle-vm bottle copies there the stand-in, with a state of its own.
+    /// and the bottle-runner bottle copies there the stand-in, with a state of its own.
     pub fn add_runner(&mut self, name: &str) -> Runner {
         let short = self.tmp.join("runner");
         if !short.exists() {
@@ -602,18 +607,18 @@ impl Bottle {
             fs::create_dir_all(&dist).unwrap();
             // Each runner's own state: its home is $HOME there.
             fs::create_dir_all(short.join("bin")).unwrap();
-            std::os::unix::fs::symlink(standin(), short.join("bin").join("bottle-vm")).unwrap();
+            std::os::unix::fs::symlink(standin(), short.join("bin").join("bottle-runner")).unwrap();
             fs::write(
-                dist.join("bottle-vm"),
+                dist.join("bottle-runner"),
                 format!(
                     "#!/bin/sh\nFAKE_CLI_STATE=\"$HOME/.standin/state.json\" exec {} \"$@\"\n",
-                    short.join("bin").join("bottle-vm").display()
+                    short.join("bin").join("bottle-runner").display()
                 ),
             )
             .unwrap();
             Command::new("chmod")
                 .arg("+x")
-                .arg(dist.join("bottle-vm"))
+                .arg(dist.join("bottle-runner"))
                 .status()
                 .unwrap();
             manifest(&dist);
@@ -648,6 +653,26 @@ impl Drop for Bottle {
     }
 }
 
+/// The images in a stand-in bottle-runner's `state`: each one's tag, disks (bottom first), and labels, as
+/// its disk's label has them. Not those that were pulled, which have no tag.
+pub fn images_in(state: &Value) -> Vec<Value> {
+    let disks = state["disks"].as_array().unwrap();
+    disks
+        .iter()
+        .filter_map(|d| {
+            let kept = d["labels"]["bottle.image"].as_str()?;
+            let kept: Value = serde_json::from_str(kept).unwrap();
+            let mut on = kept["lowers"].as_array().unwrap().clone();
+            on.push(d["name"].clone());
+            Some(
+                json!({"tag": kept["tag"], "disks": on, "labels": kept["labels"],
+                        "env": kept["env"]}),
+            )
+        })
+        .filter(|i| i["tag"] != "")
+        .collect()
+}
+
 /// A runner added by a test: its home there, and the file whose presence turns every runner off.
 pub struct Runner {
     pub home: PathBuf,
@@ -660,10 +685,10 @@ impl Runner {
         self.home.join(".standin").join("state.json")
     }
 
-    /// Its stand-in bottle-vm's state.
+    /// Its stand-in bottle-runner's state.
     pub fn cli(&self) -> Value {
         read_json(&self.state_path()).unwrap_or_else(
-            || json!({"machines": {}, "images": [], "calls": [], "execs": [], "builds": []}),
+            || json!({"machines": {}, "disks": [], "calls": [], "execs": [], "builds": []}),
         )
     }
 
@@ -866,7 +891,7 @@ impl Bottle {
 }
 
 impl Runner {
-    /// Its stand-in bottle-vm's calls of `command`, each its arguments.
+    /// Its stand-in bottle-runner's calls of `command`, each its arguments.
     pub fn calls(&self, command: &str) -> Vec<Vec<String>> {
         self.cli()["calls"]
             .as_array()
@@ -951,7 +976,7 @@ impl Bottle {
 }
 
 /// A TCP server on 127.0.0.1 standing in for a bottle's machine: each connection carried to bottle
-/// serve's socket at `socket` as bottle-vm carries one the machine routes there, after a PROXY
+/// serve's socket at `socket` as bottle-runner carries one the machine routes there, after a PROXY
 /// header saying it was to git.bottle.internal (at 192.0.2.1:80) from `machine`. Its port.
 pub fn bridge(socket: PathBuf, machine: String) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -983,7 +1008,7 @@ fn carry(client: std::net::TcpStream, socket: &Path, machine: &str) {
     let _ = up.join();
 }
 
-/// A PROXY protocol v2 header, as bottle-vm writes one: to git.bottle.internal, from `machine`.
+/// A PROXY protocol v2 header, as bottle-runner writes one: to git.bottle.internal, from `machine`.
 pub fn proxy_header(machine: &str) -> Vec<u8> {
     header(
         [192, 0, 2, 1],
@@ -994,19 +1019,19 @@ pub fn proxy_header(machine: &str) -> Vec<u8> {
     )
 }
 
-/// The bottle-vm the tests with real VMs run: this checkout's distribution, as `cargo xtask test
+/// The bottle-runner the tests with real VMs run: this checkout's distribution, as `cargo xtask test
 /// --vm` built it. None, said why, without --vm, or but on a Mac: they boot VMs, and the first build
 /// takes minutes.
-pub fn real_bottle_vm() -> Option<PathBuf> {
+pub fn real_bottle_runner() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
-        eprintln!("skipped: boots VMs, which a Mac's bottle-vm does");
+        eprintln!("skipped: boots VMs, which a Mac's bottle-runner does");
         return None;
     }
-    if std::env::var_os("XTASK_VM_BOTTLE_VM").is_none() {
+    if std::env::var_os("XTASK_VM_BOTTLE_RUNNER").is_none() {
         eprintln!("skipped: boots VMs; run with `cargo xtask test --vm`");
         return None;
     }
-    Some(given("XTASK_VM_BOTTLE_VM"))
+    Some(given("XTASK_VM_BOTTLE_RUNNER"))
 }
 
 /// The screen `out` leaves, as on_terminal's 24 by 80 terminal shows it: a row each. ratatui

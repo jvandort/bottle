@@ -6,7 +6,7 @@
 //!                     [--mount SOURCE:TARGET]...
 //!                     [--network FILE | --net-direct] [--ca NAME]
 //!
-//! DISKs are the bottle's stage disks, bottom first, as `bottle-vm disk` prints them; UPPER is its
+//! DISKs are the disks under the bottle's own, bottom first; UPPER is its
 //! own, read-write, made (--size GIB, sparse) if it isn't there. SOCKET is where the agent is
 //! reached, for `bottle-vm exec`. Everything run in it gets --env's variables; each --mount is a
 //! host directory, read-only at TARGET (virtio-fs). With --network, the bottle has a network,
@@ -133,7 +133,7 @@ pub enum Net {
 }
 
 impl Net {
-    /// The network options of `boot`, `start` and `image build`, taken from `arg` and what
+    /// The network options of `boot` and `start`, taken from `arg` and what
     /// follows it, if they're one: Some(Ok(())) if taken.
     pub fn take(
         &mut self,
@@ -254,18 +254,18 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
 /// libkrun 1 gave every VM of its own.
 const KRUN_DEVICES: usize = 3;
 
-/// Refused if a VM with `mounts` and `disks` stage disks has more devices than libkrun has
+/// Refused if a VM with `mounts` and `disks` under its own has more devices than libkrun has
 /// interrupt lines for: each virtio device has one of its own, from IRQ_BASE to IRQ_MAX, and
 /// libkrun fails to start a VM it has run out for. On x86_64 that's 19 (5 to 23, of the IOAPIC's
 /// 24); on arm64, 128. bottle reads how many fewer from what this says (bottles/create.rs).
 pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
-    // Ours, as boot adds them: the vsock, the root, each mount, each stage disk, the machine's own.
+    // Ours, as boot adds them: the vsock, the root, each mount, each disk under the machine's own, and that.
     let devices = KRUN_DEVICES + 1 + 1 + mounts + disks + 1;
     let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
     if devices > lines {
         return Err(io::Error::other(format!(
-            "{mounts} mount(s) and an image of {disks} stage(s) make {devices} devices, and a VM \
-             here has room for {lines}: {} fewer mounts or stages",
+            "{mounts} mount(s) and {disks} disk(s) make {devices} devices, and a VM here has room \
+             for {lines}: {} fewer mounts or disks",
             devices - lines
         )));
     }
@@ -464,10 +464,10 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
         devices.add(mount.map_err(krun::error("adding a mount"))?);
     }
     for (i, disk) in disks.iter().enumerate() {
-        let mut stage = BlockDevice::new(&format!("s{i}"), disk, DiskFormat::Raw)
-            .map_err(krun::error("adding a stage disk"))?;
-        stage.set_read_only(true);
-        devices.add(stage);
+        let mut lower = BlockDevice::new(&format!("s{i}"), disk, DiskFormat::Raw)
+            .map_err(krun::error("adding a disk"))?;
+        lower.set_read_only(true);
+        devices.add(lower);
     }
     devices.add(
         BlockDevice::new("rw", &upper, DiskFormat::Raw)
@@ -524,18 +524,19 @@ fn net_socket_beside(socket: &Path) -> PathBuf {
     env::temp_dir().join(format!("bottle-net-{}.sock", std::process::id()))
 }
 
+/// What's in the file `arg` names, or stdin for `-`.
+pub fn given(arg: &str) -> io::Result<Vec<u8>> {
+    if arg != "-" {
+        return fs::read(arg).map_err(|e| io::Error::other(format!("{arg}: {e}")));
+    }
+    let mut read = Vec::new();
+    io::Read::read_to_end(&mut io::stdin(), &mut read)?;
+    Ok(read)
+}
+
 /// A machine's network policy as given: a file's, or stdin's for `-`; refused unless it's one.
-pub fn policy_given(arg: &str) -> io::Result<Vec<u8>> {
-    let json = if arg == "-" {
-        let mut json = Vec::new();
-        io::Read::read_to_end(&mut io::stdin(), &mut json)?;
-        json
-    } else {
-        fs::read(arg).map_err(|e| io::Error::other(format!("{arg}: {e}")))?
-    };
-    serde_json::from_slice::<bottle_net::policy::Policy>(&json)
-        .map_err(|e| io::Error::other(format!("{arg}: {e}")))?;
-    Ok(json)
+pub fn policy_given(arg: &str) -> io::Result<bottle_net::policy::Policy> {
+    serde_json::from_slice(&given(arg)?).map_err(|e| io::Error::other(format!("{arg}: {e}")))
 }
 
 /// A machine's network policy, as a file has it (see bottle-net's policy).
@@ -586,12 +587,12 @@ mod tests {
     #[test]
     fn a_vm_has_room_for_as_many_devices_as_libkrun_has_lines() {
         let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
-        // Six of its own, and three stages (an image of bottle's), leave the rest for mounts.
+        // Six of its own, and three disks (an image of bottle's), leave the rest for mounts.
         let mounts = lines - 6 - 3;
         assert!(room_for(mounts, 3).is_ok());
         let refused = room_for(mounts + 1, 3).unwrap_err().to_string();
         assert!(
-            refused.contains(&format!("room for {lines}: 1 fewer mounts or stages")),
+            refused.contains(&format!("room for {lines}: 1 fewer mounts or disks")),
             "{refused}"
         );
         if cfg!(target_arch = "x86_64") {

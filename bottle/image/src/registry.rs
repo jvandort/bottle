@@ -1,9 +1,9 @@
 //! Images from a registry, by curl (the system's, with the system's trust, proxies and all): a
-//! reference resolved to the manifest for this machine's architecture, its config, and each layer
+//! reference resolved to the manifest for an architecture, its config, and each layer
 //! as a stream, straight from the registry, stored nowhere (import checks it as it reads).
 //!
-//! Manifests and configs are kept by digest, in the store's `registry/`: a reference by digest
-//! (`name@sha256:...`) whose stage is made already asks the registry nothing. A tag is asked
+//! Manifests and configs are kept by digest: a reference by digest (`name@sha256:...`) whose image
+//! is imported already asks the registry nothing. A tag is asked
 //! about each time: it's the registry that says what it's now.
 //!
 //! Tokens are as registries hand them out to anyone (Docker Hub's, for its public images): no
@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Deserialize;
 
@@ -119,8 +120,8 @@ impl Registry {
         }
     }
 
-    /// The image the reference is, for this machine's architecture.
-    pub fn image(&mut self) -> io::Result<Image> {
+    /// The image the reference is, for `arch`, as Rust names it.
+    pub fn image(&mut self, arch: &str) -> io::Result<Image> {
         let reference = self.reference.reference.clone();
         let accept: Vec<&str> = INDEX_TYPES.iter().chain(&MANIFEST_TYPES).copied().collect();
         let (top, media_type) = match self.reference.by_digest().map(String::from) {
@@ -128,7 +129,7 @@ impl Registry {
             None => self.fetch_document(&reference, &accept, None)?,
         };
         let manifest = if INDEX_TYPES.contains(&media_type.as_str()) {
-            let digest = platform_manifest(&top)?;
+            let digest = platform_manifest(&top, arch)?;
             self.document(&digest, &MANIFEST_TYPES)?.0
         } else {
             top
@@ -227,7 +228,12 @@ impl Registry {
     }
 
     fn fetch_once(&self, url: &str, headers: &[String]) -> io::Result<Fetched> {
-        let dir = std::env::temp_dir().join(format!("bottle-pull-{}", std::process::id()));
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bottle-pull-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir_all(&dir)?;
         let header_file = dir.join("headers");
         let mut args = vec!["-D".to_string(), header_file.display().to_string()];
@@ -254,7 +260,7 @@ impl Registry {
             .iter()
             .find(|(k, _)| k == "realm")
             .map(|(_, v)| v.clone())
-            .ok_or_else(|| other("a challenge without a realm".into()))?;
+            .ok_or_else(|| other("a challenge without a realm"))?;
         let query: Vec<String> = params
             .iter()
             .filter(|(k, _)| k != "realm")
@@ -388,8 +394,8 @@ struct Digested {
     digest: String,
 }
 
-/// The manifest, in an index, for this machine's architecture, on Linux.
-fn platform_manifest(index: &[u8]) -> io::Result<String> {
+/// The manifest, in an index, for `arch`, as Rust names it, on Linux.
+fn platform_manifest(index: &[u8], arch: &str) -> io::Result<String> {
     #[derive(Deserialize)]
     struct Index {
         manifests: Vec<Entry>,
@@ -404,7 +410,7 @@ fn platform_manifest(index: &[u8]) -> io::Result<String> {
         os: String,
         architecture: String,
     }
-    let arch = match std::env::consts::ARCH {
+    let arch = match arch {
         "aarch64" => "arm64",
         "x86_64" => "amd64",
         other => other,
@@ -540,12 +546,9 @@ mod tests {
             {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
             {"digest": "sha256:att", "platform": {"os": "unknown", "architecture": "unknown"}}
         ]}"#;
-        let want = if std::env::consts::ARCH == "aarch64" {
-            "sha256:arm"
-        } else {
-            "sha256:amd"
-        };
-        assert_eq!(platform_manifest(index).unwrap(), want);
+        assert_eq!(platform_manifest(index, "aarch64").unwrap(), "sha256:arm");
+        assert_eq!(platform_manifest(index, "x86_64").unwrap(), "sha256:amd");
+        assert!(platform_manifest(index, "riscv64").is_err());
     }
 
     #[test]

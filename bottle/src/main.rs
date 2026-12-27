@@ -4,18 +4,17 @@
 //!
 //! Beside the commands a person types (`bottle --help`), it's its own helper, as bottle runs it:
 //!
-//!     bottle on [--connect-timeout SECONDS] NAME COMMAND [ARG]...   (bottle-vm on a runner)
+//!     bottle on [--connect-timeout SECONDS] NAME COMMAND [ARG]...   (bottle-runner on a runner)
 //!     bottle serve --control PATH --service NAME=PATH... [--restore]   (bottle serve itself)
 //!     bottle hook pre-receive|post-receive   (git's, for a push bottle serve takes)
 //!
-//! It runs the VM side's code (vm/) only by running bottle-vm: here ($BOTTLE_VM, else bottle-vm on PATH),
+//! It runs the VM side's code (vm/) only by running bottle-runner: here ($BOTTLE_RUNNER, else bottle-runner on PATH),
 //! for the distributions beside it, and on a runner, over ssh. Its state is in bottle's home,
 //! $BOTTLE_HOME, else ~/.bottle. Its own failures say why on stderr, a line starting `bottle: error: `.
 
 mod activity;
 mod advice;
 mod auth;
-mod bottle_vm;
 mod bottles;
 mod broker;
 mod builds;
@@ -31,6 +30,7 @@ mod images;
 mod interrupt;
 mod lanes;
 mod log;
+mod machines;
 mod migrate;
 mod notes;
 mod notes_menu;
@@ -61,7 +61,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// What this program exits when it fails, as bottle-vm does.
+/// What this program exits when it fails, as bottle-runner does.
 const FAILED: u8 = 255;
 
 fn main() -> ExitCode {

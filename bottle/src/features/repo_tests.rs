@@ -213,10 +213,10 @@ fn it_needs_no_install_sh_when_apt_does_all_it_needs() {
     let into = Dir::new();
     let feature = found.extract(into.path(), ID).unwrap();
     let repos = [(feature, &found)];
-    let recipe = images::image_with(&[], &repos).unwrap();
+    let recipe = images::image_with("the-packages", &[], &repos).unwrap();
     // Nothing's run in its directory.
     assert_eq!(recipe.steps, []);
-    let recipe = images::packages_with(&[], &repos).unwrap();
+    let recipe = images::packages_with("the-base", &[], &repos).unwrap();
     let steps = serde_json::to_value(&recipe.steps).unwrap();
     assert!(
         steps[0]["run"][2].as_str().unwrap().contains(" jq"),
@@ -327,11 +327,11 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
         "localhost/bottle/base:with-repo-bottle-ab12"
     );
     let repos = [(feature, &found)];
-    let recipe = images::image_with(&features, &repos).unwrap();
+    let recipe = images::image_with("the-packages", &features, &repos).unwrap();
     assert_eq!(recipe.labels[images::FEATURES_LABEL], "cc rust");
     assert_eq!(recipe.labels[images::REPO_LABEL], "r-1234");
     assert_eq!(recipe.labels[images::REPO_FEATURE_LABEL], found.tree);
-    let packages = images::packages_with(&features, &repos).unwrap();
+    let packages = images::packages_with("the-base", &features, &repos).unwrap();
     assert_eq!(packages.labels, recipe.labels);
     let steps = serde_json::to_value(&packages.steps).unwrap();
     let script = steps[0]["run"][2].as_str().unwrap();

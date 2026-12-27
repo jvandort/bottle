@@ -147,8 +147,8 @@ fn image(specs: &[&str]) -> Value {
         (
             images::image_tag(&features, &[]),
             images::inputs_hash(&features).unwrap(),
-            images::image_with(&features, &[]).unwrap(),
-            Some(images::packages_with(&features, &[]).unwrap()),
+            images::image_with("the-packages", &features, &[]).unwrap(),
+            Some(images::packages_with("the-base", &features, &[]).unwrap()),
         )
     };
     json!({"tag": tag, "inputs": inputs, "recipe": recipe, "packages": packages})
@@ -665,7 +665,7 @@ fn an_install_sh_is_only_for_what_needs_one() {
     assert!(load_json("a").is_ok());
     // Its packages, and nothing run in its directory.
     let recipe = image(&["a"])["recipe"].clone();
-    assert_eq!(recipe.get("steps"), None, "{recipe}");
+    assert_eq!(recipe["steps"], json!([]));
 }
 
 #[test]
@@ -1504,13 +1504,13 @@ fn a_recipe() {
     f.feature("jvm", json!({"dependsOn": {"tools": {}}, "options": {"version": {"type": "string", "default": "21"}},
                             "containerEnv": {"JAVA_HOME": "/opt/jdk", "JDK": "21"}}));
     let recipe = image(&["jvm"])["recipe"].clone();
-    assert_eq!(recipe["from"], "localhost/bottle/packages:with-jvm.tools");
+    assert_eq!(recipe["on"], json!({"image": "the-packages"}));
     assert_eq!(recipe["labels"], json!({"bottle.features": "jvm tools"}));
     let steps = recipe["steps"].as_array().unwrap();
     let [trust, tools, editor, _, jvm, java_env, mirror, distrust] = &steps[..] else {
         panic!("{steps:?}")
     };
-    // Each install.sh where it is, in the features directory mounted for the build: tools first.
+    // Each install.sh where it is, in the features directory the build is given: tools first.
     assert_eq!(
         (&tools["cwd"], &jvm["cwd"]),
         (
@@ -1519,10 +1519,12 @@ fn a_recipe() {
         )
     );
     // The builds' caching CA is trusted once, before them all, and no longer after.
-    assert_eq!(trust["env"][images::BUILD_CA], "");
     let script = |step: &Value| step["run"][2].as_str().unwrap().to_string();
     let file = "/usr/local/share/ca-certificates/bottle-build-cache.crt";
-    assert!(script(trust).contains(&format!("> {file}")), "{trust}");
+    assert!(
+        script(trust).contains(&format!("cp /run/bottle/ca.crt {file}")),
+        "{trust}"
+    );
     assert!(
         script(distrust).contains(&format!("trusted={file}"))
             && script(distrust).contains("rm \"$trusted\""),
@@ -1608,7 +1610,7 @@ fn one_step_first_every_repository_then_every_package_once() {
         json!({"dependsOn": {"tools": {}}}),
     );
     let built = image(&["claude"]);
-    assert_eq!(built["packages"]["from"], "localhost/bottle/base:latest");
+    assert_eq!(built["packages"]["on"], json!({"image": "the-base"}));
     let steps = built["packages"]["steps"].as_array().unwrap();
     let [apt_step, record] = &steps[..] else {
         panic!("{steps:?}")
@@ -1627,13 +1629,11 @@ fn one_step_first_every_repository_then_every_package_once() {
         "deb [signed-by=/etc/apt/keyrings/example.asc] https://apt.example/stable stable main"
             .into(),
         " dist-upgrade -y --no-install-recommends curl jq claude-code\n".into(),
-        "Acquire::https::apt.example::CaInfo".into(),
+        "Acquire::https::apt.example::CaInfo=/run/bottle/ca.crt".into(),
     ] {
         assert!(script.contains(&said), "{said} in {script}");
     }
     assert_eq!(script.matches("apt-get $options update").count(), 1);
-    // The build's to fill in.
-    assert_eq!(apt_step["env"][images::BUILD_CA], "");
     assert_eq!(
         (&tools["cwd"], &claude["cwd"]),
         (

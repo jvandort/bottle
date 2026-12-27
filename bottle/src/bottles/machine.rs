@@ -4,7 +4,7 @@ use crate::runners::{self, Runner};
 
 use bottle_formats::listing;
 
-use crate::bottle_vm::Exec;
+use crate::machines::Exec;
 use crate::progress::step;
 use crate::services::{self, HOST_ADDRESS, Network};
 use crate::shell::quote as q;

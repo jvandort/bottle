@@ -1,8 +1,8 @@
-//! What bottle relies on bottle-vm for (bottle_vm.rs says), against a real bottle-vm: only where
-//! it can run VMs, a Mac, and only with `cargo xtask test --vm` (harness::real_bottle_vm). Checks it as
+//! What bottle relies on bottle-runner for (machines.rs says), against a real bottle-runner: only where
+//! it can run VMs, a Mac, and only with `cargo xtask test --vm` (harness::real_bottle_runner). Checks it as
 //! bottle drives it, word for word, with a stand-in for bottle serve's services socket, on one alpine
 //! machine made for the test and deleted after, its BOTTLE_VM_HOME a temporary directory. Run it
-//! after changing bottle-vm, the agent or libkrun.
+//! after changing bottle-runner, the agent or libkrun.
 //!
 //! One test, its checks in order: they share the machine, which is deleted however it ends.
 
@@ -17,6 +17,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bottle_formats::image::{Build, Context, Image, Network, On, Recipe, Step};
+use bottle_formats::pack::pack;
+use bottle_formats::policy::Policy;
 use serde_json::{Value, json};
 
 /// Where a bottle reaches bottle serve's git service, as bottle's policy routes it: by name.
@@ -40,7 +43,7 @@ struct Flow {
     first: Vec<u8>,
 }
 
-/// bottle serve's services socket, as little as bottle-vm needs: what the machine's policy routes
+/// bottle serve's services socket, as little as bottle-runner needs: what the machine's policy routes
 /// here is answered as bottle serve answers git, and each connection recorded.
 fn stand_in(path: &Path) -> Arc<Mutex<Vec<Flow>>> {
     let flows = Arc::new(Mutex::new(Vec::new()));
@@ -111,7 +114,7 @@ struct Contract {
 }
 
 impl Contract {
-    /// bottle-vm with `args`, its stdout; its own message, if it fails.
+    /// bottle-runner with `args`, its stdout; its own message, if it fails.
     fn run(&self, args: &[&str], input: &str) -> Result<String, String> {
         let mut child = Command::new(&self.cli)
             .args(args)
@@ -143,37 +146,50 @@ impl Contract {
 
     fn ok(&self, args: &[&str]) -> String {
         self.run(args, "")
-            .unwrap_or_else(|e| panic!("bottle-vm {args:?}: {e}"))
+            .unwrap_or_else(|e| panic!("bottle-runner {args:?}: {e}"))
     }
 
     /// A machine's policy, as bottle makes one: git by its name, and ssh to bottles, routed to the stand-in,
     /// nothing cached.
-    fn network(&self) -> String {
+    fn network(&self) -> Policy {
         let socket = self.work.join("services.sock");
-        json!({"allow_private": [], "cache": [], "routes": [
+        let policy = json!({"allow_private": [], "cache": [], "routes": [
             {"host": HOST, "port": 80, "socket": socket},
             {"network": "192.0.2.0/24", "port": 22, "socket": socket},
-        ]})
-        .to_string()
+        ]});
+        serde_json::from_value(policy).unwrap()
+    }
+
+    /// `build` done, what its steps say on stderr. Its stdin is open till it's done, as bottle has it.
+    fn build(&self, build: &Build, tar: &[u8]) -> Image {
+        let mut child = Command::new(&self.cli)
+            .args(["image", "build"])
+            .env("BOTTLE_VM_HOME", &self.home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        build.write(tar, &mut stdin).unwrap();
+        let mut image = String::new();
+        let mut stdout = child.stdout.take().unwrap();
+        stdout.read_to_string(&mut image).unwrap();
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        serde_json::from_str(&image).unwrap()
     }
 
     fn create(
         &self,
         name: &str,
-        image: &str,
+        image: &Image,
         mounts: &[(&Path, &str)],
         env: &[(&str, &str)],
-        cpus: u32,
+        cpus: u64,
     ) {
-        let cpus = cpus.to_string();
-        let mut args = vec![
-            "create".to_string(),
-            name.into(),
-            "--image".into(),
-            image.into(),
-            "--cpus".into(),
-            cpus,
-        ];
+        let mut args = vec!["create".to_string(), name.into()];
+        args.extend(["--image".into(), image.name.clone()]);
+        args.extend(["--cpus".into(), cpus.to_string()]);
         for (source, target) in mounts {
             args.extend(["-v".into(), format!("{}:{target}:ro", source.display())]);
         }
@@ -182,8 +198,9 @@ impl Contract {
         }
         args.extend(["--network".into(), "-".into()]);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.run(&args, &self.network())
-            .unwrap_or_else(|e| panic!("create {name}: {e}"));
+        let network = serde_json::to_string(&self.network()).unwrap();
+        self.run(&args, &network)
+            .unwrap_or_else(|e| panic!("bottle-runner {args:?}: {e}"));
     }
 
     fn state(&self, name: &str) -> Option<String> {
@@ -244,7 +261,7 @@ impl Contract {
         self.run(&args, "")
     }
 
-    /// `argv` in the machine, as bottle-vm runs a command for a caller (bottle-vm exec), bytes in and out.
+    /// `argv` in the machine, as bottle-runner runs a command for a caller (bottle-runner exec), bytes in and out.
     fn bytes(&self, argv: &[&str], input: &[u8]) -> Output {
         let args = Contract::exec_args(&self.machine, argv, None, None, &[], false);
         let mut child = Command::new(&self.cli)
@@ -322,8 +339,8 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn bottle_vm_does_what_bottle_relies_on() {
-    let Some(cli) = harness::real_bottle_vm() else {
+fn bottle_runner_does_what_bottle_relies_on() {
+    let Some(cli) = harness::real_bottle_runner() else {
         return;
     };
     let work = std::env::temp_dir().join(format!("krun-contract-{}", std::process::id()));
@@ -342,12 +359,11 @@ fn bottle_vm_does_what_bottle_relies_on() {
         machine: format!("contract-{unique}"),
         flows,
     };
-    let alpine = c
-        .ok(&["image", "pull", "alpine"])
-        .split_whitespace()
-        .last()
-        .unwrap()
-        .to_string();
+    let alpine = Recipe {
+        on: On::Pull("alpine".into()),
+        ..Recipe::default()
+    };
+    let alpine = build(&c, alpine, None);
     c.create(
         &c.machine,
         &alpine,
@@ -369,7 +385,7 @@ fn bottle_vm_does_what_bottle_relies_on() {
     )
     .unwrap();
 
-    a_built_image_boots(&c, &alpine);
+    a_built_image_boots(&c);
     decided_egress(&c);
     exec(&c);
     bytes(&c);
@@ -379,10 +395,24 @@ fn bottle_vm_does_what_bottle_relies_on() {
     stop_and_start_keep_the_disk(&c);
 }
 
-/// bottle builds images with bottle-vm (builds.rs): a recipe's steps in a VM on a registry's image,
-/// its directory mounted where they run, its connections decided; then a machine boots the stage it
-/// made, with the environment the recipe set.
-fn a_built_image_boots(c: &Contract, _alpine: &str) {
+/// `recipe` built, by bottle-runner, its steps given what's in `context`.
+fn build(c: &Contract, recipe: Recipe, context: Option<&Path>) -> Image {
+    let tar = context.map_or(Vec::new(), |dir| pack(dir).unwrap());
+    let build = Build {
+        tag: "probe".into(),
+        recipe,
+        context: context.map(|_| Context {
+            target: MOUNT.into(),
+            bytes: tar.len() as u64,
+        }),
+        network: Network::Policy(serde_json::from_str(r#"{"cache": []}"#).unwrap()),
+    };
+    c.build(&build, &tar)
+}
+
+/// bottle has bottle-runner build images (builds.rs): a recipe's steps on a registry's image,
+/// in a directory they're given, connections decided. Then a machine boots on the disks it made.
+fn a_built_image_boots(c: &Contract) {
     let context = c.work.join("probe");
     fs::create_dir_all(&context).unwrap();
     fs::write(
@@ -390,52 +420,28 @@ fn a_built_image_boots(c: &Contract, _alpine: &str) {
         "#!/bin/sh\nset -e\nwget -q -T 10 -O /dev/null https://example.com\ncat message > /hello\n",
     )
     .unwrap();
-    fs::write(context.join("message"), "built by bottle-vm\n").unwrap();
-    let recipe = json!({"pull": "alpine", "mount": {"source": context, "target": MOUNT},
-                        "labels": {"bottle.inputs": "probe"},
-                        "steps": [{"env": {"PROBE": "set by the recipe"}}, {"run": ["/bin/sh", "./install.sh"], "cwd": MOUNT}]});
-    fs::write(c.work.join("recipe.json"), recipe.to_string()).unwrap();
-    fs::write(
-        c.work.join("build-network.json"),
-        json!({"cache": []}).to_string(),
-    )
-    .unwrap();
-    let built = Command::new(&c.cli)
-        .args(["image", "build"])
-        .arg(c.work.join("recipe.json"))
-        .args(["--tag", "localhost/bottle/probe:latest", "--network"])
-        .arg(c.work.join("build-network.json"))
-        .env("BOTTLE_VM_HOME", &c.home)
-        .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()
-        .unwrap();
-    assert!(built.status.success(), "image build");
-    let disk = String::from_utf8_lossy(&built.stdout)
-        .split_whitespace()
-        .last()
-        .unwrap()
-        .to_string();
-    let images: Value = serde_json::from_str(&c.ok(&["images", "--json"])).unwrap();
-    let probe = images
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["tag"] == "localhost/bottle/probe:latest")
-        .unwrap();
-    assert_eq!(probe["labels"]["bottle.inputs"], "probe");
+    fs::write(context.join("message"), "built by bottle-runner\n").unwrap();
+    let recipe = Recipe {
+        on: On::Pull("alpine".into()),
+        steps: vec![
+            Step::Env {
+                env: [("PROBE".into(), "set by the recipe".into())].into(),
+            },
+            Step::Run {
+                run: vec!["/bin/sh".into(), "./install.sh".into()],
+                env: Default::default(),
+                cwd: Some(MOUNT.into()),
+            },
+        ],
+        ..Recipe::default()
+    };
+    let built = build(c, recipe, Some(&context));
+    assert_eq!(built.env["PROBE"], "set by the recipe");
     let name = format!("{}-built", c.machine);
-    c.create(&name, &disk, &[], &[], 1);
+    c.create(&name, &built, &[], &[], 1);
     c.ok(&["start", &name]);
-    assert_eq!(
-        c.exec(&name, &["cat", "/hello"], None, None, &[]).unwrap(),
-        "built by bottle-vm\n"
-    );
-    assert_eq!(
-        c.exec(&name, &["sh", "-c", "echo \"$PROBE\""], None, None, &[])
-            .unwrap(),
-        "set by the recipe\n"
-    );
+    let said = c.exec(&name, &["cat", "/hello"], None, None, &[]).unwrap();
+    assert_eq!(said, "built by bottle-runner\n");
     c.delete(&name);
 }
 
@@ -461,7 +467,7 @@ fn decided_egress(c: &Contract) {
         .cloned()
         .collect();
     assert_eq!(flows.len(), 1, "{flows:?}");
-    // Where the bottle connected, the name it asked for, and the machine: what bottle-vm says first.
+    // Where the bottle connected, the name it asked for, and the machine: what bottle-runner says first.
     let flow = &flows[0];
     assert_eq!(
         (
@@ -568,7 +574,7 @@ fn exec(c: &Contract) {
             Some(status)
         );
     }
-    // bottle-vm's own failures say so.
+    // bottle-runner's own failures say so.
     let none = format!("no-such-{m}");
     assert_eq!(c.state(&none), None);
     let failed = c.exec(&none, &["true"], None, None, &[]).unwrap_err();
@@ -638,7 +644,7 @@ fn an_unread_stream_holds_up_nothing_else(c: &Contract) {
             .unwrap()
     };
     let mut held = spawn(&["cat", "/tmp/held"]);
-    // Its pipe, and bottle-vm's reading of the agent behind it, full.
+    // Its pipe, and bottle-runner's reading of the agent behind it, full.
     std::thread::sleep(Duration::from_secs(3));
 
     let mut other = spawn(&["echo", "answered"]);

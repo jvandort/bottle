@@ -1,7 +1,7 @@
-//! A real thread, end to end: made by bottle, as you make one, on bottle-vm's machines, with bottle
+//! A real thread, end to end: made by bottle, as you make one, on bottle-runner's machines, with bottle
 //! serve answering what its machine routes to it; run in through `bottle exec`, and `bottle vm` for
-//! its machine. Only where bottle-vm can run VMs, a Mac, and only with `cargo xtask test
-//! --vm` (harness::real_bottle_vm).
+//! its machine. Only where bottle-runner can run VMs, a Mac, and only with `cargo xtask test
+//! --vm` (harness::real_bottle_runner).
 //!
 //! Makes one thread, `e2e`, from a clone of this repo, its spec `tools` and 8G, and deletes it after.
 //! Its BOTTLE_VM_HOME is $BOTTLE_E2E_HOME (default /tmp/bottle-e2e), kept between runs so the images it
@@ -119,7 +119,7 @@ impl Drop for EndToEnd {
 
 #[test]
 fn a_thread_end_to_end() {
-    let Some(cli) = harness::real_bottle_vm() else {
+    let Some(cli) = harness::real_bottle_runner() else {
         return;
     };
     let home = PathBuf::from(
@@ -136,7 +136,7 @@ fn a_thread_end_to_end() {
     let env = vec![
         ("BOTTLE_VM_HOME".to_string(), s(&home)),
         ("BOTTLE_HOME".into(), s(&home.join("bottle"))),
-        ("BOTTLE_VM".into(), s(&cli)),
+        ("BOTTLE_RUNNER".into(), s(&cli)),
     ];
     let mut e = EndToEnd {
         env,
@@ -236,13 +236,18 @@ fn a_private_address_is_refused_at_once(e: &EndToEnd) {
     );
 }
 
+/// A command runs in the thread's repo, at /workspace/<repo>, unless it says.
 fn git_through_bottle_host(e: &EndToEnd) {
     assert!(
         e.out(&["cat", "/etc/hosts"])
             .contains("git.bottle.internal")
     );
-    e.out(&["git", "-C", "/workspace", "fetch", "-q", "origin"]);
-    e.out(&["sh", "-c", "cd /workspace && git commit -q --allow-empty -m e2e && git push -q agent HEAD:refs/heads/e2e"]);
+    e.out(&["git", "fetch", "-q", "origin"]);
+    e.out(&[
+        "sh",
+        "-c",
+        "git commit -q --allow-empty -m e2e && git push -q agent HEAD:refs/heads/e2e",
+    ]);
     let landed = harness::git_in(
         &e.repo,
         &[
@@ -274,7 +279,7 @@ fn the_network_after_a_restart_and_after_bottle_serve_restarts(e: &EndToEnd) {
     assert_eq!(e.https_status(), "200");
     e.ok(&["serve", "stop"]);
     // bottle serve, started again, answers it.
-    e.out(&["git", "-C", "/workspace", "fetch", "-q", "origin"]);
+    e.out(&["git", "fetch", "-q", "origin"]);
     assert!(
         fs::read_to_string(&e.log)
             .unwrap_or_default()

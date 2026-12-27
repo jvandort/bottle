@@ -1,7 +1,7 @@
 //! `bottle-vm machine` end to end, out of a VM: $BOTTLE_BOOT is a stand-in for `bottle-vm boot`
-//! (a script, written here) that runs the agent in PID, mount and UTS namespaces of its own on loop
-//! devices, its socket linked to where boot's would be. The image is a store's stage "host", which
-//! the stand-in takes to be this machine's own root.
+//! (stand_in_boot.py) that runs the agent in PID, mount and UTS namespaces of its own on loop
+//! devices, its socket linked to where boot's would be. The machines are on a kept disk, "host",
+//! which the stand-in takes to be this machine's own root.
 //!
 //! Needs root, loop devices, mke2fs and python3, so it's skipped otherwise; to run it, as root but
 //! built as you: `cargo xtask test --root`.
@@ -11,50 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 /// boot's arguments taken, the agent run in namespaces in a VM's place.
-const STAND_IN: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys, time
-args = sys.argv[1:]
-positional, opts, env, mounts, run = [], {}, [], [], None
-i = 0
-while i < len(args):
-    a = args[i]
-    if a in ("--cpus", "--mem", "--size", "--hostname", "--console", "--network", "--ca"):
-        opts[a] = args[i + 1]; i += 2
-    elif a == "--env":
-        k, v = args[i + 1].split("=", 1); env.append([k, v]); i += 2
-    elif a == "--run":
-        run = json.loads(args[i + 1]); i += 2
-    elif a == "--mount":
-        s, t = args[i + 1].rsplit(":", 1); mounts.append({"source": s, "target": t}); i += 2
-    else:
-        positional.append(a); i += 1
-sock, upper, disks = positional[0], positional[1], positional[2:]
-here = os.path.dirname(upper)
-config = os.path.join(here, "stand-in.json")
-json.dump({"env": env, "mounts": mounts, "run": run}, open(config, "w"))
-json.dump(opts, open(os.path.join(here, "boot-options.json"), "w"))
-loops = []
-def attach(path, *flags):
-    dev = subprocess.check_output(["losetup", "-f", "--show", *flags, path], text=True).strip()
-    loops.append(dev); return dev
-init = ["init"]
-for d in disks:
-    init += ["--lower", "/" if os.path.basename(d) == "host.ext4" else attach(d, "-r")]
-init += ["--upper", attach(upper), "--hostname", opts["--hostname"], "--config", config,
-         "--unix", "/run/agent.sock"]
-unshare = subprocess.Popen(["unshare", "-p", "-f", "-m", "-u", "--propagation", "private",
-                            os.environ["BOTTLE_TEST_AGENT"], *init])
-for _ in range(500):
-    kids = open(f"/proc/{unshare.pid}/task/{unshare.pid}/children").read().split()
-    if kids and os.path.exists(f"/proc/{kids[0]}/root/run/agent.sock"):
-        os.symlink(f"/proc/{kids[0]}/root/run/agent.sock", sock)
-        break
-    time.sleep(0.02)
-code = unshare.wait()
-for dev in loops:
-    subprocess.call(["losetup", "-d", dev])
-sys.exit(code)
-"#;
+const STAND_IN: &str = include_str!("stand_in_boot.py");
 
 fn root() -> bool {
     rustix::process::geteuid().is_root()
@@ -91,7 +48,7 @@ impl Fixture {
         fs::write(dir.join("home/stages/host.ext4"), "").unwrap();
         fs::write(
             dir.join("home/stages/host.json"),
-            r#"{"lowers":[],"env":{"GREETING":"the image's","IMAGE_ONLY":"from the image"},"entrypoint":["sh","-c"],"cmd":["echo $GREETING > /run/ran; exec sleep 1000"],"labels":{}}"#,
+            r#"{"labels":{"whose":"the test's"},"made":1}"#,
         )
         .unwrap();
         fs::create_dir_all(dir.join("share")).unwrap();
@@ -109,8 +66,9 @@ impl Fixture {
         }
     }
 
-    fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-vm"));
+        command
             .args(args)
             .env("BOTTLE_VM_HOME", self.dir.join("home"))
             .env("BOTTLE_BOOT", self.dir.join("boot"))
@@ -120,9 +78,12 @@ impl Fixture {
                 std::env::var("XTASK_MKE2FS")
                     .or_else(|_| std::env::var("BOTTLE_MKE2FS"))
                     .unwrap_or("mke2fs".into()),
-            )
-            .output()
-            .unwrap()
+            );
+        command
+    }
+
+    fn cli(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     /// Runs `args`, which must succeed: its stdout.
@@ -154,13 +115,12 @@ fn machines_are_made_started_used_stopped_and_deleted() {
         return;
     }
     let f = Fixture::new();
-    let image = f.dir.join("home/stages/host.ext4").display().to_string();
     let share = format!("{}:/mnt/share:ro", f.dir.join("share").display());
     f.ok(&[
         "create",
         "m1",
-        "--image",
-        &image,
+        "--disk",
+        "host",
         "--storage",
         "1",
         "-e",
@@ -171,6 +131,10 @@ fn machines_are_made_started_used_stopped_and_deleted() {
         "/mnt/share",
         "--label",
         "thread=fix-it",
+        "--",
+        "sh",
+        "-c",
+        "echo $GREETING > /run/ran; exec sleep 1000",
     ]);
     assert_eq!(f.ok(&["status", "m1"]), "created\n");
     let listed: serde_json::Value = serde_json::from_str(&f.ok(&["ls", "--json"])).unwrap();
@@ -186,9 +150,9 @@ fn machines_are_made_started_used_stopped_and_deleted() {
             &serde_json::json!({"thread": "fix-it"})
         )
     );
-    assert_eq!(listed[0]["image"], "host"); // its top stage: no tag names it
+    assert_eq!(listed[0]["disks"], serde_json::json!(["host"]));
     assert!(f.ok(&["ls"]).contains("thread=fix-it"));
-    assert!(!f.cli(&["create", "m1", "--image", &image]).status.success());
+    assert!(!f.cli(&["create", "m1", "--disk", "host"]).status.success());
 
     f.ok(&["start", "m1"]);
     assert_eq!(
@@ -197,11 +161,10 @@ fn machines_are_made_started_used_stopped_and_deleted() {
     );
     let exec = |script: &str| f.ok(&["exec", "m1", "--", "sh", "-c", script]);
     assert_eq!(
-        exec("cat /proc/sys/kernel/hostname; echo $GREETING; echo $IMAGE_ONLY; cat /mnt/share/f"),
-        "m1\nhello there\nfrom the image\nshared\n"
+        exec("cat /proc/sys/kernel/hostname; echo $GREETING; cat /mnt/share/f"),
+        "m1\nhello there\nshared\n"
     );
-    // The image's environment, the machine's -e over it.
-    // What the image runs is running: its entrypoint and command, with the machine's env.
+    // What it runs at each start is running, with its environment.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !f
         .cli(&["exec", "m1", "--", "test", "-e", "/run/ran"])
@@ -210,7 +173,7 @@ fn machines_are_made_started_used_stopped_and_deleted() {
     {
         assert!(
             std::time::Instant::now() < deadline,
-            "the image's command didn't run"
+            "its command didn't run"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -243,11 +206,6 @@ fn machines_are_made_started_used_stopped_and_deleted() {
         "stop killed what the pid file named"
     );
     fs::write(&pid_file, other.id().to_string()).unwrap();
-    // Stopped, it can be renamed, all of it; running, it can't.
-    f.ok(&["rename", "m1", "m2"]);
-    assert!(!f.cli(&["status", "m1"]).status.success());
-    assert_eq!(f.ok(&["status", "m2"]), "stopped\n");
-    f.ok(&["rename", "m2", "m1"]);
     let disk = f.dir.join("home/krun/machines/m1/disk.ext4");
     let fsck = Command::new("e2fsck")
         .arg("-fn")
@@ -265,20 +223,6 @@ fn machines_are_made_started_used_stopped_and_deleted() {
     f.ok(&["start", "m1"]);
     assert_eq!(exec("cat /kept"), "kept\n");
     f.ok(&["stop", "m1"]);
-
-    // gc: what a machine uses stays, stopped or not, as does what's named; the rest goes.
-    let store = f.dir.join("home/stages");
-    for name in ["named", "unused"] {
-        fs::write(store.join(format!("{name}.ext4")), "").unwrap();
-        fs::write(
-            store.join(format!("{name}.json")),
-            r#"{"lowers":[],"env":{},"entrypoint":null,"cmd":null,"labels":{}}"#,
-        )
-        .unwrap();
-    }
-    assert_eq!(f.ok(&["gc", "named"]), "deleted unused\n");
-    assert!(store.join("host.ext4").exists() && store.join("named.ext4").exists());
-    assert!(!store.join("unused.ext4").exists() && !store.join("unused.json").exists());
 
     // Forced, it kills only its own VM: not what a pid file it left names.
     fs::write(&pid_file, other.id().to_string()).unwrap();
@@ -301,16 +245,15 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
         return;
     }
     let f = Fixture::new();
-    let image = f.dir.join("home/stages/host.ext4").display().to_string();
     let bad = f.dir.join("bad.json");
     fs::write(&bad, r#"{"routes": [{"host": "x.example"}]}"#).unwrap();
-    let refused = f.cli(&["create", "m2", "--image", &image, "--network"]);
+    let refused = f.cli(&["create", "m2", "--disk", "host", "--network"]);
     assert!(!refused.status.success());
     let refused = f.cli(&[
         "create",
         "m2",
-        "--image",
-        &image,
+        "--disk",
+        "host",
         "--network",
         &bad.display().to_string(),
     ]);
@@ -325,8 +268,8 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     f.ok(&[
         "create",
         "m2",
-        "--image",
-        &image,
+        "--disk",
+        "host",
         "--storage",
         "1",
         "--network",

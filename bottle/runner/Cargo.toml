@@ -1,0 +1,30 @@
+[package]
+name = "bottle-runner"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# What bottle runs where its machines are, here or on a runner: bottle-vm and images, in one program.
+# bottle links none of it, only the types of what they say to each other (bottle-formats).
+[dependencies]
+bottle-formats.workspace = true
+bottle-image.workspace = true
+bottle-vm.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+tar.workspace = true
+
+# The tests that run another package's program (see `cargo xtask test`, which builds them and
+# turns this on): without it, `cargo test` has none of them.
+[features]
+integration = []
+
+[[test]]
+name = "images"
+required-features = ["integration"]

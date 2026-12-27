@@ -1,4 +1,4 @@
-//! Empty disks, made with mke2fs (built by `cargo xtask dist`): a machine's own, and each new stage's, which
+//! Empty disks, made with mke2fs (built by `cargo xtask dist`): a machine's own, which
 //! a VM then writes. bottle-vm runs mke2fs, never links it: e2fsprogs' library is GPL-2 in parts.
 
 use std::fs;
@@ -41,8 +41,8 @@ const CONFIG: &str = "\
 	}
 ";
 
-/// Makes an empty filesystem `bytes` big at `path`, if nothing's there: a bottle's own disk, or a
-/// build's, written in the VM, so with a journal, a small one. Sparse: what isn't used of it takes
+/// Makes an empty filesystem `bytes` big at `path`, if nothing's there: a bottle's own disk,
+/// written in the VM, so with a journal, a small one. Sparse: what isn't used of it takes
 /// no room.
 pub fn empty(mke2fs: &Path, path: &Path, bytes: u64) -> io::Result<()> {
     if path.exists() {

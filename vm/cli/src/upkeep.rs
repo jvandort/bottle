@@ -7,10 +7,10 @@
 //! - **Memory**: the guest gives back free memory only in whole 2 MiB blocks (free page
 //!   reporting, at libkrun's Replace granularity), and keeps every file it read cached. So the
 //!   kernel is asked to compact in the background (vm.compaction_proactiveness), and every round
-//!   the page cache is dropped and memory compacted: what's in the cache of the stage disks this
+//!   the page cache is dropped and memory compacted: what's in the cache of the disks this
 //!   machine caches too, so reading it again is cheap.
 //!
-//! All through `sh` and `date`, as root: an image without them (a stage being made on nothing)
+//! All through `sh` and `date`, as root: an image without them (one being unpacked on nothing)
 //! gets none of it.
 
 use std::io;

@@ -26,8 +26,10 @@ pub(super) const KERNEL_X86_64: (&str, &str) = (
 /// The kernel for `arch`, into `out`, by way of `cache`.
 pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
     fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    // What an older dist had beside bottle-vm, which libkrun loaded.
-    let _ = fs::remove_file(out.join("libkrunfw.so.5"));
+    // What an older dist had: the library libkrun loaded, and what bottle-runner was, alone.
+    for old in ["libkrunfw.so.5", "bottle-vm"] {
+        let _ = fs::remove_file(out.join(old));
+    }
     match arch {
         "aarch64" => {
             let image = cache.join(format!("kernel-{VERSION}-aarch64"));

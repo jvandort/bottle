@@ -78,7 +78,7 @@ fn blocked(old: &Path) -> Result<(), String> {
             old.display()
         ));
     }
-    let machines = crate::bottle_vm::states(&crate::bottle_vm::Cli::Local)?;
+    let machines = crate::machines::states(&crate::machines::Cli::Local)?;
     if !machines.is_empty() {
         let names: Vec<&str> = machines.keys().map(String::as_str).collect();
         return Err(format!(

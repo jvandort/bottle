@@ -100,7 +100,7 @@ pub fn bottle() -> PathBuf {
 }
 
 /// bottle-standin, as `cargo xtask test` built it: the stand-ins for what bottle runs, each by the
-/// name it's run as (a link to it named bottle-vm, ssh or security).
+/// name it's run as (a link to it named bottle-runner, ssh or security).
 #[cfg(feature = "integration")]
 pub fn standin() -> PathBuf {
     given("XTASK_BOTTLE_STANDIN")

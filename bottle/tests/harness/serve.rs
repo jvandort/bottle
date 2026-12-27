@@ -1,4 +1,4 @@
-//! bottle serve started as bottle starts it, and driven as bottle-vm and bottle drive it: what
+//! bottle serve started as bottle starts it, and driven as bottle-runner and bottle drive it: what
 //! serve.rs and credentials.rs test it with.
 
 use std::fs;
@@ -106,7 +106,7 @@ impl Serve {
         );
     }
 
-    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-vm gives it here, to
+    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-runner gives it here, to
     /// carry on.
     pub fn connect(
         &self,
@@ -124,7 +124,7 @@ impl Serve {
         s
     }
 
-    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-vm gives it here; what
+    /// A connection `machine`'s guest opened to `address`:`port`, as bottle-runner gives it here; what
     /// came back.
     #[allow(clippy::too_many_arguments)]
     pub fn flow(
@@ -161,7 +161,7 @@ impl Drop for Serve {
     }
 }
 
-/// A PROXY protocol v2 header, as bottle-vm writes one.
+/// A PROXY protocol v2 header, as bottle-runner writes one.
 pub fn header(
     address: [u8; 4],
     port: u16,

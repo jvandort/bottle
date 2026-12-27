@@ -29,7 +29,7 @@ bottle (see [Install](../README.md#install)). Putting that directory on your
 too -- it resolves itself through the symlink.
 
 A release distribution (`cargo xtask dist --release`) has curate built, beside
-bottle-vm and bottle, for installs without a checkout.
+bottle-runner and bottle, for installs without a checkout.
 
 ## Quick start
 

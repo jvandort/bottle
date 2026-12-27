@@ -1,13 +1,13 @@
 #!/bin/sh
-# Every distribution of bottle-vm this machine builds, each built if its sources have changed since
-# it was: this machine's own (target/dist), and beside it each other one bottle-vm is built for
-# (target/dist-TARGET), whether any runner needs it or not, which is where bottle-vm takes a
+# Every distribution of bottle-runner this machine builds, each built if its sources have changed since
+# it was: this machine's own (target/dist), and beside it each other one bottle-runner is built for
+# (target/dist-TARGET), whether any runner needs it or not, which is where bottle-runner takes a
 # runner's from. On a Mac, Linux's two; on Linux, the other architecture's. Whether they have is a
 # hash of their contents and names, without starting cargo, against the one each distribution's last
 # build left beside it (.sources); a build is one `cargo xtask dist` for every one that's changed,
 # its progress on stderr, and leaves the hash once it's done.
 #
-#   bottle-vm-build
+#   bottle-runner-build
 set -eu
 # The checkout this script is in, through any symlinks to it (one on PATH, say).
 self=$0
@@ -18,10 +18,10 @@ done
 root=$(cd "$(dirname "$self")/.." && pwd)
 cd "$root"
 
-# What bottle-vm is built from. A compiled sha256sum where there's one (Linux; recent macOS), else
+# What bottle-runner is built from. A compiled sha256sum where there's one (Linux; recent macOS), else
 # shasum. In a fixed order, whatever the locale.
 if command -v sha256sum >/dev/null 2>&1; then sum=sha256sum; else sum="shasum -a 256"; fi
-sources=$(find Cargo.toml Cargo.lock .cargo vm/agent vm/agent-client vm/agent-proto vm/cli vm/disk vm/formats vm/net xtask \
+sources=$(find Cargo.toml Cargo.lock .cargo bottle/image bottle/runner vm/agent vm/agent-client vm/agent-proto vm/cli vm/disk vm/formats vm/net xtask \
             -path '*/target' -prune -o -type f -print \
           | LC_ALL=C sort | tr '\n' '\0' | xargs -0 $sum | $sum | cut -d' ' -f1)
 # This machine's own, and the others: on a Mac, Linux's two (built in a Linux VM); on Linux, the
@@ -31,14 +31,14 @@ case $(uname -s)/$(uname -m) in
     others="aarch64-unknown-linux-musl x86_64-unknown-linux-musl" ;;
   Linux/x86_64) own=x86_64-unknown-linux-musl; others=aarch64-unknown-linux-musl ;;
   Linux/aarch64) own=aarch64-unknown-linux-musl; others=x86_64-unknown-linux-musl ;;
-  *) echo "bottle-vm-build: bottle-vm isn't built for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
+  *) echo "bottle-runner-build: bottle-runner isn't built for $(uname -s) on $(uname -m)" >&2; exit 1 ;;
 esac
 # Those whose sources have changed since they were built, all in one `cargo xtask dist`: Linux's by
 # one cargo, which builds what they share once.
 stale=""
 for target in $own $others; do
   if [ "$target" = "$own" ]; then dist=target/dist; else dist=target/dist-$target; fi
-  if [ ! -f "$dist/bottle-vm" ] || [ "$(cat "$dist/.sources" 2>/dev/null)" != "$sources" ]; then
+  if [ ! -f "$dist/bottle-runner" ] || [ "$(cat "$dist/.sources" 2>/dev/null)" != "$sources" ]; then
     stale="$stale $target"
   fi
 done

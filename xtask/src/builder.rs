@@ -1,14 +1,14 @@
-//! Linux's distribution, built on a Mac: in a Linux VM of this Mac's bottle-vm.
+//! Linux's distribution, built on a Mac: in a Linux VM of this Mac's bottle-runner.
 //!
-//! First this Mac's own distribution (target/dist), whose bottle-vm then builds the builder, an
-//! image of Debian with what `cargo xtask dist` takes on Linux to build for both of Linux's
+//! First this Mac's own distribution (target/dist), whose bottle-runner then builds the builder (as
+//! bottle has it build images), an image of Debian with what `cargo xtask dist` takes on Linux to build for both of Linux's
 //! targets (the `cc` and `rust` features, as a bottle's are installed, and what this repo's own
 //! feature, .bottle/feature, says its build needs: the C toolchains, the VM's own and a cross one for
 //! the other architecture, and Rust's musl targets), and runs it as a machine, this repo
 //! read-only at /src. There one `cargo xtask dist --target TRIPLE...` builds the distributions
 //! asked for, by one cargo, and each comes out as a tar, over exec, into its directory here.
 //!
-//! The builder's machines and images are bottle-vm's in their own home, target/builder, apart from
+//! The builder's machines and images are in a bottle-vm home of their own, target/builder, apart from
 //! bottle's: the machine is kept, stopped, between builds, its disk with cargo's builds and
 //! xtask's downloads (WORK), so the next build builds only what's changed. An image built from
 //! other scripts is a new machine, as is one with other memory or CPUs: $BOTTLE_BUILDER_MEM (MiB,
@@ -26,8 +26,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use bottle_formats::recipe::{Mount, Recipe, Step};
-use sha2::{Digest, Sha256};
+use bottle_formats::image::{Build, Context, Image, Network, On, Recipe, Step};
+use bottle_formats::pack::pack;
 
 use crate::{Profile, Result, mac_dist, out_of, root, run, step, target};
 
@@ -35,6 +35,10 @@ use crate::{Profile, Result, mac_dist, out_of, root, run, step, target};
 const DEBIAN: &str = "debian:trixie-slim";
 /// Where the repo is in the builder.
 const SOURCE: &str = "/src";
+/// bottle's features the builder has.
+const FEATURES_IN: [&str; 2] = ["cc", "rust"];
+/// Where they are in its build.
+const FEATURES: &str = "/run/features";
 /// Where the builder keeps cargo's builds and the distributions it makes, on its own disk.
 const WORK: &str = "/var/cache/bottle-dist";
 /// Where the builder's cargo home is: this Mac's target/builder/cargo, mounted.
@@ -43,31 +47,75 @@ const CARGO: &str = "/var/cache/bottle-cargo";
 /// with 2048 MiB, from nothing; 3072 builds).
 const MEM_MIB: &str = "4096";
 
+/// This Mac's bottle-runner, with a home of its own.
+struct Runner {
+    cli: PathBuf,
+    home: PathBuf,
+}
+
+impl Runner {
+    fn run(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.cli);
+        command.args(args).env("BOTTLE_VM_HOME", &self.home);
+        command
+    }
+
+    /// The image `build` makes, `tar` being its context, what its steps say on stderr.
+    fn build(&self, build: &Build, tar: &[u8]) -> Result<Image> {
+        let failed = |e: std::io::Error| format!("bottle-runner image build: {e}");
+        let mut child = self
+            .run(&["image", "build"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        // Open till it's done: closed, it stops. If it's stopped already, it says why.
+        let stdin = child.stdin.take().unwrap();
+        let _ = build.write(tar, &stdin);
+        let done = child.wait_with_output().map_err(failed)?;
+        drop(stdin);
+        if !done.status.success() {
+            return Err(format!(
+                "bottle-runner image build failed ({})",
+                done.status
+            ));
+        }
+        serde_json::from_slice(&done.stdout).map_err(|e| format!("bottle-runner image build: {e}"))
+    }
+}
+
 /// Linux's distributions, each target's into its directory, built in the builder, as `profile`
 /// has them. The builder's run by this Mac's dev distribution, whichever: it's quick to build.
 pub fn dist(profile: Profile, dists: &[(String, PathBuf)]) -> Result<()> {
     let mac = root().join("target/dist");
     mac_dist(Profile::Dev, &mac)?;
-    let cli = mac.join("bottle-vm");
-    // Its own home, so its images are in its own default store.
-    let home = target().join("builder");
-    let bottle_vm = |args: &[&str]| {
-        let mut command = Command::new(&cli);
-        command.args(args).env("BOTTLE_VM_HOME", &home);
-        command
+    let runner = Runner {
+        cli: mac.join("bottle-runner"),
+        home: target().join("builder"),
     };
+    let home = &runner.home;
+    let bottle_runner = |args: &[&str]| runner.run(args);
 
     step(&format!("the builder, {DEBIAN} with what builds for Linux"));
-    let debian = last_line(bottle_vm(&["image", "pull", DEBIAN, "--net-direct"]))?;
-    let recipe = recipe(stem(&debian)?)?;
-    let file = home.join("builder.json");
-    fs::write(&file, serde_json::to_string_pretty(&recipe).unwrap()).map_err(|e| e.to_string())?;
-    let image = last_line(bottle_vm(&[
-        "image",
-        "build",
-        file.to_str().unwrap(),
-        "--net-direct",
-    ]))?;
+    // Those it's built with alone: another changing makes no other builder.
+    let features = home.join("features");
+    let _ = fs::remove_dir_all(&features);
+    fs::create_dir_all(&features).map_err(|e| format!("{}: {e}", features.display()))?;
+    for feature in FEATURES_IN {
+        let from = root().join("bottle/features").join(feature);
+        run(Command::new("cp").arg("-R").arg(from).arg(&features))?;
+    }
+    let tar = pack(&features).map_err(|e| format!("{}: {e}", features.display()))?;
+    let build = Build {
+        tag: "builder".into(),
+        recipe: recipe()?,
+        context: Some(Context {
+            target: FEATURES.into(),
+            bytes: tar.len() as u64,
+        }),
+        network: Network::Direct,
+    };
+    let image = runner.build(&build, &tar)?;
 
     // A machine per image, memory and CPUs: one of others is new, and the old one goes (and any
     // from when there was a builder per architecture).
@@ -78,40 +126,45 @@ pub fn dist(profile: Profile, dists: &[(String, PathBuf)]) -> Result<()> {
             .to_string()
     });
     // (-cargo: one with cargo's home mounted, not one from before it was.)
-    let machine = format!("builder-{}-{mem}m-{cpus}c-cargo", &stem(&image)?[..12]);
+    let machine = format!("builder-{}-{mem}m-{cpus}c-cargo", &image.name[..12]);
     let listed: Vec<bottle_formats::listing::Machine> =
-        serde_json::from_slice(&output(bottle_vm(&["ls", "--json"]))?)
-            .map_err(|e| format!("bottle-vm ls: {e}"))?;
+        serde_json::from_slice(&output(bottle_runner(&["ls", "--json"]))?)
+            .map_err(|e| format!("bottle-runner ls: {e}"))?;
     let machines: Vec<&str> = listed.iter().map(|m| m.name.as_str()).collect();
     for old in machines
         .iter()
         .filter(|name| name.starts_with("builder-") && **name != machine)
     {
-        run(&mut bottle_vm(&["delete", old, "-f"]))?;
+        run(&mut bottle_runner(&["delete", old, "-f"]))?;
     }
     if !machines.contains(&machine.as_str()) {
         let source = format!("{}:{SOURCE}:ro", root().display());
         let cargo = home.join("cargo");
         fs::create_dir_all(&cargo).map_err(|e| format!("{}: {e}", cargo.display()))?;
         let cargo = format!("{}:{CARGO}:rw", cargo.display());
-        run(&mut bottle_vm(&[
-            "create", &machine, "--image", &image, "--cpus", &cpus, "--mem", &mem, "-v", &source,
-            "-v", &cargo,
-        ]))?;
+        let mut args = vec!["create", &machine, "--image", &image.name];
+        args.extend(["--cpus", &cpus, "--mem", &mem]);
+        args.extend(["-v", &source, "-v", &cargo]);
+        run(&mut bottle_runner(&args))?;
     }
-    run(&mut bottle_vm(&["start", &machine, "--net-direct"]))?;
-    let built = build_in(profile, &bottle_vm, &machine, dists);
-    let stopped = run(&mut bottle_vm(&["stop", &machine]));
+    run(&mut bottle_runner(&["start", &machine, "--net-direct"]))?;
+    let built = build_in(profile, &bottle_runner, &machine, dists);
+    let stopped = run(&mut bottle_runner(&["stop", &machine]));
     built.and(stopped)?;
-    // The stages the builder's machine isn't made of.
-    run(&mut bottle_vm(&["gc", &image]))
+    // The images the builder's machine isn't on.
+    let listed: Vec<Image> = serde_json::from_slice(&output(bottle_runner(&["images", "--json"]))?)
+        .map_err(|e| format!("bottle-runner images: {e}"))?;
+    let mut args = vec!["image", "rm"];
+    let stale = listed.iter().filter(|i| i.name != image.name);
+    args.extend(stale.map(|i| i.name.as_str()));
+    output(bottle_runner(&args)).map(drop)
 }
 
 /// One `cargo xtask dist` in the builder, for every target of `dists`; each distribution, out of
 /// it, into its directory.
 fn build_in(
     profile: Profile,
-    bottle_vm: &dyn Fn(&[&str]) -> Command,
+    bottle_runner: &dyn Fn(&[&str]) -> Command,
     machine: &str,
     dists: &[(String, PathBuf)],
 ) -> Result<()> {
@@ -133,7 +186,7 @@ fn build_in(
             "--",
         ];
         args.extend_from_slice(argv);
-        bottle_vm(&args)
+        bottle_runner(&args)
     };
     let targets: String = triples.iter().map(|t| format!(" --target {t}")).collect();
     // Its progress on stderr: stdout is the tars, after.
@@ -181,16 +234,15 @@ fn take_out(exec: &dyn Fn(&[&str]) -> Command, there: &Path, out: &Path) -> Resu
     Ok(())
 }
 
-/// The builder's recipe, on Debian's stage `debian`, for building for both of Linux's targets
+/// The builder's recipe, on Debian, for building for both of Linux's targets
 /// (the repo's feature's rust targets): the `cc` and `rust` features as bottle installs features, their packages and the repo's
 /// own feature's (what a bottle made for this repo builds Linux's distributions with) in one apt
-/// step, then cc's and rust's install scripts (each's directory mounted, read-only, where it runs),
-/// rust's with the targets the repo's feature asks it for. Labelled with a hash of all of that, so
-/// other scripts make another stage.
+/// step, then cc's and rust's install scripts (each run in its directory),
+/// rust's with the targets the repo's feature asks it for.
 ///
 /// The repo's feature is read from the working tree, as the build is: a bottle reads it from the
 /// commit it starts at instead (bottle/src/features/repo.rs).
-fn recipe(debian: &str) -> Result<Recipe> {
+fn recipe() -> Result<Recipe> {
     // bottle's features, borrowed: the same cc and rust a bottle gets.
     let features = root().join("bottle/features");
     let user: BTreeMap<String, String> = [
@@ -216,7 +268,7 @@ fn recipe(debian: &str) -> Result<Recipe> {
     // What the features install with apt (their customizations.bottle.apt's packages), and the
     // toolchain, first and in one step, as bottle installs features'.
     let mut packages = vec![];
-    for feature in ["cc", "rust"] {
+    for feature in FEATURES_IN {
         let spec = read_json(&features.join(feature).join("devcontainer-feature.json"))?;
         packages.extend(strings(
             &spec["customizations"]["bottle"]["apt"]["packages"],
@@ -225,9 +277,6 @@ fn recipe(debian: &str) -> Result<Recipe> {
     let apt = &repo["customizations"]["bottle"]["apt"];
     packages.extend(strings(&apt["packages"]));
     let toolchain = toolchain(&strings(&apt["architectures"]), &packages);
-    let mut inputs = Sha256::new();
-    inputs.update(&toolchain);
-    inputs.update(&musl);
     let mut steps = vec![Step::Run {
         run: vec!["/bin/sh".into(), "-c".into(), toolchain],
         env: user.clone(),
@@ -235,34 +284,23 @@ fn recipe(debian: &str) -> Result<Recipe> {
     }];
     for (feature, options) in [("cc", BTreeMap::new()), ("rust", rust)] {
         // A feature needn't have one, as bottle has it.
-        let Ok(script) = fs::read(features.join(feature).join("install.sh")) else {
+        if !features.join(feature).join("install.sh").exists() {
             continue;
-        };
-        inputs.update(&script);
+        }
         let env = user.clone().into_iter().chain(options).collect();
         steps.push(Step::Run {
             run: vec!["/bin/sh".into(), "./install.sh".into()],
             env,
-            cwd: Some(format!("/run/features/{feature}")),
+            cwd: Some(format!("{FEATURES}/{feature}")),
         });
     }
     // What the rust feature's devcontainer-feature.json gives every command.
     steps.push(Step::Env {
         env: BTreeMap::from([("RUSTUP_HOME".into(), "/usr/local/rustup".into())]),
     });
-    let hash: String = inputs
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     Ok(Recipe {
-        from: Some(debian.into()),
-        mount: Some(Mount {
-            source: features,
-            target: "/run/features".into(),
-        }),
+        on: On::Pull(DEBIAN.into()),
         steps,
-        labels: BTreeMap::from([("bottle.builder".into(), hash)]),
         ..Recipe::default()
     })
 }
@@ -294,14 +332,6 @@ fn strings(list: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// A stage's name, from its disk's path.
-fn stem(disk: &str) -> Result<&str> {
-    Path::new(disk)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| format!("not a stage's disk: {disk}"))
-}
-
 /// What `command` prints, its progress on stderr; it must succeed.
 fn output(mut command: Command) -> Result<Vec<u8>> {
     let done = command
@@ -318,27 +348,16 @@ fn output(mut command: Command) -> Result<Vec<u8>> {
     Ok(done.stdout)
 }
 
-/// The last line `command` prints: the disk of the stage a pull or a build made.
-fn last_line(command: Command) -> Result<String> {
-    let printed = String::from_utf8_lossy(&output(command)?).to_string();
-    printed
-        .lines()
-        .last()
-        .map(|line| line.trim().to_string())
-        .ok_or_else(|| "no stage made".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_builder_installs_the_features_packages_and_the_toolchain_then_runs_their_scripts() {
-        let recipe = recipe("debian-stage").unwrap();
-        assert_eq!(recipe.from.as_deref(), Some("debian-stage"));
+        let recipe = recipe().unwrap();
         let run = |i: usize| match &recipe.steps[i] {
             Step::Run { run, env, cwd } => (run.clone(), env.clone(), cwd.clone()),
-            Step::Env { .. } => panic!("step {i} sets variables"),
+            step => panic!("step {i} is {step:?}"),
         };
         let script = run(0).0[2].clone();
         // cc's and rust's own, from their devcontainer-feature.json, with the toolchain's.
@@ -376,10 +395,5 @@ mod tests {
                 env: BTreeMap::from([("RUSTUP_HOME".into(), "/usr/local/rustup".into())])
             }
         );
-    }
-
-    #[test]
-    fn a_stage_is_named_by_its_disk() {
-        assert_eq!(stem("/s/stages/abc123.ext4").unwrap(), "abc123");
     }
 }

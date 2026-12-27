@@ -10,17 +10,17 @@
 //!
 //! Builds a distribution for each TRIPLE (this machine's own, if none is given) into
 //! $CARGO_TARGET_DIR's dist for this machine's own, or dist-TRIPLE for another (target/, if it isn't
-//! set); into DIR instead, for one TRIPLE. A distribution is bottle-vm, with the agent its VMs run built into it (a static Linux build of
+//! set); into DIR instead, for one TRIPLE. A distribution is bottle-runner, with the agent its VMs run built into it (a static Linux build of
 //! bottle-agent for the target's architecture, the VMs'), and libkrun linked into it, the mke2fs it
 //! runs, built from e2fsprogs' release, beside it, and the kernel the VMs boot: libkrunfw's, a
 //! release of its pinned below, downloaded and checked, as `kernel`: an arm64 Image, out of
 //! upstream's prebuilt bundle, or, on x86_64, an ELF of the kernel in upstream's library.
 //!
-//! TRIPLE is one of TARGETS: aarch64-apple-darwin, built on a Mac, with bottle-vm signed with the
+//! TRIPLE is one of TARGETS: aarch64-apple-darwin, built on a Mac, with bottle-runner signed with the
 //! hypervisor entitlement; or Linux on arm64 or x86_64, static with musl, so it runs on any
 //! distribution. On Linux, Linux's are built here, for either architecture, all of them by one cargo
 //! (it builds what they share once, and the rest in parallel). On a Mac, Linux's are built so in a
-//! Linux VM of this Mac's bottle-vm (see builder.rs), so `cargo xtask dist` comes first.
+//! Linux VM of this Mac's bottle-runner (see builder.rs), so `cargo xtask dist` comes first.
 //!
 //! What it needs: rustup's musl target for the VMs' architecture, curl and make; on a Mac, Xcode's
 //! command line tools; on Linux, gcc, musl's specs for the target (Debian's musl-tools, or for
@@ -30,18 +30,18 @@
 //!
 //! Incremental: cargo builds what's changed, and a file of the distribution is copied (and on a Mac
 //! signed) only when what it's copied from has. One build of a distribution at a time: another
-//! waits for it. Whether one is needed at all, without starting cargo, is libexec/bottle-vm-build's, which
+//! waits for it. Whether one is needed at all, without starting cargo, is libexec/bottle-runner-build's, which
 //! builds every distribution this machine builds.
 //!
 //! With --release, a release's (by default, of every TRIPLE this machine builds): the same files, built with cargo's `distribution` profile (no
 //! symbols, optimized across crates: smaller, and slower to build), with bottle and curate, built so
-//! too, beside bottle-vm (copied to runners with the rest; the dev shims build their own), and
+//! too, beside bottle-runner (copied to runners with the rest; the dev shims build their own), and
 //! Linux's mke2fs stripped,
 //! into $CARGO_TARGET_DIR's release-dists, as dist and dist-TRIPLE there (so a release's
-//! bottle-vm finds the other distributions it copies to runners among the release's, beside it).
+//! bottle-runner finds the other distributions it copies to runners among the release's, beside it).
 //! Without it, cargo's release profile, which the dev shims build, quickly.
 //! Every distribution has a manifest of its files (MANIFEST): each one's sha256 and name, as
-//! sha256sum writes them, which is what a runner's copy is compared with (bottle-vm's runner.rs).
+//! sha256sum writes them, which is what a runner's copy is compared with (bottle/src/runner/ssh.rs).
 
 use kernel::kernel;
 use libkrun::libkrun;
@@ -124,12 +124,12 @@ impl Profile {
         }
     }
 
-    /// What cargo builds for a distribution: bottle-vm, and for a release, bottle and curate too
+    /// What cargo builds for a distribution: bottle-runner, and for a release, bottle and curate too
     /// (the dev shims build their own).
     fn packages(self) -> &'static [&'static str] {
         match self {
-            Profile::Dev => &["-p", "bottle-vm"],
-            Profile::Release => &["-p", "bottle-vm", "-p", "bottle", "-p", "curate"],
+            Profile::Dev => &["-p", "bottle-runner"],
+            Profile::Release => &["-p", "bottle-runner", "-p", "bottle", "-p", "curate"],
         }
     }
 
@@ -249,7 +249,7 @@ fn dist(profile: Profile, mut targets: Vec<String>, out: Option<PathBuf>) -> Res
         ""
     };
     eprintln!(
-        "xtask: building {release}bottle-vm for {}...",
+        "xtask: building {release}bottle-runner for {}...",
         targets.join(", ")
     );
     let (mac, linux): (Vec<_>, Vec<_>) = outs
@@ -325,7 +325,7 @@ fn agents(profile: Profile, arches: &[&str]) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// What a distribution has beside bottle-vm, none of it cargo's: mke2fs, built for `triple`, and
+/// What a distribution has beside bottle-runner, none of it cargo's: mke2fs, built for `triple`, and
 /// the kernel for `arch`, the VMs' architecture. A release's Linux mke2fs is stripped (static, it
 /// carries musl's symbols too); a Mac's links libSystem, and is left as the linker signed it.
 fn beside_cli(
@@ -410,7 +410,7 @@ fn copy(from: &Path, to: &Path) -> Result<bool> {
     if time(to).is_some() && time(to) == time(from) {
         return Ok(false);
     }
-    // Removed first: a running bottle-vm's file is replaced, not written over.
+    // Removed first: a running bottle-runner's file is replaced, not written over.
     let _ = fs::remove_file(to);
     fs::copy(from, to)
         .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))?;

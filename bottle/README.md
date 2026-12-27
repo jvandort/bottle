@@ -342,17 +342,17 @@ A runner needs:
   Keychain (`ssh-add --apple-use-keychain`, `UseKeychain yes`), since bottle
   runs ssh in batch mode
 
-Nothing else, and no root: bottle copies bottle-vm there, the build for the
-runner's architecture that comes with the bottle-vm it runs here (static, so
+Nothing else, and no root: bottle copies bottle-runner there, the build for the
+runner's architecture that comes with the one it runs here (static, so
 it runs on any distribution), and runs it over ssh. It's all a runner has of
 bottle. (Untested on a real runner yet.)
 
 - **`bottle runner add RUNNER --ssh DESTINATION`** checks a machine and adds
   it under that name. `DESTINATION` is what you'd give ssh: a `Host` from
   `~/.ssh/config`, or `user@host`. It says what the machine lacks that bottle
-  can't set up itself, and copies bottle-vm over. Before each use of the
+  can't set up itself, and copies bottle-runner over. Before each use of the
   runner, what differs of it is copied again, file by file: each file's
-  sha256, from the manifest bottle-vm's build wrote beside it, against what
+  sha256, from the manifest bottle-runner's build wrote beside it, against what
   the runner's `sha256sum` says of its copy, and only the files that differ
   are sent.
 - **`bottle runner ls`** lists them: each one's state (attached, or detached
@@ -381,12 +381,12 @@ bottle. (Untested on a real runner yet.)
 - **`bottle runner rm RUNNER`** forgets a runner bottle has no bottles on.
   Nothing on the machine is touched.
 
-Runners are listed in `~/.bottle/runners.json`. On a runner, bottle-vm keeps
+Runners are listed in `~/.bottle/runners.json`. On a runner, bottle-runner keeps
 everything of its own in `~/.bottle`: its distribution (`~/.bottle/dist`),
-the images built there, the machines and the HTTP cache; and bottle keeps a
+the disks of the images built there, the machines and the HTTP cache; and bottle keeps a
 bare mirror there of each repo its bottles use, in `~/.bottle/git`, which your
 Mac pushes into as a drone is made, so its checkout borrows objects from the
-runner's disk. A drone's machine is its runner's bottle-vm's, by its own
+runner's disk. A drone's machine is its runner's own, by its
 name there (`bottle vm ls` here lists only this machine's).
 
 A drone works as a local bottle does, with these differences:
@@ -564,7 +564,7 @@ runner keeps its own images, built for its own CPU.
 An image's packages are kept up to date too. Before a new or resumed thread gets
 its bottle, bottle asks the image's apt repositories whether they have newer
 versions of what's installed, which takes a few tenths of a second. If they do, it says which, and apt
-updates them. The packages are a layer of their own, which is updated in a
+updates them. The packages are a disk of their own, which is updated in a
 copy that takes its place, and the features' `install.sh` scripts run again on
 top. Bottles there already keep the image they were made from. If a repository
 can't be reached, as when you're offline, bottle says so and uses the image it
@@ -811,7 +811,7 @@ too. Bottle doesn't start it: start both. The two may push into the same
 namespaces, as two people share a branch: a push that lost a race is refused,
 not lost.
 
-bottle-vm keeps its state (machines, images, the HTTP cache) in
+bottle-vm keeps its state (machines, disks, the HTTP cache) in
 `~/.bottle`, and bottle its own (threads, bottles' records, runners) in `~/.bottle`; `BOTTLE_VM_HOME` and `BOTTLE_HOME`
 name others.
 
@@ -861,7 +861,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle runner add` / `ls` / `check` / `ssh` / `detach` / `attach` / `rm` | The other machines bottle makes bottles on (see Runners) |
 | `bottle auth set` / `list` / `rm` | Credentials bottles get (see Credentials) |
 | `bottle serve start` / `stop` | What bottles' machines route to bottle: their git, credentials, ssh and messages; it stops itself once every thread is paused |
-| `bottle vm ...` | bottle-vm, which runs every bottle's VM, its machine: `bottle vm ls`, `bottle vm shell MACHINE`, and the rest (see [bottle-vm's commands](../vm/README.md#commands)) |
+| `bottle vm ...` | bottle-runner, which runs every bottle's VM, its machine, and builds images: `bottle vm ls`, `bottle vm stop MACHINE`, and the rest (see [bottle-vm's commands](../vm/README.md#commands)) |
 
 Each command records what it did in `~/.bottle/logs/bottle.log`. One that takes
 longer than `BOTTLE_SLOW` seconds (a fifth of a second unless set) also records where
@@ -878,9 +878,10 @@ Building an image shows what its steps say, each line with how long the build
 had taken by then (`[12.3s]`). The same is in a file for each build in
 `~/.bottle/logs/builds`, the last 20 of them, however the build ended. When a step
 says nothing for 30 seconds, the build says what's running in its VM, so if one
-seems stuck, wait for that before pressing Ctrl-C. The disk and console of a
-build that was killed are kept for a day, in `~/.bottle/vm/stages` and
-`$TMPDIR/bottle-build-*.console`.
+seems stuck, wait for that before pressing Ctrl-C. A build's VM is a machine like
+any other, so while it runs, `bottle vm ls` lists it (`build-...`) and
+`bottle vm shell MACHINE` opens a shell in it. The next build deletes the machine of one that
+was killed.
 
 Making, starting or resuming a bottle on a terminal also shows each step as it
 goes, with how long it's taken. The same steps are in the log, in parentheses,
@@ -964,12 +965,60 @@ cargo xtask test -- -p bottle
 ```
 
 bottle is a Rust program (this directory, in the repo's Cargo workspace; `bin/bottle` builds and runs it from a
-checkout). It runs the VM side's code (vm/) only by running bottle-vm, never by linking its crates
+checkout). It runs machines, and has images built, only by running bottle-runner, never by linking what's in it
 (`tests/boundary.rs` checks). What a thread is, is `src/threads.rs`'s; its bottle,
 `src/bottles.rs`'s, through `src/engine.rs`; what you type, `src/cli.rs`'s; bottle
 serve, `src/serve/`'s; features, `src/features.rs`'s (which says what a feature's
 `devcontainer-feature.json` may hold; `features_tests.rs` checks it) and `images.rs`'s (what builds
 their images).
+
+### bottle-runner
+
+What needs a machine's disks, processes, or network runs where the machines are, in one program,
+`bottle-runner`. Bottle runs it here, and over ssh on a runner, in the same way. It has:
+
+- **Machines and disks**, `bottle-vm` (`vm/cli`), a library that knows nothing of images. Its commands
+  are this program's (`bottle vm ls`, say).
+- **Images**, `bottle-image` (`bottle/image`), a library on top of it. Its commands are in
+  `bottle/runner`:
+
+| Command | |
+| --- | --- |
+| `images --json` | The images there are |
+| `image build` | Build one, or find it built |
+| `image rm IMAGE...` | Delete these, but for what a machine or another image is on, and any disk no image is left on |
+| `create MACHINE --image IMAGE ...` | `bottle vm create`, on an image's disks, with its environment and what it runs |
+
+These are for bottle and xtask to call, not for you.
+
+Everything else is bottle's, and stays where you run it: features and what they're built from, checks
+for newer packages, repos, credentials, threads, and `bottle serve`. Bottle decides what to build and
+what's stale, and bottle-runner does it. The types of what they say to each other are in
+`bottle-formats` (`vm/formats`), which is all of bottle-runner that bottle links. Nothing in `vm/`
+depends on images. `tests/boundary.rs` checks both.
+
+`image build` reads the recipe on stdin, as a line of JSON, then the features directory, as a tar, so
+it's the same here and over ssh. What the steps say is on its stderr, and the image it made on its
+stdout. Its stdin stays open until it's done. If it closes first, because you pressed Ctrl-C or the
+connection dropped, the machine it was building in is deleted. If bottle-runner itself is killed,
+the next build there deletes it.
+
+### Images
+
+An image is disks, each what one build changed on top of those below it. A build makes a machine on
+an image's disks, sends it the features directory, runs a recipe's steps in it, and keeps its disk. A
+registry's image is pulled by the machine it's for, with curl, and unpacked in a machine on nothing.
+Only an image of one layer can be used, which Debian's is. In an image of several, a layer can have
+marks that delete files of the layers below it, and nothing here reads those. A feature can still
+delete what's below it, since overlayfs records that on the build's own disk.
+
+A disk's name is a hash of what it was made from. What the image is (its tag, the disks below it,
+its environment, and what it runs) is in the disk's labels, so there's no other record to keep in
+step.
+
+`builds.rs` says which images are needed, which are current, and which are stale. Stale ones go as
+soon as something new is built, or a bottle is deleted, but for those a machine is still on. If an
+image goes between bottle finding it and making a machine on it, bottle looks again, once.
 
 `cargo test -p bottle` has the unit tests and those that need nothing else; `cargo xtask test`
 adds the rest, bottle driven as a person drives it, from outside
@@ -978,17 +1027,17 @@ with a repo to work in and a bottle home of its own (so a bottle serve of its ow
 stand-ins for what bottle runs, in `standin/` (bottle-standin, one program that's each by the name
 it's run as):
 
-- **bottle-vm**: its machines are directories, where what runs in a machine runs, its repos,
+- **bottle-runner**: its machines are directories, where what runs in a machine runs, its repos,
   home and mounts that directory's, so a thread's workspace is a real checkout, and a pause and
-  resume real snapshots of it; what bottle-vm did is in a JSON file a test reads.
+  resume real snapshots of it; what it was asked to do is in a JSON file a test reads.
 - **ssh**: a runner is a home on this machine, each command run there, a forward a symlink, so a
   thread's bottle on a runner is tested end to end (`drone.rs`).
 - **security**: the Keychain, as files.
 
-On a Mac, `cargo xtask test --vm` adds two that run real machines, on this checkout's bottle-vm
+On a Mac, `cargo xtask test --vm` adds two that run real machines, on this checkout's bottle-runner
 (its distribution, built first), and take minutes the first time, while they pull and build images:
 
-- `tests/krun_contract.rs`: what bottle relies on bottle-vm for, asked as bottle asks it.
-  Run it after changing bottle-vm, the agent or libkrun.
+- `tests/krun_contract.rs`: what bottle relies on bottle-runner for, asked as bottle asks it.
+  Run it after changing bottle-runner, the agent or libkrun.
 - `tests/end_to_end.rs`: a real thread, made and used through bottle and `bottle vm`, in its
   own `BOTTLE_VM_HOME` (`BOTTLE_E2E_HOME`, default `/tmp/bottle-e2e`).

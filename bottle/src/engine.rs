@@ -1,7 +1,7 @@
 //! The sandbox engine: everything bottle's threads ask of bottles.
 //!
 //! What they need is small -- validate a spec, create a bottle, read its state, start and delete
-//! it, run commands in it with pipes or a terminal. A command runs as bottle-vm's exec, on the
+//! it, run commands in it with pipes or a terminal. A command runs as bottle-runner's exec, on the
 //! machine the bottle is; the rest is bottles.rs's.
 
 use std::collections::BTreeMap;
@@ -11,8 +11,8 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::bottle_vm::Cli;
 use crate::bottles::{self, Known, Status};
+use crate::machines::Cli;
 use crate::specs::Spec;
 
 pub use crate::bottles::{MountRequest as Mount, Needed, Order};
@@ -299,7 +299,7 @@ impl Engine {
         };
         if code != 0 || sent != 0 {
             crate::interrupt::check()?;
-            return Err("copying failed".into()); // bottle-vm has said why
+            return Err("copying failed".into()); // bottle-runner has said why
         }
         let went = stdout.trim();
         Ok(match dst.0 {
@@ -311,7 +311,7 @@ impl Engine {
         })
     }
 
-    /// A side of a copy, as bottle-vm's cp takes it, with the bottle-vm it's that one's: a bottle's
+    /// A side of a copy, as bottle-runner's cp takes it, with the bottle-runner it's that one's: a bottle's
     /// (started, if it's stopped) MACHINE:PATH, on its runner's; else a path here, on this machine's.
     fn cp_side(&self, (name, path): (Option<&str>, &str)) -> Result<(Cli, String), String> {
         let Some(name) = name else {
@@ -380,7 +380,7 @@ impl From<Failed> for String {
     }
 }
 
-/// A path here, as bottle-vm's cp takes it: a colon in a relative path would name a machine.
+/// A path here, as bottle-runner's cp takes it: a colon in a relative path would name a machine.
 fn local_side(path: &str) -> String {
     if path.starts_with('/') || !path.contains(':') {
         path.to_string()
@@ -389,8 +389,8 @@ fn local_side(path: &str) -> String {
     }
 }
 
-/// The command lines that copy `src` to `dst`, each a side as bottle-vm's cp takes it with the
-/// bottle-vm it's that one's: one cp, if they're one bottle-vm's; else two, the first's tar on
+/// The command lines that copy `src` to `dst`, each a side as bottle-runner's cp takes it with the
+/// bottle-runner it's that one's: one cp, if they're one bottle-runner's; else two, the first's tar on
 /// stdout piped to the second.
 pub fn copy_commands(src: &(Cli, String), dst: &(Cli, String)) -> Vec<Vec<String>> {
     let ((src_cli, src_spec), (dst_cli, dst_spec)) = (src, dst);
@@ -409,15 +409,15 @@ mod copy_tests {
     use crate::tempdir;
 
     #[test]
-    fn one_cp_on_one_bottle_vm_else_a_pipe_of_two() {
+    fn one_cp_on_one_runner_else_a_pipe_of_two() {
         let env = tempdir::isolated();
-        tempdir::set(&env, "BOTTLE_VM", "/opt/bottle-vm");
+        tempdir::set(&env, "BOTTLE_RUNNER", "/opt/bottle-runner");
         tempdir::set(&env, "BOTTLE_CLI", "/opt/bottle");
         let side = |cli: &Cli, path: &str| (cli.clone(), path.to_string());
         let (here, boxed, other) = (Cli::Local, Cli::runner("box"), Cli::runner("other"));
         assert_eq!(
             copy_commands(&side(&here, "./a"), &side(&here, "m:b")),
-            [["/opt/bottle-vm", "cp", "./a", "m:b"]]
+            [["/opt/bottle-runner", "cp", "./a", "m:b"]]
         );
         assert_eq!(
             copy_commands(&side(&boxed, "m:a"), &side(&boxed, "n:b")),
@@ -427,7 +427,7 @@ mod copy_tests {
             copy_commands(&side(&boxed, "m:a"), &side(&here, "b")),
             [
                 vec!["/opt/bottle", "on", "box", "cp", "m:a", "-"],
-                vec!["/opt/bottle-vm", "cp", "-", "b"]
+                vec!["/opt/bottle-runner", "cp", "-", "b"]
             ]
         );
         assert_eq!(

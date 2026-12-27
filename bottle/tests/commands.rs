@@ -220,7 +220,7 @@ fn stopping_one_waits_till_its_gone() {
 }
 
 #[test]
-fn bottle_vm_is_bottle_vm_with_its_arguments_and_exit_status() {
+fn bottle_vm_is_bottle_runner_with_its_arguments_and_exit_status() {
     let home = Home::new("v");
     let vm = home.0.join("vm");
     fs::write(&vm, "#!/bin/sh\necho \"$@\"\necho to stderr >&2\nexit 3\n").unwrap();
@@ -228,7 +228,7 @@ fn bottle_vm_is_bottle_vm_with_its_arguments_and_exit_status() {
     let out = Command::new(BOTTLE)
         .args(["vm", "exec", "m", "-t", "--", "ls", "--help"])
         .env("BOTTLE_HOME", &home.0)
-        .env("BOTTLE_VM", &vm)
+        .env("BOTTLE_RUNNER", &vm)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3));

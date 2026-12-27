@@ -348,11 +348,11 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("vm")
-                .about("bottle-vm: this machine's machines and images, as bottle makes them")
+                .about("bottle-runner: this machine's machines, as bottle makes them")
                 .long_about(
-                    "Run bottle-vm, which runs every bottle's VM, its machine, with these arguments: `bottle vm ls`, \
-                     `bottle vm shell MACHINE`, `bottle vm exec MACHINE -- COMMAND`, `bottle vm images`, and the \
-                     rest (`bottle vm` alone lists them). It's $BOTTLE_VM, else the one beside bottle, else the one \
+                    "Run bottle-runner, which runs every bottle's VM, its machine, with these arguments: `bottle vm ls`, \
+                     `bottle vm start MACHINE`, `bottle vm stop MACHINE`, `bottle vm shell MACHINE`, `bottle vm exec MACHINE -- COMMAND`, and \
+                     the rest (`bottle vm` alone lists them). It's $BOTTLE_RUNNER, else the one beside bottle, else the one \
                      on PATH.",
                 )
                 .disable_help_flag(true)

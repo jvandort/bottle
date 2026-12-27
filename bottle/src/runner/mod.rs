@@ -4,18 +4,17 @@
 //! DESTINATION from ~/.ssh/config, or user@host, with their keys and agent. ssh runs in batch mode,
 //! never asking for a password or a host key: a runner it can't reach without asking is unreachable.
 //! Each runner gets one shared connection (ssh's ControlMaster), kept for a while after its last
-//! use. A runner has bottle-vm and nothing else of bottle's, in ~/.bottle/dist there: the
-//! distribution for its architecture of the bottle-vm bottle runs here, copied over whenever it
-//! differs, file by file (ensure_dist), before anything's asked of it. That's bottle-vm's own, if
+//! use. A runner has bottle-runner and nothing else of bottle's, in ~/.bottle/dist there: the
+//! distribution for its architecture of the bottle-runner bottle runs here, copied over whenever it
+//! differs, file by file (ensure_dist), before anything's asked of it. That's bottle-runner's own, if
 //! it's built for the runner's target, else the one beside it (`dist-TARGET`; in
-//! $BOTTLE_RUNNER_DISTS instead, if it's set): every distribution is built with bottle-vm, so none
+//! $BOTTLE_RUNNER_DISTS instead, if it's set): every distribution is built with bottle-runner, so none
 //! is built for a runner when it's used.
 //!
-//! `on NAME COMMAND...` is bottle-vm's COMMAND there, its own machines by their own names: its
+//! `on NAME COMMAND...` is bottle-runner's COMMAND there, its own machines by their own names: its
 //! output, exit status and (for `exec -t` and `shell`) terminal this process's; `--connect-timeout
 //! SECONDS` before NAME waits that long for it to answer, not 10 (a list asks briefly). Paths in its
-//! arguments are the runner's, but for `image build`'s recipe, what it mounts and its --network
-//! file, which are this machine's, sent with it. `runner ssh` is the shared connection, for a
+//! arguments are the runner's. What it reads of this machine's comes on its stdin. `runner ssh` is the shared connection, for a
 //! command there: what git's GIT_SSH_COMMAND can be, with a URL `NAME:PATH` and
 //! GIT_SSH_VARIANT=simple. `runner check` says what a machine (a runner's, or one to add) is and
 //! what it lacks, and adds nothing.
@@ -78,7 +77,7 @@ const PERSIST: u32 = 600;
 const CONNECT_TIMEOUT: u32 = 10;
 /// macOS caps unix socket paths at 104 bytes; a control socket's is ssh's to extend, by up to 17.
 const MAX_CONTROL_PATH: usize = 80;
-/// Where a runner has bottle-vm, under its home.
+/// Where a runner has bottle-runner, under its home.
 const DIST: &str = ".bottle/dist";
 /// Beside a distribution's files, as bottle's build writes it: each one's sha256 and name, as
 /// sha256sum writes them.

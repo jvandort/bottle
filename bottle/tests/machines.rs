@@ -1,4 +1,4 @@
-//! bottle's own bottles, end to end through `bottle`: the stand-in bottle-vm, and bottle serve for
+//! bottle's own bottles, end to end through `bottle`: the stand-in bottle-runner, and bottle serve for
 //! real. What a thread's bottle is made of, in what order, what's rolled back when a step fails,
 //! how it's started again, listed and deleted, the images it's built from, its credentials, and a
 //! thread's bottle on a runner.
@@ -98,23 +98,24 @@ fn its_machine_is_made_with_its_image_memory_objects_and_policy() {
     f.ok(&["configure", "--memory", "3G", "--disk", "50G"]);
     f.ok(&["new", "t"]);
     let machine = f.machine("t");
-    let cpus = std::thread::available_parallelism()
-        .unwrap()
-        .get()
-        .to_string();
+    let images = f.images();
+    let image = images.last().unwrap();
+    assert_eq!(image["tag"], "localhost/bottle/base:with-tools");
+    assert_eq!(machine["disks"], image["disks"]);
     assert_eq!(
-        (
-            &machine["image"],
-            &machine["mem"],
-            &machine["storage"],
-            &machine["cpus"]
-        ),
-        (
-            &json!("localhost/bottle/base:with-tools"),
-            &json!("3072"),
-            &json!("50"),
-            &json!(cpus)
-        )
+        machine["run"],
+        json!([
+            "/usr/bin/tini",
+            "-s",
+            "--",
+            "/usr/local/bin/bottle-entrypoint",
+            "true"
+        ])
+    );
+    // All its host's CPUs, which is what it has when none are said.
+    assert_eq!(
+        (&machine["mem"], &machine["storage"], &machine["cpus"]),
+        (&json!("3072"), &json!("50"), &Value::Null)
     );
     assert_eq!(
         (&machine["user"], &machine["workdir"], &machine["labels"]),
@@ -124,10 +125,12 @@ fn its_machine_is_made_with_its_image_memory_objects_and_policy() {
             &json!({"thread": "t"})
         )
     );
-    assert_eq!(
-        machine["env"],
-        json!({"BOTTLE_WORKDIR": "/workspace/project", "BOTTLE_MIRROR_ENV": "BOTTLE_WORKDIR"})
-    );
+    // The image's environment, with its own.
+    let mut env = image["env"].clone();
+    assert_eq!(env["LANG"], "C.UTF-8");
+    env["BOTTLE_WORKDIR"] = json!("/workspace/project");
+    env["BOTTLE_MIRROR_ENV"] = json!("BOTTLE_WORKDIR");
+    assert_eq!(machine["env"], env);
     assert!(strs(&machine["mounts"]).contains(&format!(
         "{}/.git/objects:/mnt/objects/workspace/project:ro",
         f.repo.display()
@@ -396,21 +399,40 @@ fn images_are_built_once_then_kept() {
 }
 
 #[test]
+fn images_gone_since_they_were_found_are_built_again() {
+    let f = Bottle::new();
+    f.ok(&["new", "t"]);
+    f.ok(&["delete", "t", "--yes"]);
+    // As another bottle process leaves them, which found them stale.
+    let out = f.with(&["new", "u"], &[("FAKE_CLI_SWEPT", "1")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(builds(&f).len(), 6);
+    let last = f.images().last().unwrap()["disks"].clone();
+    assert_eq!(f.machine("u")["disks"], last);
+}
+
+/// Another image, of `tag`, on a disk of its own.
+fn add_image(state: &mut Value, tag: &str, labels: Value) {
+    let disks = state["disks"].as_array_mut().unwrap();
+    let kept = json!({"tag": tag, "lowers": [], "labels": labels}).to_string();
+    let n = disks.len();
+    disks.push(json!({"name": format!("disk-{n}"), "made": 1000 + n,
+                      "labels": {"bottle.image": kept}}));
+}
+
+#[test]
 fn an_image_gone_stale_is_removed_when_a_bottle_goes() {
     let f = Bottle::new();
     f.ok(&["new", "t"]);
     let mut state = f.cli();
-    state["images"].as_array_mut().unwrap().push(json!({
-        "tag": "localhost/bottle/base:with-gone", "stage": "s", "disks": ["s.ext4"],
-        "labels": {"bottle.inputs": "old", "bottle.features": "gone"}}));
+    add_image(
+        &mut state,
+        "localhost/bottle/base:with-gone",
+        json!({"bottle.inputs": "old", "bottle.features": "gone"}),
+    );
     f.set_cli(&state);
     f.ok(&["delete", "t", "--yes"]);
-    let tags: Vec<Value> = f.cli()["images"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["tag"].clone())
-        .collect();
+    let tags: Vec<Value> = f.images().iter().map(|i| i["tag"].clone()).collect();
     assert!(!tags.contains(&json!("localhost/bottle/base:with-gone")));
     assert!(tags.contains(&json!("localhost/bottle/base:with-tools")));
 }
@@ -491,7 +513,12 @@ fn interrupted(f: &Bottle, slow: &str, again_at: Option<&str>) -> (i32, String) 
         stderr.read_to_string(&mut text).unwrap();
         text
     });
-    for step in [slow.split(',').next(), again_at].into_iter().flatten() {
+    // `image build`, as it's called.
+    let first = slow
+        .split(',')
+        .next()
+        .map(|s| if s == "build" { "image" } else { s });
+    for step in [first, again_at].into_iter().flatten() {
         let deadline = Instant::now() + Duration::from_secs(30);
         while f.calls(step).is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -517,6 +544,17 @@ fn an_interrupted_bottle_is_rolled_back() {
     assert!(!f.thread_dir("t").join("bottles").exists());
     assert!(current_slot(&f.thread_dir("t")).is_none());
     assert_eq!(git_in(&f.repo, &["remote"]), "");
+}
+
+#[test]
+fn one_interrupted_as_its_image_is_built_makes_nothing() {
+    let f = Bottle::new();
+    let (code, err) = interrupted(&f, "build", None);
+    assert_eq!(code, 130, "{err}");
+    assert!(err.ends_with("bottle: error: interrupted\n"), "{err}");
+    assert_eq!(f.cli()["machines"], json!({}));
+    assert!(f.calls("create").is_empty() && builds(&f).is_empty());
+    assert!(!f.thread_dir("t").join("bottles").exists());
 }
 
 #[test]
@@ -769,9 +807,13 @@ fn a_feature_with_a_credential_gets_its_stand_in_never_the_credential() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     let env = f.machine("t")["env"].as_object().unwrap().clone();
     assert!(env.values().any(|v| v == harness::STANDIN), "{env:?}");
+    let image_env = f.images().last().unwrap()["env"].clone();
+    let image_env = image_env.as_object().unwrap();
     let mut others: Vec<&str> = env
         .keys()
         .map(String::as_str)
+        // The image's own are in its /etc/environment already.
+        .filter(|k| !image_env.contains_key(*k))
         .filter(|k| *k != "BOTTLE_MIRROR_ENV")
         .collect();
     others.sort();
@@ -1434,13 +1476,9 @@ fn base_is_the_base_feature_on_debian_running_bottles_entrypoint() {
             .any(|s| s["cwd"] == "/run/bottle-build/base"),
         "{recipe}"
     );
-    let features = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/features"))
-        .canonicalize()
-        .unwrap();
-    assert_eq!(
-        recipe["mount"],
-        json!({"source": features, "target": "/run/bottle-build"})
-    );
+    // Every feature's directory, sent to it.
+    assert_eq!(recipe["given"]["target"], "/run/bottle-build");
+    assert!(recipe["given"]["bytes"].as_u64().unwrap() > 10_000);
     assert!(recipe["labels"]["bottle.inputs"].is_string());
     // The public network, its apt repositories kept, and nothing routed.
     let network = base["network"].as_object().unwrap();
@@ -1452,8 +1490,6 @@ fn base_is_the_base_feature_on_debian_running_bottles_entrypoint() {
             .iter()
             .any(|c| c["host"] == "deb.debian.org")
     );
-    // Cleaned up after.
-    assert!(!f.calls("gc").is_empty());
 }
 
 #[test]
@@ -1462,8 +1498,8 @@ fn a_combination_is_on_base_by_its_tag_and_says_its_features() {
     let recipe = builds(&f)[1]["recipe"].clone();
     assert_eq!(recipe["from"], "localhost/bottle/base:latest");
     assert_eq!(recipe["labels"]["bottle.features"], "tools");
-    // Not bottle-vm's, and what it's built on runs, then.
-    assert!(recipe.get("features").is_none() && recipe.get("entrypoint").is_none());
+    // What it's on runs in it, then.
+    assert_eq!(recipe["entrypoint"], builds(&f)[0]["recipe"]["entrypoint"]);
 }
 
 #[test]
@@ -1536,7 +1572,7 @@ fn with_packages() -> Bottle {
 /// What dpkg-query says in the next builds.
 fn installed(f: &Bottle, packages: &str) {
     let mut state = f.cli();
-    state["says"] = json!({"bottle.packages": packages});
+    state["says"] = json!(packages);
     f.set_cli(&state);
 }
 
@@ -1546,7 +1582,7 @@ const SECURITY: &str = "debian-security/dists/trixie-security";
 fn packages_out_of_date_are_updated_in_their_stage_and_the_rest_built_on_it() {
     let f = with_packages();
     f.ok(&["new", "t"]);
-    let before = f.cli()["images"].clone();
+    let before = f.images();
     // Nothing newer: nothing's built.
     f.ok(&["new", "u"]);
     assert_eq!(builds(&f).len(), 3);
@@ -1577,23 +1613,29 @@ fn packages_out_of_date_are_updated_in_their_stage_and_the_rest_built_on_it() {
         recipe["labels"]["bottle.updates-tried"],
         "sudo=1.9-1+deb13u2"
     );
-    // As many stages as there were, base's the same one, and the bottle's on the new ones.
-    let disks = |images: &Value, tag: &str| {
-        let all = images.as_array().unwrap();
-        all.iter().find(|i| i["tag"] == tag).unwrap()["disks"].clone()
+    // As many disks as there were, base's the same one, and the bottle's on the new ones.
+    let disks = |images: &[Value], tag: &str| {
+        images.iter().rev().find(|i| i["tag"] == tag).unwrap()["disks"].clone()
     };
-    let after = f.cli()["images"].clone();
+    let after = f.images();
     let (old, new) = (
         disks(&before, "localhost/bottle/base:with-tools"),
         disks(&after, "localhost/bottle/base:with-tools"),
     );
     assert_eq!(new.as_array().unwrap().len(), old.as_array().unwrap().len());
-    assert_eq!(new[0], old[0]);
-    assert_ne!(new[1], old[1]);
+    assert_eq!((&new[0], &new[1]), (&old[0], &old[1]));
+    assert_ne!(new[2], old[2]);
     assert_eq!(
-        new[1],
-        disks(&after, "localhost/bottle/packages:with-tools")[1]
+        new[2],
+        disks(&after, "localhost/bottle/packages:with-tools")[2]
     );
+    // The old ones stay for the bottles on them, and go with the last.
+    let tagged = |tag: &str| f.images().iter().filter(|i| i["tag"] == tag).count();
+    assert_eq!(tagged("localhost/bottle/packages:with-tools"), 2);
+    f.ok(&["delete", "t", "--yes"]);
+    assert_eq!(tagged("localhost/bottle/packages:with-tools"), 2);
+    f.ok(&["delete", "u", "--yes"]);
+    assert_eq!(tagged("localhost/bottle/packages:with-tools"), 1);
 
     f.ok(&["new", "w"]);
     assert_eq!(builds(&f).len(), 5);
@@ -1617,14 +1659,17 @@ fn an_update_apt_holds_back_is_tried_once() {
 fn an_update_that_failed_to_get_its_image_built_is_finished_by_the_next_bottle() {
     let f = with_packages();
     f.ok(&["new", "t"]);
-    // The packages' stage is another one, and the image isn't on it.
+    // The packages were updated since, in another disk, and the image isn't on it.
     let mut state = f.cli();
-    let images = state["images"].as_array_mut().unwrap();
-    let packages = images
-        .iter_mut()
-        .find(|i| i["tag"] == "localhost/bottle/packages:with-tools")
-        .unwrap();
-    packages["disks"][1] = json!("another.ext4");
+    let disks = state["disks"].as_array_mut().unwrap();
+    let packages = disks.iter().find(|d| {
+        let kept = d["labels"]["bottle.image"].as_str().unwrap();
+        kept.contains("\"localhost/bottle/packages:with-tools\"")
+    });
+    let mut another = packages.unwrap().clone();
+    another["name"] = json!("another");
+    another["made"] = json!(1000);
+    disks.push(another);
     f.set_cli(&state);
     f.ok(&["new", "u"]);
     let made = builds(&f);
@@ -1749,18 +1794,14 @@ fn a_repos_own_feature_is_in_its_bottles_image_with_what_it_needs() {
     );
     // The last but for what no longer trusts the builds' CA.
     assert_eq!(steps[steps.len() - 2]["cwd"], "/run/bottle-build/repo");
-    // Built from the features bottle ships and the repo's, together, in a directory that's gone.
-    let source = PathBuf::from(recipe["mount"]["source"].as_str().unwrap());
-    assert!(!source.exists(), "{}", source.display());
+    // Given the features bottle ships and the repo's, together.
+    let given = |recipe: &Value| recipe["given"]["bytes"].as_u64().unwrap();
+    assert!(given(recipe) > given(&builds(&made())[0]["recipe"]));
     // Kept, by the cleanup after it.
     assert!(
-        f.cli()["images"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|i| i["tag"] == tag),
+        f.images().iter().any(|i| i["tag"] == tag),
         "{:?}",
-        f.cli()["images"]
+        f.images()
     );
 }
 
@@ -1817,9 +1858,7 @@ fn a_repos_feature_cant_take_credentials_or_options_the_spec_contradicts() {
 
 /// The tags of the images here.
 fn image_tags(f: &Bottle) -> Vec<String> {
-    f.cli()["images"]
-        .as_array()
-        .unwrap()
+    f.images()
         .iter()
         .map(|i| i["tag"].as_str().unwrap().to_string())
         .collect()
@@ -1985,7 +2024,7 @@ fn each_builds_output_is_kept_in_a_log_of_its_own_however_it_ends() {
         failed[0]
     );
     assert!(
-        failed[0].contains("s] Ended: exit status: 1"),
+        failed[0].contains("the image build failed") && failed[0].contains("s] Ended: "),
         "{}",
         failed[0]
     );
@@ -1995,7 +2034,7 @@ fn each_builds_output_is_kept_in_a_log_of_its_own_however_it_ends() {
     assert_eq!(all[0], failed[0]);
     let last = all.last().unwrap();
     assert!(last.contains("s] installing "), "{last}");
-    assert!(last.contains("s] Ended: exit status: 0"), "{last}");
+    assert!(last.contains("s] Ended: built"), "{last}");
 }
 
 #[test]
@@ -2003,22 +2042,28 @@ fn a_build_that_fails_makes_nothing() {
     let f = Bottle::new();
     let out = f.with(&["new", "t"], &[("FAKE_CLI_FAIL", "build")]);
     assert_eq!(out.code, 1);
-    assert!(out.stderr.contains("image build failed"), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("building localhost/bottle/base:latest: /bin/sh -c"),
+        "{}",
+        out.stderr
+    );
     assert!(f.calls("create").is_empty());
+    // Not its machine either, nor any image, but for Debian's, which was pulled.
+    assert_eq!(f.cli()["machines"], json!({}));
+    assert_eq!(f.images(), Vec::<Value>::new());
 }
 
 #[test]
 fn stale_images_are_forgotten_and_whats_current_or_someone_elses_kept() {
     let f = made();
-    let current = f.cli()["images"]
-        .as_array()
-        .unwrap()
+    let current = f
+        .images()
         .iter()
         .find(|i| i["tag"] == "localhost/bottle/base:with-tools")
         .unwrap()["labels"]["bottle.inputs"]
         .clone();
     let mut state = f.cli();
-    let images = state["images"].as_array_mut().unwrap();
     for (tag, labels) in [
         (
             "localhost/bottle/base:with-old",
@@ -2035,13 +2080,12 @@ fn stale_images_are_forgotten_and_whats_current_or_someone_elses_kept() {
         // Someone else's: nothing says what it's made from, and bottle can't build it.
         ("elsewhere/image:latest", json!({})),
     ] {
-        images.push(json!({"tag": tag, "stage": "s", "disks": ["s.ext4"], "labels": labels}));
+        add_image(&mut state, tag, labels);
     }
     f.set_cli(&state);
     f.ok(&["delete", "t", "--yes"]);
-    let left: Vec<String> = f.cli()["images"]
-        .as_array()
-        .unwrap()
+    let left: Vec<String> = f
+        .images()
         .iter()
         .map(|i| i["tag"].as_str().unwrap().to_string())
         .collect();
@@ -2054,9 +2098,5 @@ fn stale_images_are_forgotten_and_whats_current_or_someone_elses_kept() {
             "elsewhere/image:latest"
         ]
     );
-    assert_eq!(f.cli()["images"][2]["labels"]["bottle.inputs"], current);
-    assert_eq!(
-        f.cli()["calls"].as_array().unwrap().last().unwrap(),
-        &json!(["gc"])
-    );
+    assert_eq!(f.images()[2]["labels"]["bottle.inputs"], current);
 }

@@ -1,47 +1,41 @@
-//! Bottle images, built: Debian, then the base feature (the bottle contract), then a bottle's
-//! features (images.rs works out what to build; this builds it, with bottle-vm, where a bottle is
-//! made).
+//! Bottle images: Debian, then the base feature (the bottle contract), then a bottle's features.
+//! images.rs has what builds each. This works out which a bottle's machine takes, and has the
+//! bottle-runner where the machine will be, here or on a runner, build those that are missing.
 //!
-//! An image is stages: ext4 disks, each what one build wrote on top of the stages below it, stacked
-//! by overlayfs when a machine boots (see bottle-vm's build). Machines on the same stages share
-//! them, and the host's cache of them: every bottle's image is Debian's stage, base's on it, its
-//! features' packages on that, and the rest of its features on them.
+//! An image is disks, each what one build wrote on top of those below it, stacked by overlayfs when a
+//! machine boots. Machines on the same disks share them, and the host's cache of them: every bottle's
+//! image is Debian's disk, base's on it, its features' packages on that, and the rest of its features
+//! on them.
 //!
 //! Before a bottle is made, its image's apt repositories are asked whether they have newer packages
-//! than it has (updates.rs). If so, apt updates the packages' stage, in a copy that takes its tag's
-//! place, and the stage on it is built again.
+//! than it has (updates.rs). If so, apt updates the packages' disk, in a copy that makes a new image
+//! of the same tag, and the disk on it is built again.
 //!
-//! A build is a recipe on a registry's image (pull: its reference) or on one of bottle's built here
-//! (from: its tag): steps run in a VM, a directory of this repo mounted read-only where they run,
-//! nothing of it copied in.
-//!
-//! Built images are bottle-vm's, in its store where it runs (here, or a runner), by their tags
-//! (`bottle-vm images`); labels are the stage's. A stage's name is a hash of what it was built
-//! from, so rebuilding a tag never replaces a stage a machine was made from; `bottle-vm gc` deletes
-//! those nothing uses, keeping every tagged image and every machine's stages whatever its state.
-//! bottle names tags, and nothing of bottle-vm's store itself.
+//! An image is current when it's the last one made of its tag from what it's built from now (its
+//! inputs, a label), on what it should be on. The others are stale: once something's been
+//! built, or a bottle is deleted, bottle names them, and bottle-runner deletes those no machine is on.
+//! Nothing else about images is kept, here or there: a disk's labels say all of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use bottle_formats::listing::Image;
+use bottle_formats::image::{Build, Context, Image, Network, On, Recipe};
+use bottle_formats::pack::pack;
 use bottle_formats::policy::Policy;
-use bottle_formats::recipe::Recipe;
 
-use crate::bottle_vm::{Cli, images_cli};
 use crate::features::BASE;
 use crate::features::repo::RepoFeature;
 use crate::features::{self, Feature};
-use crate::images::{self, REPOSITORY};
+use crate::images::{self, FEATURES_LABEL, MOUNT, REPOSITORY};
 use crate::runners::Runner;
-use crate::updates;
+use crate::{machines, updates};
 
 /// Every image bottle builds records a hash of what it was built from. An image whose inputs have
 /// changed since is stale: it's rebuilt when next needed, and deleted once no machine uses it.
 const INPUTS_LABEL: &str = "bottle.inputs";
-const FEATURES_LABEL: &str = "bottle.features";
-/// Where a build's directory is in its VM: on /run's tmpfs, so nothing of it is on the stage.
-const MOUNT: &str = "/run/bottle-build";
 
 /// What the base image with `features` is built from: base's alone, without any; and with
 /// repos' features, git's id for each one's directory (`repos`) too.
@@ -83,47 +77,107 @@ pub fn ask_for_updates(specs: &[String]) {
     }
 }
 
+/// The last image made of `tag` from `inputs`, and on `below` if that's given.
+fn current<'a>(
+    images: &'a [Image],
+    tag: &str,
+    inputs: &str,
+    below: Option<&Image>,
+) -> Option<&'a Image> {
+    images.iter().rev().find(|i| {
+        i.tag == tag
+            && i.labels.get(INPUTS_LABEL).map(String::as_str) == Some(inputs)
+            && below.is_none_or(|b| i.below() == b.disks)
+    })
+}
+
+/// Whether `failure` is that an image wasn't there: found, then deleted by another bottle process that
+/// found it stale.
+pub fn is_gone(failure: &str) -> bool {
+    failure.starts_with("no image ")
+}
+
 /// Build the base image with the features in `specs`, and those of `repos`, in order, on
-/// `runner`, and what's under it, if missing or stale there, or if its packages are out of date;
-/// return its tag.
+/// `runner`, and what's under it, if missing or stale there, or if its packages are out of date.
+/// Return its name there.
 pub fn ensure_built(
     specs: &[String],
     repos: &[RepoFeature],
     runner: &Runner,
 ) -> Result<String, String> {
     let features = features::resolve(specs)?;
+    let (image, built) = match build_missing(&features, repos, runner) {
+        Err(e) if is_gone(&e) => build_missing(&features, repos, runner),
+        done => done,
+    }?;
+    if built && let Err(e) = remove_stale(runner) {
+        crate::log::say!("images", "bottle: couldn't remove stale images: {e}");
+    }
+    Ok(image.name)
+}
+
+/// The image, and whether anything was built for it.
+fn build_missing(
+    features: &[Feature],
+    repos: &[RepoFeature],
+    runner: &Runner,
+) -> Result<(Image, bool), String> {
     let words = |of: fn(&RepoFeature) -> &str| repos.iter().map(of).collect::<Vec<_>>();
     let (keys, trees) = (words(|r| &r.repo), words(|r| &r.tree));
-    let tag = images::image_tag(&features, &keys);
-    let mut built = ensure_base(runner)?;
+    let there = machines::images(&runner.cli)?;
+
+    let (tag, inputs) = (images::tag(BASE), images::base_inputs()?);
+    let (base, mut built) = match current(&there, &tag, &inputs, None) {
+        Some(image) => (image.clone(), false),
+        None => {
+            say_building(&tag, runner);
+            let recipe = images::base()?;
+            (
+                build(&features::dir(), &tag, &inputs, recipe, runner)?,
+                true,
+            )
+        }
+    };
     if features.is_empty() && repos.is_empty() {
-        // Fresh, if it was just built.
-        built = built || update(&tag, &features, runner)?;
-    } else {
-        let packages = images::packages_tag(&features, &keys);
-        let inputs = packages_inputs(&features, &trees)?;
-        if !is_current(&packages, &inputs, &runner.cli)? {
-            build_with(&packages, &inputs, repos, runner, |repos| {
-                images::packages_with(&features, repos)
-            })?;
-            built = true;
+        // Up to date, if it was just built.
+        return if built {
+            Ok((base, true))
         } else {
-            built = update(&packages, &features, runner)? || built;
+            up_to_date(base, features, runner)
+        };
+    }
+
+    let tag = images::packages_tag(features, &keys);
+    let inputs = packages_inputs(features, &trees)?;
+    let packages = match current(&there, &tag, &inputs, None) {
+        Some(image) => {
+            let (image, updated) = up_to_date(image.clone(), features, runner)?;
+            built |= updated;
+            image
         }
-        let inputs = inputs_of(&features, &trees)?;
-        if !is_current(&tag, &inputs, &runner.cli)? || !is_on(&tag, &packages, &runner.cli)? {
-            build_with(&tag, &inputs, repos, runner, |repos| {
-                images::image_with(&features, repos)
-            })?;
+        None => {
             built = true;
+            build_with(&tag, &inputs, repos, runner, |repos| {
+                images::packages_with(&base.name, features, repos)
+            })?
+        }
+    };
+
+    let tag = images::image_tag(features, &keys);
+    let inputs = inputs_of(features, &trees)?;
+    match current(&there, &tag, &inputs, Some(&packages)) {
+        Some(image) => Ok((image.clone(), built)),
+        None => {
+            let image = build_with(&tag, &inputs, repos, runner, |repos| {
+                images::image_with(&packages.name, features, repos)
+            })?;
+            Ok((image, true))
         }
     }
-    if built {
-        for name in remove_stale(runner)? {
-            crate::log::say!("images", "Removed stale image {name}");
-        }
-    }
-    Ok(tag)
+}
+
+fn say_building(tag: &str, runner: &Runner) {
+    crate::log::say!("images", "Building {tag}{}...", place(runner));
 }
 
 /// Build `tag` from the recipe `recipe` makes of the repos' features, each extracted.
@@ -133,13 +187,12 @@ fn build_with(
     repos: &[RepoFeature],
     runner: &Runner,
     recipe: impl FnOnce(&[(Feature, &RepoFeature)]) -> Result<Recipe, String>,
-) -> Result<(), String> {
-    crate::log::say!("images", "Building {tag}{}...", place(runner));
+) -> Result<Image, String> {
+    say_building(tag, runner);
     if repos.is_empty() {
-        build_recipe(&features::dir(), tag, inputs, &recipe(&[])?, &runner.cli)?;
-        return Ok(());
+        return build(&features::dir(), tag, inputs, recipe(&[])?, runner);
     }
-    // The features bottle ships and the repos', in one directory to mount.
+    // The features bottle ships and the repos', in one directory to send.
     let context = Staged::new()?;
     copy_into(&features::dir(), context.path())?;
     let mut theirs = Vec::new();
@@ -148,16 +201,21 @@ fn build_with(
         features::repo::free(&features::dir(), &id)?;
         theirs.push((found.extract(context.path(), &id)?, found));
     }
-    build_recipe(context.path(), tag, inputs, &recipe(&theirs)?, &runner.cli)?;
-    Ok(())
+    build(context.path(), tag, inputs, recipe(&theirs)?, runner)
 }
 
-/// Bring the packages of `tag` (base's image, or the packages of `features`) up to date on `runner`,
-/// if its repositories have newer ones than it has: whether they did. If one can't be asked, that's
-/// said, and what the image has from it is what there is.
-fn update(tag: &str, features: &[Feature], runner: &Runner) -> Result<bool, String> {
-    let labels = built_labels(tag, &runner.cli)?.unwrap_or_default();
-    let label = |name: &str| labels.get(name).map(String::as_str).unwrap_or_default();
+/// `image` (base's, or the packages of `features`), or if its repositories have newer packages than it
+/// has, the image that has them, built on `runner`; and whether that was built. If one can't be asked,
+/// that's said, and what the image has from it is what there is.
+fn up_to_date(
+    image: Image,
+    features: &[Feature],
+    runner: &Runner,
+) -> Result<(Image, bool), String> {
+    let label = |name: &str| {
+        let label = image.labels.get(name);
+        label.map(String::as_str).unwrap_or_default()
+    };
     let found = updates::found(
         label(images::PACKAGES_LABEL),
         label(images::TRIED_LABEL),
@@ -171,13 +229,14 @@ fn update(tag: &str, features: &[Feature], runner: &Runner) -> Result<bool, Stri
         );
     }
     if found.updates.is_empty() {
-        return Ok(false);
+        return Ok((image, false));
     }
     let said: Vec<String> = found
         .updates
         .iter()
         .map(|u| format!("{} {} to {}", u.name, u.from, u.to))
         .collect();
+    let tag = &image.tag;
     crate::log::say!(
         "images",
         "Updating {tag}{}: {}...",
@@ -185,27 +244,50 @@ fn update(tag: &str, features: &[Feature], runner: &Runner) -> Result<bool, Stri
         said.join(", ")
     );
     let tried: Vec<String> = found.updates.iter().map(updates::Update::tried).collect();
-    let recipe = images::update(tag, features, &tried.join(" "));
-    build_recipe(
-        &features::dir(),
-        tag,
-        label(INPUTS_LABEL),
-        &recipe,
-        &runner.cli,
-    )?;
-    Ok(true)
+    let recipe = images::update(&image.name, features, &tried.join(" "));
+    let inputs = label(INPUTS_LABEL);
+    let updated = build(&features::dir(), tag, inputs, recipe, runner)?;
+    Ok((updated, true))
 }
 
-/// Whether the image `tag` is built on `below` as it is now, not as it was before an update.
-fn is_on(tag: &str, below: &str, cli: &Cli) -> Result<bool, String> {
-    let images = images_of(cli)?;
-    let disks = |tag: &str| {
-        let image = images.iter().find(|i| i.tag == tag);
-        image.map(|i| i.disks.as_slice()).unwrap_or_default()
+/// Build `recipe` as an image of `tag` on `runner`, its steps given what's in `context`. `inputs` is the
+/// hash of what it's built from, recorded as a label.
+///
+/// The build reaches the public network, with none of the features' credentials, and nothing routed to
+/// bottle serve. Every feature's apt repositories are kept.
+fn build(
+    context: &Path,
+    tag: &str,
+    inputs: &str,
+    mut recipe: Recipe,
+    runner: &Runner,
+) -> Result<Image, String> {
+    if let On::Pull(reference) = &recipe.on {
+        crate::log::say!("images", "Pulling {reference}...");
+    }
+    recipe.labels.insert(INPUTS_LABEL.into(), inputs.into());
+    let tar = pack(context).map_err(|e| format!("{}: {e}", context.display()))?;
+    let asked = Build {
+        tag: tag.into(),
+        recipe,
+        context: Some(Context {
+            target: MOUNT.into(),
+            bytes: tar.len() as u64,
+        }),
+        network: Network::Policy(Policy {
+            cache: images::build_cached()?,
+            ..Policy::default()
+        }),
     };
-    Ok(match disks(tag) {
-        [under @ .., _] => !under.is_empty() && under == disks(below),
-        [] => false,
+    let mut progress = Progress::new(tag);
+    let built = machines::build(&asked, &tar, &runner.cli, &mut |said| progress.say(said));
+    progress.ended(built.as_ref().map_or_else(String::as_str, |_| "built"));
+    built.map_err(|e| {
+        if is_gone(&e) || crate::interrupt::check().is_err() {
+            e
+        } else {
+            format!("building {tag}: {e}")
+        }
     })
 }
 
@@ -217,31 +299,36 @@ fn place(runner: &Runner) -> String {
     }
 }
 
-/// The base image built on `runner` if it's missing or stale there; whether it was.
-fn ensure_base(runner: &Runner) -> Result<bool, String> {
-    let tag = images::tag(BASE);
-    let inputs = images::base_inputs()?;
-    if is_current(&tag, &inputs, &runner.cli)? {
-        return Ok(false);
-    }
-    crate::log::say!("images", "Building {tag}{}...", place(runner));
-    let recipe = images::base()?;
-    build_recipe(&features::dir(), &tag, &inputs, &recipe, &runner.cli)?;
-    Ok(true)
-}
-
-/// Forget bottle's images on `runner` whose inputs have changed since they were built; delete
-/// stages nothing there uses.
-pub fn remove_stale(runner: &Runner) -> Result<Vec<String>, String> {
-    let mut removed = Vec::new();
-    for (tag, labels) in built(&runner.cli)? {
-        if labels.get(INPUTS_LABEL) != expected_inputs(&tag, &labels).as_ref() {
-            forget(&tag, &runner.cli)?;
-            removed.push(tag);
+/// Deletes the images on `runner` that aren't current, but for what machines there are on, and says
+/// which tags that leaves none of.
+pub fn remove_stale(runner: &Runner) -> Result<(), String> {
+    let there = machines::images(&runner.cli)?;
+    let gone = machines::remove_images(&stale(&there), &runner.cli)?;
+    let (gone, left): (Vec<&Image>, Vec<&Image>) =
+        there.iter().partition(|i| gone.contains(&i.name));
+    let tags: BTreeSet<&str> = gone.iter().map(|i| i.tag.as_str()).collect();
+    for tag in tags {
+        if left.iter().all(|i| i.tag != tag) {
+            crate::log::say!("images", "Removed stale image {tag}");
         }
     }
-    images_cli(&runner.cli, &["gc"])?;
-    Ok(removed)
+    Ok(())
+}
+
+/// The names of the images `there` that aren't current: from inputs that have changed, or not the last
+/// of their tag from theirs. Someone else's, which has no inputs and expects none, isn't stale.
+fn stale(there: &[Image]) -> Vec<String> {
+    let is_stale = |image: &&Image| {
+        let inputs = image.labels.get(INPUTS_LABEL);
+        let last = inputs.and_then(|inputs| current(there, &image.tag, inputs, None));
+        inputs != expected_inputs(&image.tag, &image.labels).as_ref()
+            || last.is_some_and(|last| last.name != image.name)
+    };
+    there
+        .iter()
+        .filter(is_stale)
+        .map(|i| i.name.clone())
+        .collect()
 }
 
 /// The inputs hash an image with this tag and labels should have now; None if it can't be built
@@ -291,84 +378,62 @@ fn expected_inputs(tag: &str, labels: &BTreeMap<String, String>) -> Option<Strin
         .ok()
 }
 
-/// Whether `image` is built where `cli` runs bottle-vm from what it's built from now.
-fn is_current(image: &str, expected: &str, cli: &Cli) -> Result<bool, String> {
-    Ok(built_labels(image, cli)?
-        .is_some_and(|labels| labels.get(INPUTS_LABEL).map(String::as_str) == Some(expected)))
+/// What a build says, passed on as it comes to stderr, and to a log of the build's own (log::build),
+/// each line after how long the build had taken when the line began: "[12.3s] ".
+struct Progress {
+    began: Instant,
+    /// Whether what's said next begins a line.
+    fresh: bool,
+    log: Option<File>,
 }
 
-/// Build `recipe` into `image`, `context` mounted at its working directory (MOUNT): a stage, in a VM
-/// of bottle-vm's; return its disk.
-///
-/// The build reaches the public network, with none of the features' credentials, every feature's
-/// apt repositories kept (images::build_cached), and a step asking for BOTTLE_BUILD_CA gets, from
-/// bottle-vm, the CA they're answered behind. `inputs` is the hash of what the image is built from,
-/// recorded as a label. Built where `cli` runs bottle-vm: here, or on a runner, the context sent
-/// there with the recipe.
-fn build_recipe(
-    context: &Path,
-    image: &str,
-    inputs: &str,
-    recipe: &Recipe,
-    cli: &Cli,
-) -> Result<PathBuf, String> {
-    match (
-        &recipe.pull,
-        recipe.from.as_ref().or(recipe.update.as_ref()),
-    ) {
-        (Some(pull), _) => crate::log::say!("images", "Pulling {pull}..."),
-        (None, from) => {
-            let from = from.map(String::as_str).unwrap_or_default();
-            if built_labels(from, cli)?.is_none() {
-                return Err(format!("{from} isn't built"));
-            }
+impl Progress {
+    /// Of a build of `tag`, which is starting.
+    fn new(tag: &str) -> Progress {
+        crate::progress::leave();
+        // Never fails a build: one without is as good.
+        let mut log = crate::log::build().ok();
+        if let Some((log, path)) = &mut log {
+            let _ = writeln!(log, "Building {tag}");
+            crate::log::write("images", &format!("{tag}'s build is in {}", path.display()));
+        }
+        Progress {
+            began: Instant::now(),
+            fresh: true,
+            log: log.map(|(log, _)| log),
         }
     }
-    let mut made = recipe.clone();
-    made.labels.insert(INPUTS_LABEL.into(), inputs.into());
-    // The public network, with none of its features' credentials, nothing routed to bottle serve;
-    // apt repositories kept.
-    let network = Policy {
-        cache: images::build_cached()?,
-        ..Policy::default()
-    };
-    // Its progress on stderr; the disk of the stage it made, the last line of its stdout.
-    let result = cli.build(&made, &network, context, MOUNT, image)?;
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    match stdout.split_whitespace().last() {
-        Some(disk) if result.status.success() => Ok(PathBuf::from(disk)),
-        _ => Err("bottle-vm image build failed".into()),
+
+    fn say(&mut self, said: &[u8]) {
+        let stamped = stamped(&mut self.fresh, self.began, said);
+        // Neither failing stops the other, or the build.
+        if let Some(log) = &mut self.log {
+            let _ = log.write_all(&stamped);
+        }
+        let _ = std::io::stderr().write_all(&stamped);
+    }
+
+    /// How the build ended, in its log: whoever asked for it says so.
+    fn ended(mut self, how: &str) {
+        let stamped = stamped(&mut true, self.began, format!("Ended: {how}\n").as_bytes());
+        if let Some(log) = &mut self.log {
+            let _ = log.write_all(&stamped);
+        }
     }
 }
 
-/// bottle-vm's images: each tag, its stage, disks and labels.
-fn images_of(cli: &Cli) -> Result<Vec<Image>, String> {
-    let listed = images_cli(cli, &["images", "--json"])?;
-    serde_json::from_str(&listed).map_err(|e| format!("bottle-vm images: {e}"))
-}
-
-/// The labels `image` was last built with, or None if it's not built.
-fn built_labels(image: &str, cli: &Cli) -> Result<Option<BTreeMap<String, String>>, String> {
-    Ok(images_of(cli)?
-        .into_iter()
-        .find(|i| i.tag == image && !i.disks.is_empty())
-        .map(|i| i.labels))
-}
-
-/// Every built tag, with its labels.
-fn built(cli: &Cli) -> Result<BTreeMap<String, BTreeMap<String, String>>, String> {
-    Ok(images_of(cli)?
-        .into_iter()
-        .map(|i| (i.tag, i.labels))
-        .collect())
-}
-
-/// Untag `image`; its stages go once nothing uses them (gc).
-fn forget(image: &str, cli: &Cli) -> Result<(), String> {
-    if images_of(cli)?.iter().any(|i| i.tag == image) {
-        images_cli(cli, &["image", "rm", image])?;
+/// `said`, each line that begins in it after how long it's been since `began`. `fresh` is whether it
+/// begins one itself, and then whether what comes next does.
+fn stamped(fresh: &mut bool, began: Instant, said: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(said.len() + 16);
+    for part in said.split_inclusive(|&b| b == b'\n') {
+        if *fresh {
+            out.extend(format!("[{:.1}s] ", began.elapsed().as_secs_f64()).bytes());
+        }
+        out.extend(part);
+        *fresh = part.ends_with(b"\n");
     }
-    Ok(())
+    out
 }
 
 /// A directory of a build's own, removed when it's dropped.
@@ -382,8 +447,8 @@ impl Staged {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Staged(path))
     }
 
@@ -394,7 +459,7 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -420,10 +485,13 @@ fn copy_into(from: &Path, to: &Path) -> Result<(), String> {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::time::{Duration, Instant};
 
     use serde_json::json;
 
-    use super::{FEATURES_LABEL, INPUTS_LABEL, expected_inputs, inputs_of};
+    use bottle_formats::image::Image;
+
+    use super::{FEATURES_LABEL, INPUTS_LABEL, current, expected_inputs, inputs_of, stamped};
     use crate::features::{self, TEST_DIR};
     use crate::images;
     use crate::repos::Repo;
@@ -442,6 +510,56 @@ mod tests {
                 inputs_of(&resolved, &tree.split(' ').collect::<Vec<_>>()).unwrap(),
             ),
         ])
+    }
+
+    #[test]
+    fn a_builds_lines_say_when_they_began_however_they_come() {
+        let began = Instant::now() - Duration::from_millis(12_300);
+        let (mut fresh, mut out) = (true, Vec::new());
+        for said in ["Fetch", "ing\nDone\n\n", "no newline"] {
+            out.extend(stamped(&mut fresh, began, said.as_bytes()));
+        }
+        let out = String::from_utf8(out).unwrap();
+        // However long this took to run.
+        let lines: Vec<&str> = out
+            .split('\n')
+            .map(|l| {
+                let (time, rest) = l.strip_prefix('[').unwrap().split_once("s] ").unwrap();
+                assert!(time.parse::<f64>().unwrap() >= 12.3, "{l}");
+                assert_eq!(time.split_once('.').unwrap().1.len(), 1, "{l}");
+                rest
+            })
+            .collect();
+        assert_eq!(lines, ["Fetching", "Done", "", "no newline"]);
+    }
+
+    #[test]
+    fn the_current_image_is_the_last_from_its_inputs_on_what_its_on() {
+        let image = |name: &str, inputs: &str, below: &str| Image {
+            name: name.into(),
+            tag: "t".into(),
+            disks: vec![below.into(), name.into()],
+            labels: BTreeMap::from([(INPUTS_LABEL.into(), inputs.into())]),
+            ..Image::default()
+        };
+        let on = |name: &str| Image {
+            disks: vec![name.into()],
+            ..Image::default()
+        };
+        // Its inputs changed, then changed back: made again it would be `b`, which is there.
+        let there = [
+            image("a", "x", "p"),
+            image("b", "x", "q"),
+            image("c", "y", "q"),
+        ];
+        let is = |inputs, below: Option<&Image>| {
+            current(&there, "t", inputs, below).map(|i| i.name.as_str())
+        };
+        assert_eq!(is("x", None), Some("b"));
+        assert_eq!(is("x", Some(&on("p"))), Some("a"));
+        assert_eq!(is("y", None), Some("c"));
+        assert_eq!(is("z", None), None);
+        assert_eq!(is("y", Some(&on("p"))), None);
     }
 
     #[test]
