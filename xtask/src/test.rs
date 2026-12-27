@@ -19,7 +19,7 @@
 //!                           runner). Built once, with this machine's cc and make
 //! XTASK_BOTTLE_GUEST_AGENT  with --root, on Linux: bottle-agent as a VM gets it, a static build
 //!                           (bottle-runner's images)
-//! XTASK_VM_BOTTLE_RUNNER   with --vm, on a Mac: this checkout's distribution's bottle-runner, for
+//! XTASK_VM_BOTTLE_RUNNER   with --vm, on a Mac, or Linux with KVM: this checkout's distribution's bottle-runner, for
 //!                           bottle's tests with real VMs (krun_contract, end_to_end); minutes, the
 //!                           first time
 //! ```
@@ -63,8 +63,18 @@ pub fn test(args: &[String]) -> Result<()> {
     if as_root && !cfg!(target_os = "linux") {
         return Err("--root is Linux's: the tests that need root are Linux's".into());
     }
-    if vm && !cfg!(target_os = "macos") {
-        return Err("--vm is a Mac's: its bottle-runner runs the VMs".into());
+    // Said now, rather than by every VM after minutes of building.
+    if vm && cfg!(target_os = "linux") {
+        std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .map_err(|e| {
+                format!(
+                    "--vm runs VMs, and /dev/kvm can't be used: {e} (in a bottle, it's there with \
+                     `bottle configure --nested-virtualization`, or `bottle sidecar configure` for a sidecar)"
+                )
+            })?;
     }
 
     libkrun()?;

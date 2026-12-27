@@ -1,5 +1,5 @@
-//! What bottle relies on bottle-runner for (machines.rs says), against a real bottle-runner: only where
-//! it can run VMs, a Mac, and only with `cargo xtask test --vm` (harness::real_bottle_runner). Checks it as
+//! What bottle relies on bottle-runner for (machines.rs says), against a real bottle-runner: only
+//! with `cargo xtask test --vm` (harness::real_bottle_runner). Checks it as
 //! bottle drives it, word for word, with a stand-in for bottle serve's services socket, on one alpine
 //! machine made for the test and deleted after, its BOTTLE_VM_HOME a temporary directory. Run it
 //! after changing bottle-runner, the agent or libkrun.
@@ -303,7 +303,8 @@ impl Contract {
             .stderr(Stdio::from(slave.try_clone().unwrap()));
         harness::in_terminal(&mut command);
         let mut child = command.spawn().unwrap();
-        drop(slave);
+        // Both have the terminal open, and on Linux it ends only once nothing here does.
+        drop((command, slave));
         let mut terminal = fs::File::from(master);
         let mut out = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(60);

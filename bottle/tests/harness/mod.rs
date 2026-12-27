@@ -1020,13 +1020,8 @@ pub fn proxy_header(machine: &str) -> Vec<u8> {
 }
 
 /// The bottle-runner the tests with real VMs run: this checkout's distribution, as `cargo xtask test
-/// --vm` built it. None, said why, without --vm, or but on a Mac: they boot VMs, and the first build
-/// takes minutes.
+/// --vm` built it. None, said why, without --vm: they boot VMs, and the first build takes minutes.
 pub fn real_bottle_runner() -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        eprintln!("skipped: boots VMs, which a Mac's bottle-runner does");
-        return None;
-    }
     if std::env::var_os("XTASK_VM_BOTTLE_RUNNER").is_none() {
         eprintln!("skipped: boots VMs; run with `cargo xtask test --vm`");
         return None;

@@ -1,6 +1,6 @@
 //! A real thread, end to end: made by bottle, as you make one, on bottle-runner's machines, with bottle
 //! serve answering what its machine routes to it; run in through `bottle exec`, and `bottle vm` for
-//! its machine. Only where bottle-runner can run VMs, a Mac, and only with `cargo xtask test
+//! its machine. Only with `cargo xtask test
 //! --vm` (harness::real_bottle_runner).
 //!
 //! Makes one thread, `e2e`, from a clone of this repo, its spec `tools` and 8G, and deletes it after.
@@ -131,7 +131,14 @@ fn a_thread_end_to_end() {
     fs::create_dir_all(&work).unwrap();
     let repo = work.join("repo");
     let checkout = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    harness::git(&["clone", "-q", checkout, &repo.display().to_string()]);
+    // Its objects its own: a checkout in a bottle borrows them from a mount this machine won't have.
+    harness::git(&[
+        "clone",
+        "-q",
+        "--no-local",
+        checkout,
+        &repo.display().to_string(),
+    ]);
     let s = |p: &PathBuf| p.display().to_string();
     let env = vec![
         ("BOTTLE_VM_HOME".to_string(), s(&home)),

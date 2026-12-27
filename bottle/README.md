@@ -1056,7 +1056,7 @@ it's run as):
   thread's bottle on a runner is tested end to end (`drone.rs`).
 - **security**: the Keychain, as files.
 
-On a Mac, `cargo xtask test --vm` adds two that run real machines, on this checkout's bottle-runner
+`cargo xtask test --vm`, on a Mac or on Linux with KVM (a sidecar with nested virtualization, say), adds two that run real machines, on this checkout's bottle-runner
 (its distribution, built first), and take minutes the first time, while they pull and build images:
 
 - `tests/krun_contract.rs`: what bottle relies on bottle-runner for, asked as bottle asks it.

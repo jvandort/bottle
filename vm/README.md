@@ -212,7 +212,7 @@ test; `cargo xtask test` builds those first and runs them all:
 cargo xtask test                  # everything that runs here
 cargo xtask test --root           # Linux: and those that need root (they stack disks
                                   # with loop devices, in namespaces), as root, built as you
-cargo xtask test --vm             # a Mac: and bottle's with real VMs (minutes, the first time)
+cargo xtask test --vm             # a Mac, or Linux with KVM: and bottle's with real VMs (minutes, the first time)
 cargo xtask test -- -p bottle      # cargo test's own arguments, after --
 cargo xtask test --fail-fast       # stop at the first test binary that fails (by default, all run)
 ```
