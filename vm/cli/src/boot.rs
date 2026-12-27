@@ -503,6 +503,13 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
         ));
     }
     vm.nested_virt(args.nested);
+    // Its memory 2 MiB at a time, not 4 KiB: each piece the VM first touches is an exit to here, and
+    // for a VM in a VM, several more of that one's. What it gives back is in 2 MiB blocks too (see
+    // upkeep.rs). A kernel without them refuses the advice.
+    if Path::new("/sys/kernel/mm/transparent_hugepage").exists() {
+        vm.transparent_huge_pages(true)
+            .map_err(krun::error("asking for huge pages"))?;
+    }
     vm.payload(payload).devices(devices);
     let vm = vm.build().map_err(krun::error("making the VM"))?;
     match vm.run_and_exit() {
