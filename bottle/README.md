@@ -401,11 +401,16 @@ A drone works as a local bottle does, with these differences:
   messages, to bottle serve here, through bottle serve's sockets on the runner
   (`~/.bottle/services/KEY/`, KEY naming this Mac) that ssh forwards back. The
   runner never holds a credential.
-- **Those forwards are one ssh connection per runner**, which bottle serve
-  keeps from the first of its bottles there it answers to the last (it's logged
-  in `~/.bottle/logs/serve.log`). A bottle's machine there starts only once it's
-  up, and if it can't be, the command that needed it says why. If it drops, the drones keep their
-  public network, while what's routed is refused until it's back: it connects
+- **All of it is one ssh connection per runner**: those forwards, and whatever
+  bottle or an agent runs there, `ssh sidecar` included. So a key that asks
+  before it's used asks once, and again if the connection drops, as when your Mac
+  sleeps. If you say no, bottle doesn't ask again by itself, but the next thing
+  run there does, an agent's `ssh sidecar` included. bottle serve keeps the
+  connection open from the first of its bottles there it answers to the last (it's
+  logged in `~/.bottle/logs/serve.log`). A bottle's machine there starts only once
+  it's up, and if it can't be, the command that needed it says why. If it drops,
+  the drones keep their public network, while what's routed is refused until it's
+  back: it connects
   again, waiting up to a minute between tries.
 
 A runner that's off is unreachable, not broken: bottle shows its bottles as

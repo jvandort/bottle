@@ -991,9 +991,8 @@ fn a_thread_on_a_runner_that_cant_reach_bottle_serve_isnt_made_and_says_why() {
     let out = f.with(&["new", "t", "--runner", "box"], &refused);
     assert_ne!(out.code, 0);
     assert!(
-        out.stderr.contains(
-            "runner box can't reach it: Error: remote port forwarding failed for listen path"
-        ),
+        out.stderr
+            .contains("runner box can't reach it: mux_client_forward: forwarding request failed"),
         "{}",
         out.stderr
     );

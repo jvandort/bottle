@@ -280,6 +280,34 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_runner_does() {
 }
 
 #[test]
+fn a_forward_whose_key_is_denied_isnt_tried_again() {
+    let f = Fixture::new("n");
+    f.ok(&["runner", "add", "box", "--ssh", "box"]);
+    let denied = f.dir.join("denied");
+    fs::write(&denied, "").unwrap();
+    let asked = || {
+        fs::read_to_string(f.dir.join("ssh.log"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let before = asked();
+    // It ends by itself.
+    let out = f
+        .command(&["runner", "forward", "box", "/there.sock=/here.sock"])
+        .env("FAKE_SSH_DENIED", &denied)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("Permission denied") && said.contains("until it's next asked for"),
+        "{said}"
+    );
+    // Cancelling what a dead one left makes no connection, so only the other asks for the key.
+    assert_eq!(asked() - before, 2);
+}
+
+#[test]
 fn a_forward_makes_sockets_here_reachable_there_until_its_stopped() {
     let f = Fixture::new("f");
     f.ok(&["runner", "add", "box", "--ssh", "box"]);

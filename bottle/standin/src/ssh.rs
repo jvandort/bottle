@@ -3,11 +3,11 @@
 //! destination is Linux, on what this machine is (a Mac's arm64 is aarch64 there), and its shell
 //! sees $FAKE_KVM where it says /dev/kvm, so a test says whether it has KVM.
 //!
-//! A forward (-R THERE:HERE) is a symlink there to the socket here, made before the command runs:
-//! $FAKE_FORWARD_DELAY milliseconds late, or refused if $FAKE_FORWARD_REFUSED is set. A shared
+//! A forward (-O forward -R THERE:HERE) is a symlink there to the socket here, until it's cancelled
+//! (-O cancel): $FAKE_FORWARD_DELAY milliseconds late, or refused if $FAKE_FORWARD_REFUSED is set. A shared
 //! connection's control socket (-o ControlPath=..., ControlMaster=auto) is a file, made by the
 //! first ssh that'd be its master. "down" can't be reached; nor can anything while $FAKE_SSH_OFF
-//! names a file that's there (the runner's off). Each call is logged in $FAKE_SSH_LOG (its
+//! names a file that's there (the runner's off), and while $FAKE_SSH_DENIED does, the key's refused. Each call is logged in $FAKE_SSH_LOG (its
 //! destination and command) and $FAKE_SSH_LOG.options (its options), if that's set.
 
 use std::fs;
@@ -38,8 +38,12 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let (options, rest) = (&args[..dash], args.get(dash + 1..).unwrap_or_default());
     log(".options", &options.join(" "));
     let mut forwards = Vec::new();
+    let mut control_command = None;
     let (mut control, mut master) = (None, false);
     for (i, option) in options.iter().enumerate() {
+        if option == "-O" {
+            control_command = options.get(i + 1).cloned();
+        }
         if option == "-R"
             && let Some(forward) = options.get(i + 1)
         {
@@ -61,6 +65,11 @@ pub fn main(args: Vec<String>) -> ExitCode {
         eprintln!("ssh: connect to host {destination} port 22: Connection refused");
         return ExitCode::from(255);
     }
+    let denied = std::env::var_os("FAKE_SSH_DENIED").is_some_and(|f| PathBuf::from(f).exists());
+    if denied && control_command.is_none() {
+        eprintln!("{destination}: Permission denied (publickey).");
+        return ExitCode::from(255);
+    }
     if master
         && let Some(control) = control
         && !control.exists()
@@ -70,20 +79,30 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let home =
         PathBuf::from(std::env::var_os("FAKE_REMOTES").expect("FAKE_REMOTES")).join(destination);
     fs::create_dir_all(&home).unwrap();
-    if !forwards.is_empty() {
-        if std::env::var_os("FAKE_FORWARD_REFUSED").is_some() {
-            eprintln!("Error: remote port forwarding failed for listen path");
-            return ExitCode::from(255);
+    match control_command.as_deref() {
+        Some("cancel") => {
+            for (there, _) in forwards.iter().filter_map(|f| f.split_once(':')) {
+                let _ = fs::remove_file(there);
+            }
+            return ExitCode::SUCCESS;
         }
-        let delay = std::env::var("FAKE_FORWARD_DELAY").map_or(0, |ms| ms.parse().unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(delay));
-        for forward in &forwards {
-            if let Some((there, here)) = forward.split_once(':') {
+        Some(_) => {
+            if std::env::var_os("FAKE_FORWARD_REFUSED").is_some() {
+                eprintln!(
+                    "mux_client_forward: forwarding request failed: remote port forwarding failed"
+                );
+                return ExitCode::from(255);
+            }
+            let delay = std::env::var("FAKE_FORWARD_DELAY").map_or(0, |ms| ms.parse().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            for (there, here) in forwards.iter().filter_map(|f| f.split_once(':')) {
                 let _ = fs::remove_file(there);
                 std::os::unix::fs::symlink(here, there).unwrap();
             }
+            log("", &format!("{destination} (forwarded)"));
+            return ExitCode::SUCCESS;
         }
-        log("", &format!("{destination} (forwarded)"));
+        None => {}
     }
     let kvm = std::env::var("FAKE_KVM").unwrap_or_else(|_| "/dev/kvm".into());
     let script = script.replace("/dev/kvm", &kvm);

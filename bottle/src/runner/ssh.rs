@@ -90,32 +90,29 @@ impl Runner {
         ssh
     }
 
-    /// ssh to it, on its shared connection, `tty` as ssh's -t (Some(true)), -T (Some(false)), or
-    /// its own choice (None); the command to run there, if any, to follow.
-    pub(super) fn ssh(&self, tty: Option<bool>) -> Command {
+    /// ssh on its shared connection, made if there's none: the rest of its arguments to follow.
+    /// Refused unless the connection's socket is in a directory that's this user's alone, as it'd be
+    /// somebody else's to hold.
+    pub(super) fn shared(&self) -> io::Result<Command> {
         let control = self.control_path();
-        // A shared connection's socket only in a directory that's this user's alone: else, one
-        // of its own (slower, but nobody else's to hold).
-        let shared = control.parent().map_or(Ok(()), crate::store::private_dir);
-        if let Err(e) = shared {
-            crate::log::log!("runner", "{}: no shared connection: {e}", self.name);
-            let mut ssh = self.bare_ssh(&[]);
-            match tty {
-                Some(true) => ssh.arg("-t"),
-                Some(false) => ssh.arg("-T"),
-                None => &mut ssh,
-            };
-            ssh.args(["--", &self.destination]);
-            return ssh;
-        }
-        let mut ssh = self.bare_ssh(&[
+        control.parent().map_or(Ok(()), crate::store::private_dir)?;
+        Ok(self.bare_ssh(&[
             "ControlMaster=auto".to_string(),
             format!("ControlPath={}", control.display()),
             format!("ControlPersist={PERSIST}"),
             // A shared connection to a runner that went away (rebooted, say) is given up in 45s.
             "ServerAliveInterval=15".to_string(),
             "ServerAliveCountMax=3".to_string(),
-        ]);
+        ]))
+    }
+
+    /// ssh to it, on its shared connection, `tty` as ssh's -t (Some(true)), -T (Some(false)), or
+    /// its own choice (None); the command to run there, if any, to follow.
+    pub(super) fn ssh(&self, tty: Option<bool>) -> Command {
+        let mut ssh = self.shared().unwrap_or_else(|e| {
+            crate::log::log!("runner", "{}: no shared connection: {e}", self.name);
+            self.bare_ssh(&[])
+        });
         match tty {
             Some(true) => {
                 ssh.arg("-t");

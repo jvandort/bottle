@@ -20,7 +20,7 @@
 //! what it lacks, and adds nothing.
 //!
 //! `runner forward NAME THERE=HERE...` makes each unix socket HERE, on this machine, reachable
-//! there at THERE, over an ssh connection of its own (-R), for as long as it runs: connected again
+//! there at THERE, over the shared connection, which it holds open for as long as it runs: connected again
 //! whenever ssh drops, waiting longer each time, up to a minute. It ends when it's told to
 //! (SIGTERM, its ssh with it: it's that process group's leader, as bottle serve starts it) or when
 //! whoever started it has gone. bottle serve runs one per runner its bottles are on, for its
