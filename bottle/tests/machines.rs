@@ -971,6 +971,36 @@ fn a_bottle_whose_credential_is_set_is_told_nothing_of_it() {
 // --- on a runner -------------------------------------------------------------------
 
 #[test]
+fn a_thread_on_a_runner_reaches_bottle_serve_from_its_start() {
+    let mut f = Bottle::new();
+    let box_ = f.add_runner("box");
+    // Slower to connect than its machine is to start.
+    let slow = [("FAKE_FORWARD_DELAY", "1500")];
+    let out = f.with(&["new", "t", "--runner", "box"], &slow);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let ssh = std::fs::read_to_string(box_.home.join("../../ssh.log")).unwrap();
+    let at = |what: &str| ssh.lines().position(|l| l.contains(what)).expect(&ssh);
+    assert!(at("(forwarded)") < at("bottle-runner\" start "), "{ssh}");
+}
+
+#[test]
+fn a_thread_on_a_runner_that_cant_reach_bottle_serve_isnt_made_and_says_why() {
+    let mut f = Bottle::new();
+    let box_ = f.add_runner("box");
+    let refused = [("FAKE_FORWARD_REFUSED", "1")];
+    let out = f.with(&["new", "t", "--runner", "box"], &refused);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr.contains(
+            "runner box can't reach it: Error: remote port forwarding failed for listen path"
+        ),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(box_.cli()["machines"], json!({}));
+}
+
+#[test]
 fn a_thread_on_a_runner_is_made_there() {
     let mut f = Bottle::new();
     let box_ = f.add_runner("box");

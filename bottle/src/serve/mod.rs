@@ -50,7 +50,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -183,12 +183,59 @@ fn pass(from: &mut impl Read, to: &mut impl Write) -> u64 {
 /// A service, by its name.
 type Route = (String, Arc<dyn Service>);
 
+/// The longest a bottle's bind waits for its runner's forward: more than ssh waits to connect, and
+/// less than the command that asked waits for its answer.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// A runner's forward: a thread, told to stop by `stop`, and the sockets it forwards there, which
 /// are that runner's alone.
 struct Forward {
     stop: Arc<AtomicBool>,
     thread: thread::JoinHandle<()>,
     sockets: Vec<PathBuf>,
+    reached: Arc<Reached>,
+}
+
+/// Whether a runner's forward is up, for who waits for it.
+#[derive(Default)]
+struct Reached {
+    now: Mutex<Now>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Now {
+    up: bool,
+    /// How many times it's failed or dropped, and why it last did.
+    failed: u64,
+    why: String,
+}
+
+impl Reached {
+    fn say(&self, said: Result<(), String>) {
+        let mut now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        now.up = said.is_ok();
+        if let Err(why) = said {
+            now.failed += 1;
+            now.why = why;
+        }
+        self.changed.notify_all();
+    }
+
+    /// Waits until it's up: refused, and why, once it's tried and failed since, or after `most`.
+    fn wait(&self, most: Duration) -> Result<(), String> {
+        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        let failed = now.failed;
+        let (now, _) = self
+            .changed
+            .wait_timeout_while(now, most, |now| !now.up && now.failed == failed)
+            .unwrap_or_else(|e| e.into_inner());
+        match (now.up, now.why.is_empty()) {
+            (true, _) => Ok(()),
+            (false, true) => Err(format!("ssh took over {}s", most.as_secs())),
+            (false, false) => Err(now.why.clone()),
+        }
+    }
 }
 
 pub struct Server {
@@ -234,6 +281,22 @@ impl Server {
             .insert(bottle.name.clone(), Arc::new(bottle));
         if runner != LOCAL && !forwards.is_empty() {
             self.forward(&runner, forwards);
+        }
+    }
+
+    /// Waits for `runner` to reach the services here, so a machine there does as soon as it starts.
+    fn reached_from(&self, runner: &str) -> Result<(), String> {
+        let reached = self
+            .forwards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(runner)
+            .map(|f| f.reached.clone());
+        match reached {
+            Some(reached) => reached
+                .wait(FORWARD_TIMEOUT)
+                .map_err(|why| format!("runner {runner} can't reach it: {why}")),
+            None => Ok(()),
         }
     }
 
@@ -301,11 +364,14 @@ impl Server {
             })
             .collect();
         let (told, name) = (stop.clone(), runner.to_string());
+        let reached = Arc::new(Reached::default());
+        let says = reached.clone();
         let thread = thread::spawn(move || {
-            if let Err(e) =
-                crate::runner::forward_until(&name, &forwards, &|| told.load(Ordering::Relaxed))
-            {
+            let gone = || told.load(Ordering::Relaxed);
+            let now = |said| says.say(said);
+            if let Err(e) = crate::runner::forward_until(&name, &forwards, &gone, &now) {
                 log!("bottle.daemon", "forward to runner {name}: {e}");
+                says.say(Err(e.to_string()));
             }
         });
         all.insert(
@@ -314,6 +380,7 @@ impl Server {
                 stop,
                 thread,
                 sockets,
+                reached,
             },
         );
     }
@@ -389,8 +456,12 @@ impl Server {
                 },
                 Request::Bind(bind) => match Bottle::from_bind(*bind) {
                     Ok(bottle) => {
+                        let runner = bottle.runner.clone();
                         self.bind(bottle);
-                        Reply::ok()
+                        match self.reached_from(&runner) {
+                            Ok(()) => Reply::ok(),
+                            Err(e) => Reply::refused(e),
+                        }
                     }
                     Err(e) => Reply::refused(e),
                 },

@@ -1,23 +1,39 @@
 //! A runner's forwards: unix sockets here, reachable there, over an ssh of their own, kept up.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use super::ssh::Runner;
 use super::{MOST_BACKOFF, other};
 
+/// What a forward's ssh says once its sockets are there: it runs its command only after they are.
+const UP: &str = "bottle: forwarded";
+
 /// `runner forward NAME THERE=HERE...` (see the module's doc).
 pub(super) fn forward(name: &str, forwards: &[String]) -> io::Result<()> {
     let parent = rustix::process::getppid();
-    forward_until(name, forwards, &|| rustix::process::getppid() != parent)
+    forward_until(
+        name,
+        forwards,
+        &|| rustix::process::getppid() != parent,
+        &|_| (),
+    )
 }
 
 /// Forwards `forwards` (THERE=HERE) to runner `name` until `gone` says to stop: `runner forward`'s
-/// loop, which bottle serve runs in a thread of its own for each runner it forwards to.
-pub fn forward_until(name: &str, forwards: &[String], gone: &dyn Fn() -> bool) -> io::Result<()> {
+/// loop, which bottle serve runs in a thread of its own for each runner it forwards to. `now` is told
+/// each time they're there (Ok), and each time they aren't, and why.
+pub fn forward_until(
+    name: &str,
+    forwards: &[String],
+    gone: &dyn Fn() -> bool,
+    now: &dyn Fn(Result<(), String>),
+) -> io::Result<()> {
     let runner = Runner::named(name)?;
     let pairs: Vec<(&str, &str)> = forwards
         .iter()
@@ -29,11 +45,13 @@ pub fn forward_until(name: &str, forwards: &[String], gone: &dyn Fn() -> bool) -
     let mut backoff = Duration::from_secs(1);
     while !gone() {
         let since = Instant::now();
-        match connect(&runner, &pairs, gone) {
+        let why = match connect(&runner, &pairs, gone, now) {
             Ok(None) => return Ok(()),
-            Ok(Some(why)) => eprintln!("bottle: forward to {name} dropped: {why}"),
-            Err(e) => eprintln!("bottle: forward to {name}: {e}"),
-        }
+            Ok(Some(why)) => why,
+            Err(e) => e.to_string(),
+        };
+        eprintln!("bottle: forward to {name} dropped: {why}");
+        now(Err(why));
         // One that held a while starts over: a drop isn't a failure to connect.
         if since.elapsed() > MOST_BACKOFF {
             backoff = Duration::from_secs(1);
@@ -52,6 +70,7 @@ pub(super) fn connect(
     runner: &Runner,
     pairs: &[(&str, &str)],
     gone: &dyn Fn() -> bool,
+    now: &dyn Fn(Result<(), String>),
 ) -> io::Result<Option<String>> {
     // Whatever a forward that died left there, gone first: ssh won't bind over it.
     let theres: Vec<String> = pairs.iter().map(|(t, _)| crate::shell::quote(t)).collect();
@@ -79,17 +98,35 @@ pub(super) fn connect(
         ]
         .map(String::from),
     );
-    ssh.args(["-N", "-T"]);
+    ssh.arg("-T");
     for (there, here) in pairs {
         ssh.args(["-R", &format!("{there}:{here}")]);
     }
+    // cat ends with its stdin, which is this process's to close: nothing's left there.
     ssh.args(["--", &runner.destination])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .arg(format!("echo '{UP}'; exec cat >/dev/null"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = ssh.spawn()?;
-    eprintln!("bottle: forwarding to {}", runner.name);
+    let said_up = Arc::new(AtomicBool::new(false));
+    if let Some(stdout) = child.stdout.take() {
+        let said_up = said_up.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line == UP {
+                    said_up.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    let mut up = false;
     loop {
+        if !up && said_up.load(Ordering::Relaxed) {
+            up = true;
+            eprintln!("bottle: forwarding to {}", runner.name);
+            now(Ok(()));
+        }
         if let Some(status) = child.try_wait()? {
             let mut said = String::new();
             if let Some(mut stderr) = child.stderr.take() {
@@ -106,6 +143,6 @@ pub(super) fn connect(
             let _ = child.wait();
             return Ok(None);
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(if up { 200 } else { 20 }));
     }
 }

@@ -402,8 +402,9 @@ A drone works as a local bottle does, with these differences:
   (`~/.bottle/services/KEY/`, KEY naming this Mac) that ssh forwards back. The
   runner never holds a credential.
 - **Those forwards are one ssh connection per runner**, which bottle serve
-  keeps from the first of its bottles there it answers to the last (its log:
-  `~/.bottle/logs/forward-RUNNER.log`). If it drops, the drones keep their
+  keeps from the first of its bottles there it answers to the last (it's logged
+  in `~/.bottle/logs/serve.log`). A bottle's machine there starts only once it's
+  up, and if it can't be, the command that needed it says why. If it drops, the drones keep their
   public network, while what's routed is refused until it's back: it connects
   again, waiting up to a minute between tries.
 
