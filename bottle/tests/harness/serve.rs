@@ -141,7 +141,8 @@ impl Serve {
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         s.write_all(&header(address, port, name, tls, machine))
             .unwrap();
-        s.write_all(sent).unwrap();
+        // One it answers nothing, it may have hung up on already.
+        let _ = s.write_all(sent);
         // Done sending, as a client that's said all it will says so; but for one whose TLS
         // bottle serve carries on, where that would be the end of the conversation.
         if service != "credentials" {
