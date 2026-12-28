@@ -780,7 +780,7 @@ fn p_pauses_a_thread_and_resumes_it_a_archives_it_and_back_and_d_deletes_it() {
     let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Paused", b"q")]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(f.table("THREAD")[0]["STATE"], "paused");
-    // Paused, P resumes it, Claude started but not attached to.
+    // Paused, P resumes it, as bottle start does.
     let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Resumed", b"q")]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(f.machine("fix-it")["state"], "running");

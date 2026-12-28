@@ -225,8 +225,8 @@ rename` does, so a paused one only. `D` deletes a thread, as `bottle delete`
 does, once you've been told what that loses and typed its name. `A` archives
 it, as `bottle archive` does, asking first whether to pause one that has a
 bottle. `P` pauses it, asking its agent to get ready as `bottle pause` does, or
-resumes one that's paused or stopped, with Claude started in it but not
-attached to (`a` attaches). vim's `A` and `P` edit text, so they have no use in
+resumes one that's paused or stopped, as `bottle start` does: Claude starts once
+you attach (`a`). vim's `A` and `P` edit text, so they have no use in
 a list, and netrw's `P` opens a file in another window, which the menu has no
 use for. A row whose keys don't fit on the line under the menu has them on two. `c` on a thread's branch begins (or goes
 back to) curate's review of it in your repo, and leaves bottle, as for a

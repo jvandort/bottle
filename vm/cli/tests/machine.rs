@@ -313,9 +313,14 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     assert!(!refused.status.success(), "running");
     f.ok(&["stop", "m2"]);
     f.ok(&["configure", "m2", "--network", &other]);
-    // Stopped, it's started by what needs it running: nothing else is needed.
+    // Stopped, it isn't started by what's only for one that's running.
+    let refused = f.cli(&["exec", "m2", "--if-running", "--", "true"]);
+    assert!(!refused.status.success());
+    assert_eq!(f.ok(&["status", "m2"]), "stopped\n");
+    // Else it's started by what needs it running: nothing else is needed.
     f.ok(&["exec", "m2", "--", "true"]);
     assert_ne!(ca(), pem);
+    f.ok(&["exec", "m2", "--if-running", "--", "true"]);
     assert_eq!(f.ok(&["status", "m2"]), "running\n");
     f.ok(&["stop", "m2"]);
     f.ok(&["start", "m2"]);

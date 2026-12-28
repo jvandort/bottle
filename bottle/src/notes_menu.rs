@@ -2499,7 +2499,7 @@ fn archive_paused(engine: &Engine, repo: &Repo, thread: &str) -> Result<bool, St
 }
 
 /// Pause the thread, asking its agent to get ready, as `bottle pause` does; resume one that's
-/// paused or stopped, Claude started in it but not attached to (`a` attaches).
+/// paused or stopped, as `bottle start` does: Claude starts once it's attached to (`a`).
 fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
     println!();
     let done = threads::load(repo, thread).and_then(|t| {
@@ -2509,7 +2509,7 @@ fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
             threads::pause(engine, repo, &t, true).map(|()| format!("Paused {thread}"))
         } else {
             crate::log::say!("threads", "Resuming thread {thread}...");
-            threads::bring_up(engine, repo, &t).map(|()| format!("Resumed {thread}"))
+            threads::start(engine, repo, &t, false).map(|_| format!("Resumed {thread}"))
         }
     });
     done.unwrap_or_else(shown)

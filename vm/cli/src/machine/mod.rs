@@ -8,7 +8,7 @@
 //!     bottle-vm start NAME [--net-direct]
 //!     bottle-vm stop NAME
 //!     bottle-vm status NAME [--json]
-//!     bottle-vm exec NAME [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
+//!     bottle-vm exec NAME [--if-running] [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
 //!     bottle-vm shell NAME
 //!     bottle-vm configure NAME --network FILE|-
 //!     bottle-vm delete NAME [-f]
@@ -30,7 +30,7 @@
 //! machine's cores, unless --cpus says. With --nested, it can run VMs of its own. --user and --workdir are who and where `exec` runs a command unless it says;
 //! labels are its creator's, shown by `ls`. `shell` is a login shell, the user's own ($SHELL, as
 //! the agent sets it from /etc/passwd), in a terminal. `shell` and `exec` start a stopped machine
-//! that has its policy. `configure` gives a stopped machine another policy. `info` is this
+//! that has its policy, but for an `exec` with --if-running, which fails instead. `configure` gives a stopped machine another policy. `info` is this
 //! machine's: its memory and cores, what machines here can have, and its $BOTTLE_VM_HOME.
 
 use commands::{configure, delete, exec, start, status};
@@ -57,7 +57,7 @@ pub use commands::{
 pub use ls::all;
 
 pub const USAGE: &str = "create NAME [--disk DISK]... [OPTION]... [-- COMMAND [ARG]...] | start NAME [--net-direct] \
-    | stop NAME | status NAME [--json] | exec NAME [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]... \
+    | stop NAME | status NAME [--json] | exec NAME [--if-running] [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]... \
     | shell NAME | configure NAME --network FILE|- | delete NAME [-f] | ls [--json] | info --json | cp SRC DST (either NAME:PATH)";
 
 /// How long a stopped machine's VM gets to end, before it's killed.
@@ -123,6 +123,10 @@ pub fn main(command: &str, args: Vec<String>) -> ExitCode {
             Ok(()) => return exec(&machine, LOGIN.map(String::from).to_vec()),
             failed => failed,
         },
+        // Only if it's running already: exec refuses one that isn't.
+        "exec" if rest.first().is_some_and(|a| a == IF_RUNNING) => {
+            return exec(&machine, rest[1..].to_vec());
+        }
         "exec" => match machine.up() {
             Ok(()) => return exec(&machine, rest.to_vec()),
             failed => failed,
@@ -130,6 +134,9 @@ pub fn main(command: &str, args: Vec<String>) -> ExitCode {
         _ => return crate::usage_error(USAGE),
     })
 }
+
+/// exec's first option, for a command that mustn't start its machine: one its user stopped, say.
+const IF_RUNNING: &str = "--if-running";
 
 /// What `shell` runs: a login shell, the user's own, in a terminal.
 const LOGIN: [&str; 5] = [

@@ -109,7 +109,8 @@ impl Bottle {
 
 /// The command line, for this machine, that runs `argv` in `bottle`'s machine as `user`, its stdin
 /// attached: bottle-runner's exec, here ($BOTTLE_RUNNER, else bottle-runner on PATH), or a runner's, through
-/// this program's `on`.
+/// this program's `on`. Only if it's running: what bottle serve is asked to do in a bottle, by another
+/// one say, is no reason to start it.
 pub fn exec_command(bottle: &Bottle, argv: &[&str], user: &str) -> Vec<String> {
     let mut command: Vec<String> = if bottle.runner == LOCAL {
         vec![
@@ -127,6 +128,7 @@ pub fn exec_command(bottle: &Bottle, argv: &[&str], user: &str) -> Vec<String> {
     command.extend([
         "exec".into(),
         bottle.machine.clone(),
+        "--if-running".into(),
         "-u".into(),
         user.into(),
         "--".into(),

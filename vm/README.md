@@ -103,7 +103,7 @@ Opens a login shell in the machine, at its workdir, as its user (a bottle's:
 its first repo, as `genie`), starting it if it's stopped and it has its
 network. `MACHINE` is its name as `bottle vm ls` has it.
 
-### `bottle vm exec MACHINE [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...`
+### `bottle vm exec MACHINE [--if-running] [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...`
 
 Runs one command in the machine, as `shell` does, and exits with its status.
 Put `--` before the command if it takes options of its own; `-t` gives it a

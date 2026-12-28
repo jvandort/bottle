@@ -164,15 +164,6 @@ pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, Strin
     Ok(state == State::Running)
 }
 
-/// Bring the thread to running, Claude started in its session, without attaching: what attaching
-/// does first, for a paused or stopped thread to go on in the background.
-pub fn bring_up(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
-    register_lanes(repo, thread)?;
-    ensure_running(engine, repo, thread, false)?;
-    ensure_session(engine, repo, thread, super::CLAUDE)?;
-    engine.touch(&thread.bottle)
-}
-
 /// Attach this terminal to one of the thread's sessions, bringing the thread to running first.
 pub fn attach(
     engine: &Engine,

@@ -60,7 +60,7 @@ pub use record::{
     repo_of, snapshot_size, snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
-pub use sessions::{attach, bring_up, copy, exec, start, stop};
+pub use sessions::{attach, copy, exec, start, stop};
 pub use sidecar::{set_sidecar, sidecar_shell};
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{clear_left, takeover, takeover_plan};
