@@ -73,15 +73,15 @@ cat > "$home/.claude/settings.json" <<JSON
 }
 JSON
 
-# Claude's own state file: first-run setup done, and / trusted -- the bottle is
-# the sandbox, and Claude honours a parent directory's trust -- so a project's
-# settings apply without the trust dialog wherever its repos are mounted; and the channel, as a user
+# Claude's own state file: first-run setup done, and the channel, as a user
 # MCP server, so a session started with it named in
 # --dangerously-load-development-channels server:events runs it (bottle does).
+# No folder is trusted here. CLAUDE_CODE_SANDBOXED (containerEnv) tells Claude
+# that the bottle is the sandbox, so it asks about none. Trusting / wouldn't
+# do, since Claude looks for a trusted parent no higher than a git repo's root.
 cat > "$home/.claude.json" <<JSON
 {
   "hasCompletedOnboarding": true,
-  "projects": { "/": { "hasTrustDialogAccepted": true } },
   "mcpServers": {
     "events": { "type": "stdio", "command": "/usr/local/bin/bottle-event", "args": ["serve"] }
   }
