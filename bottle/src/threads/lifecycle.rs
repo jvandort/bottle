@@ -10,7 +10,7 @@ use crate::bottles::State;
 use crate::engine::{self, Engine, Order};
 use crate::git::git;
 use crate::lanes::Place;
-use crate::repos::{Repo, check_repo_spec, default_spec};
+use crate::repos::{Repo, Which, check_repo_spec};
 use crate::{broker, lanes, notes, runners, store};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
@@ -19,8 +19,7 @@ use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
 use super::{
-    Settings, Thread, WORKSPACE, directory, exists, is_name, notes_dir, runner_of, save,
-    sidecar_base, taken,
+    Settings, Thread, WORKSPACE, directory, exists, is_name, notes_dir, runner_of, save, taken,
 };
 
 /// The paths of the mounts the thread's bottle has, as bottle has them -- a bottle made before this
@@ -125,7 +124,7 @@ pub(super) fn make_bottle(
     crate::builds::ask_for_updates(&if thread.broker {
         broker::spec().features
     } else {
-        repo.spec()?.unwrap_or_else(default_spec).features
+        repo.spec_for(Which::Own)?.features
     });
     if thread.broker {
         repo.remember()?;
@@ -143,16 +142,17 @@ pub(super) fn make_bottle(
     }
     // Checked again each time: a feature can have changed since the spec was saved. The repo's is
     // saved as checked: validating drops what bottle doesn't know.
-    let repos_spec = engine::validate_spec(&check_repo_spec(
-        repo.spec()?.unwrap_or_else(default_spec),
-        false,
-    )?)?;
+    let repos_spec =
+        engine::validate_spec(&check_repo_spec(repo.spec_for(Which::Own)?, Which::Own)?)?;
     repo.remember()?;
     if repo.spec()?.as_ref() != Some(&repos_spec) {
         repo.save_spec(&repos_spec)?;
     }
     let spec = if thread.settings.changes_spec() {
-        engine::validate_spec(&check_repo_spec(thread.settings.over(&repos_spec), false)?)?
+        engine::validate_spec(&check_repo_spec(
+            thread.settings.over(&repos_spec),
+            Which::Own,
+        )?)?
     } else {
         repos_spec
     };
@@ -181,8 +181,8 @@ pub(super) fn make_bottle(
             ),
             Ok(()) => {
                 told = sidecar_advice(
-                    sidecar.runner.as_deref().unwrap_or_default(),
-                    &sidecar.over(&sidecar_base()),
+                    &sidecar.runner(repo, Which::Sidecar)?.unwrap_or_default(),
+                    &sidecar.spec(repo, Which::Sidecar)?,
                     &thread.workspace,
                 );
                 sidecar_bottle = Some(thread.sidecar_bottle());
@@ -266,9 +266,12 @@ pub fn set_settings(
         );
     }
     if settings.changes_spec() {
-        check_repo_spec(engine::validate_spec(&settings.spec(repo)?)?, false)?;
+        check_repo_spec(
+            engine::validate_spec(&settings.spec(repo, Which::Own)?)?,
+            Which::Own,
+        )?;
     }
-    let runner = settings.runner(repo)?;
+    let runner = settings.runner(repo, Which::Own)?;
     let runner = runner.as_deref().unwrap_or(runners::LOCAL);
     let row = states(engine, repo, std::slice::from_ref(thread))?
         .remove(&thread.name)

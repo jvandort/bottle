@@ -2,7 +2,7 @@
 
 use admin::{auth_list, auth_remove, auth_set, repo_list, runner_command, serve_start, serve_stop};
 use commands::command;
-use configure::{configure, sidecar_configure, sidecar_remove, sidecar_shell};
+use configure::{configure, sidecar_add, sidecar_remove, sidecar_shell};
 use thread_commands::{
     archive, attach, broker_command, cp, delete, exec, menu, new, pause, rename, unarchive,
 };
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use clap::ArgMatches;
 
 use crate::engine::Engine;
-use crate::repos::{self, Repo};
+use crate::repos::{self, Repo, Which};
 use crate::threads::{self};
 
 mod admin;
@@ -82,11 +82,12 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "archive" => archive(engine, sub),
         "unarchive" => unarchive(sub),
         "delete" => delete(engine, sub),
-        "configure" => configure(engine, sub),
+        "configure" => configure(engine, sub, Which::Own),
         "sidecar" => {
             let (name, sub) = sub.subcommand().unwrap();
             match name {
-                "configure" => sidecar_configure(engine, sub),
+                "configure" => configure(engine, sub, Which::Sidecar),
+                "add" => sidecar_add(engine, sub),
                 "remove" => sidecar_remove(engine, sub),
                 "shell" => sidecar_shell(engine, sub),
                 "exec" => exec(engine, sub, true, "sidecar exec"),

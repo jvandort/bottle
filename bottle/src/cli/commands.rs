@@ -86,6 +86,26 @@ pub(super) fn configure_arguments(command: Command, runner_help: &'static str) -
         .arg(Arg::new("no-runner").long("no-runner").action(ArgAction::SetTrue).help(
             "the runner it'd have without: this machine, for the repo; the repo's, for a thread",
         ))
+        .arg(
+            Arg::new("nested-virtualization")
+                .long("nested-virtualization")
+                .value_name("true|false")
+                .value_parser(clap::value_parser!(bool))
+                .num_args(0..=1)
+                .require_equals(true)
+                .default_missing_value("true")
+                .conflicts_with("no-nested-virtualization")
+                .help(
+                    "whether it can run VMs of its own, if where it runs can, which opens more of that machine's \
+                     kernel to what's in it (alone, true)",
+                ),
+        )
+        .arg(
+            Arg::new("no-nested-virtualization")
+                .long("no-nested-virtualization")
+                .action(ArgAction::SetTrue)
+                .help("what it'd have without: the default, false, for the repo; the repo's, for a thread"),
+        )
 }
 
 pub(super) fn command() -> Command {
@@ -114,29 +134,43 @@ pub(super) fn command() -> Command {
         .about("a thread's sidecar: a bottle of its own on another runner, which the thread ssh-es to")
         .long_about(
             "A thread's sidecar: a bottle with a spec and runner of its own (a bigger machine, say), the thread's \
-             repos fetch-only, which the thread's bottle reaches as `ssh sidecar`. It's scratch: made and started \
+             repos and remotes, which the thread's bottle reaches as `ssh sidecar`. It's scratch: made and started \
              with the thread's bottle, and deleted with it, a pause included. A change reaches a thread with a \
              bottle when it's paused and resumed.",
         )
         .subcommand_required(true)
-        .subcommand(configure_arguments(
-            Command::new("configure")
-                .about("the thread's sidecar, as `bottle configure THREAD` the thread: --runner gives it one")
-                .override_usage("bottle sidecar configure [THREAD] [OPTIONS]")
-                .long_about(
-                    "The thread's sidecar: shown without options, changed with them, as `bottle configure THREAD` \
-                     does the thread, over what a new sidecar has (no features, and 2G of memory) where the thread's \
-                     are over the repo's; a thread without one is given one, which needs --runner. Bottle checks \
-                     its spec before it's saved.",
-                )
-                .arg(thread_arg(true)),
-            "the runner it's made on (`bottle runner ls` lists them)",
-        ))
-        .subcommand(Command::new("remove").about("take the thread's sidecar away").arg(thread_arg(true)))
+        .subcommand(
+            configure_arguments(
+                Command::new("configure")
+                    .about("what the repo's threads' sidecars have, or with THREAD, what its own has")
+                    .override_usage("bottle sidecar configure [THREAD] [OPTIONS]")
+                    .long_about(
+                        "What the sidecars of the repo's threads have, over what a new one does (no features, and \
+                         2G of memory): shown without options, changed with them. With THREAD, its own, over the \
+                         repo's, as `bottle configure THREAD` does the thread. A thread has a sidecar only once \
+                         it's given one, by this or by `add`, with a runner of its own or the repo's for them. \
+                         Bottle checks the spec before it's saved.",
+                    )
+                    .arg(Arg::new("thread").value_name("THREAD").help(
+                        "the thread whose sidecar to configure, or REPO/THREAD, another repo's (default: all the \
+                         repo's)",
+                    )),
+                "the runner it's made on (`bottle runner ls` lists them)",
+            )
+            .mut_arg("no-runner", |a| {
+                a.help("the runner it'd have without: none, for the repo; the repo's, for a thread")
+            }),
+        )
+        .subcommand(
+            Command::new("add")
+                .about("give the thread a sidecar, as the repo's threads' are configured")
+                .arg(thread_arg(false)),
+        )
+        .subcommand(Command::new("remove").about("take the thread's sidecar away").arg(thread_arg(false)))
         .subcommand(
             Command::new("shell")
                 .about("a shell in the running thread's sidecar, at its repo, for as long as you're in it")
-                .arg(thread_arg(true)),
+                .arg(thread_arg(false)),
         );
     for c in exec_and_cp(true) {
         sidecar = sidecar.subcommand(c);
@@ -254,8 +288,8 @@ pub(super) fn command() -> Command {
                     "The repo's spec and runner, or, given a thread, the thread's: shown without options, changed \
                      with them. Bottle checks a spec before it's saved. A thread has the repo's, but for what it's \
                      given of its own: features it adds or gives other options (it can't take away one the repo \
-                     gives), and its memory, disk and runner, each shown as overridden; each --no-... takes its \
-                     override away, and it has the repo's again. Threads get a change in their next bottle; a bottle already running keeps what \
+                     gives), and its memory, disk, runner and nested virtualization, each shown as overridden. \
+                     Each --no-... takes its override away, and it has the repo's again. Threads get a change in their next bottle; a bottle already running keeps what \
                      it has, and one on a runner is paused to move.",
                 )
                 .arg(

@@ -113,7 +113,7 @@ fn given_one_it_says_it_comes_with_the_next_bottle() {
         ])
         .stdout;
     assert!(
-        out.contains("Set thread fix-it's sidecar: features [], memory 32G, runner desktop"),
+        out.contains("Set thread fix-it's sidecar: features [], memory 32G (overridden), runner desktop (overridden)"),
         "{out}"
     );
     assert!(
@@ -205,6 +205,78 @@ fn it_starts_with_the_thread() {
 }
 
 #[test]
+fn a_repos_sidecars_have_what_it_says_but_for_what_a_thread_says_itself() {
+    let s = Sidecar::new();
+    let configure = |args: &[&str]| s.f.ok(&[&["sidecar", "configure"][..], args].concat());
+    assert_eq!(configure(&[]).trim(), "features [], memory 2G, runner none");
+    // With no runner of the repo's for them, one has to be said.
+    let refused = s.f.bottle(&["sidecar", "add", "fix-it"]);
+    assert!(
+        refused.stderr.contains("--runner RUNNER"),
+        "{}",
+        refused.stderr
+    );
+    configure(&[
+        "--runner",
+        "desktop",
+        "--memory",
+        "32G",
+        "--feature",
+        "tools",
+    ]);
+    configure(&["--nested-virtualization"]);
+    let repos = "features [tools], memory 32G, nested virtualization, runner desktop";
+    assert_eq!(configure(&[]).trim(), repos);
+    // Kept, whatever else of the repo's is changed.
+    s.f.ok(&["configure", "--memory", "3G"]);
+    assert_eq!(configure(&[]).trim(), repos);
+
+    let made = || {
+        s.f.bottle(&["pause", "fix-it"]);
+        s.f.ok(&["claude", "fix-it"]);
+        s.desktop.cli()["machines"][&s.sidecar].clone()
+    };
+    // None is given one by it.
+    assert_eq!(made(), Value::Null);
+    s.f.ok(&["sidecar", "add", "fix-it"]);
+    assert_eq!(s.thread_sidecar(), json!({}));
+    assert_eq!(s.f.rows()["fix-it"][2], "desktop");
+    let one = made();
+    assert_eq!(one["nested"], true);
+    // The thread's own bottle has what's said of that, and nothing has been.
+    assert_eq!(s.f.cli()["machines"][&s.bottle]["nested"], false);
+
+    // What the thread says itself is over it, and the rest is still the repo's.
+    configure(&["fix-it", "--memory", "64G", "--nested-virtualization=false"]);
+    configure(&["--feature", "jvm:version=21"]);
+    let shown = configure(&["fix-it"]);
+    assert!(
+        shown.starts_with("features [jvm:version=21, tools], memory 64G (overridden), no nested virtualization (overridden), runner desktop;"),
+        "{shown}"
+    );
+    assert_eq!(made()["nested"], false);
+    configure(&["--no-nested-virtualization"]);
+    assert!(!configure(&[]).contains("nested"));
+
+    // One whose runner was the repo's, and isn't any more: the thread goes on without.
+    configure(&["--no-runner"]);
+    s.f.bottle(&["pause", "fix-it"]);
+    let on = s.f.bottle(&["claude", "fix-it"]);
+    assert_eq!(on.code, 0, "{}", on.stderr);
+    assert!(on.stderr.contains("it has no runner"), "{}", on.stderr);
+}
+
+#[test]
+fn the_sidecar_commands_ask_for_a_thread_rather_than_pick_one() {
+    let s = Sidecar::new();
+    for command in ["add", "remove", "shell"] {
+        let out = s.f.bottle(&["sidecar", command]);
+        assert_eq!(out.code, 2, "{command}: {}", out.stderr);
+        assert!(out.stderr.contains("THREAD"), "{command}: {}", out.stderr);
+    }
+}
+
+#[test]
 fn configured_as_the_repos_spec_is_shown_and_removed() {
     let mut s = Sidecar::new();
     s.f.add_runner("big");
@@ -227,7 +299,8 @@ fn configured_as_the_repos_spec_is_shown_and_removed() {
     assert_eq!(
         s.f.ok(&["sidecar", "configure", "fix-it"]).trim(),
         format!(
-            "features [jvm:version=21, tools], memory 64G, disk 100G, runner desktop; bottle {}, missing",
+            "features [jvm:version=21 (overridden), tools (overridden)], memory 64G (overridden), \
+             disk 100G (overridden), runner desktop (overridden); bottle {}, missing",
             s.sidecar
         )
     );

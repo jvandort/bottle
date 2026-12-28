@@ -4,12 +4,12 @@ use clap::ArgMatches;
 
 use crate::bottles::State;
 use crate::engine::{self, Engine};
-use crate::repos::{self, OtherRepo, Repo};
+use crate::repos::{self, OtherRepo, Repo, Which};
 use crate::runners;
 use crate::specs::Spec;
 use crate::threads::{self, Settings, Thread};
 
-use super::thread_commands::thread_of;
+use super::thread_commands::named_thread;
 use super::{Named, Outcome, arg, args, flag, usage_error};
 
 pub(super) fn changes_spec(matches: &ArgMatches) -> bool {
@@ -19,6 +19,21 @@ pub(super) fn changes_spec(matches: &ArgMatches) -> bool {
         || flag(matches, "no-memory")
         || arg(matches, "disk").is_some()
         || flag(matches, "no-disk")
+        || nested_given(matches).is_some()
+        || flag(matches, "no-nested-virtualization")
+}
+
+/// Whether it's to have nested virtualization, if a configure command says.
+fn nested_given(matches: &ArgMatches) -> Option<bool> {
+    matches.get_one::<bool>("nested-virtualization").copied()
+}
+
+/// The command that configures `which`.
+fn command_of(which: Which) -> &'static str {
+    match which {
+        Which::Own => "configure",
+        Which::Sidecar => "sidecar configure",
+    }
 }
 
 /// Whether a configure command was given anything to change: else it shows.
@@ -27,7 +42,8 @@ pub(super) fn changes(matches: &ArgMatches) -> bool {
 }
 
 /// `spec` as a configure command changes it: features added (one there already gets the options
-/// given) or taken away, memory or disk set, or the disk the default again.
+/// given) or taken away, memory, disk or nested
+/// virtualization set, or the default again.
 pub(super) fn changed(spec: &Spec, matches: &ArgMatches, command: &str) -> Result<Spec, String> {
     let mut spec = spec.clone();
     let (given, taken) = feature_args(matches, command);
@@ -58,6 +74,12 @@ pub(super) fn changed(spec: &Spec, matches: &ArgMatches, command: &str) -> Resul
     }
     if flag(matches, "no-disk") {
         spec.disk = None;
+    }
+    if let Some(nested) = nested_given(matches) {
+        spec.nested = nested;
+    }
+    if flag(matches, "no-nested-virtualization") {
+        spec.nested = false;
     }
     Ok(spec)
 }
@@ -117,6 +139,8 @@ pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
         "no-disk",
         "runner",
         "no-runner",
+        "nested-virtualization",
+        "no-nested-virtualization",
     ];
     let first = options
         .iter()
@@ -134,33 +158,41 @@ pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
     }
 }
 
-pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    thread_first(matches, "configure");
-    let (add, remove) = (args(matches, "git"), args(matches, "no-git"));
+/// The repo's settings for `which` of its threads' bottles, or with a thread, that one's own.
+pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> Outcome {
+    let command = command_of(which);
+    thread_first(matches, command);
+    // The other repos are both bottles', and `bottle configure` alone says them.
+    let (add, remove) = match which {
+        Which::Own => (args(matches, "git"), args(matches, "no-git")),
+        Which::Sidecar => (Vec::new(), Vec::new()),
+    };
     let changes_others = !add.is_empty() || !remove.is_empty();
     if changes_others && arg(matches, "thread").is_some() {
         usage_error(
-            "configure",
+            command,
             "--git and --no-git are the repo's, and all its threads': leave the thread out",
         );
     }
     let named = Named::of(matches)?;
     let repo = &named.repo;
     if let Some(name) = &named.name {
-        return thread_configure(engine, matches, &named, &threads::load(repo, name)?);
+        let thread = threads::load(repo, name)?;
+        return thread_configure(engine, matches, &named, &thread, which);
     }
     if !changes(matches) && !changes_others {
-        let shown = match repo.spec()? {
-            Some(spec) => spec_text(&spec),
-            None => format!(
-                "{} (the default; nothing set yet)",
-                spec_text(&repos::default_spec())
-            ),
+        let unset = match which {
+            Which::Own if repo.spec()?.is_none() => " (the default; nothing set yet)",
+            _ => "",
+        };
+        let others = match which {
+            Which::Own => others_text(&listed_others(&repo.repos()?)),
+            Which::Sidecar => String::new(),
         };
         println!(
-            "{shown}{}{}",
-            runner_text(repo)?,
-            others_text(&listed_others(&repo.repos()?))
+            "{}{unset}{}{others}",
+            spec_text(&repo.spec_for(which)?),
+            runner_text(repo, which)?,
         );
         return Ok(0);
     }
@@ -168,28 +200,33 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let others = threads::others_changed(repo, &add, &remove)?;
     if changes_spec(matches) {
         // Checked before anything's saved, the runner included.
-        let current = repo.spec()?.unwrap_or_else(repos::default_spec);
         spec = engine::validate_spec(&repos::check_repo_spec(
-            changed(&current, matches, "configure")?,
-            false,
+            changed(&repo.spec_for(which)?, matches, command)?,
+            which,
         )?)?;
     }
     if arg(matches, "runner").is_some() || flag(matches, "no-runner") {
-        repo.save_runner(arg(matches, "runner"))?;
+        repo.save_runner_for(which, arg(matches, "runner"))?;
     }
+    let (whose, hint) = match which {
+        Which::Own => (format!("{}'s", repo.name), ""),
+        Which::Sidecar => (
+            format!("{}'s sidecars'", repo.name),
+            ". A thread that has one gets it so with its next bottle, and `bottle sidecar add THREAD` gives one to \
+             a thread that hasn't",
+        ),
+    };
     if changes_spec(matches) {
-        repo.save_spec(&spec)?;
+        repo.save_spec_for(which, &spec)?;
         println!(
-            "Set {}'s spec: {}{}",
-            repo.name,
+            "Set {whose} spec: {}{}{hint}",
             spec_text(&spec),
-            runner_text(repo)?
+            runner_text(repo, which)?
         );
     } else if changes(matches) {
         println!(
-            "Set {}'s runner: {}",
-            repo.name,
-            repo.runner()?.unwrap_or_else(|| "this machine".into())
+            "Set {whose} runner: {}{hint}",
+            runner_name(repo.runner_for(which)?, which)
         );
     }
     if changes_others {
@@ -242,8 +279,8 @@ fn threads_others(thread: &Thread) -> String {
 }
 
 /// `current`, a thread's settings or its sidecar's, as a configure command changes them: features
-/// added or given other options, or ones of its own taken away; its own memory, disk or runner
-/// given, or taken away.
+/// added or given other options, or ones of its own taken away; its own memory, disk, runner
+/// or nested virtualization given, or taken away.
 pub(super) fn settings_changed(
     current: &Settings,
     matches: &ArgMatches,
@@ -254,17 +291,10 @@ pub(super) fn settings_changed(
     let own: Vec<&str> = current.features.iter().map(|f| repos::name_of(f)).collect();
     for name in &taken {
         if !own.contains(&name.as_str()) {
-            return Err(if command == "configure" {
-                format!(
-                    "{whose} doesn't override feature {name} (overridden: {}); one the repo gives can't be taken away",
-                    listed(&own)
-                )
-            } else {
-                format!(
-                    "{whose} has no feature {name} to take away (features: {})",
-                    listed(&own)
-                )
-            });
+            return Err(format!(
+                "{whose} doesn't override feature {name} (overridden: {}); one the repo gives can't be taken away",
+                listed(&own)
+            ));
         }
     }
     let kept: Vec<String> = current
@@ -283,13 +313,18 @@ pub(super) fn settings_changed(
         memory: given_or("memory", "no-memory", &current.memory),
         disk: given_or("disk", "no-disk", &current.disk),
         runner: given_or("runner", "no-runner", &current.runner),
+        nested: match nested_given(matches) {
+            Some(nested) => Some(nested),
+            None if flag(matches, "no-nested-virtualization") => None,
+            None => current.nested,
+        },
     })
 }
 
-/// A thread's settings as configure shows them: the bottle it gets next, and what of that it
-/// overrides of the repo's.
-pub(super) fn thread_text(repo: &Repo, settings: &Settings) -> Result<String, String> {
-    let spec = settings.spec(repo)?;
+/// A thread's settings, or its sidecar's, as configure shows them: the bottle it gets next, and
+/// what of that it overrides of the repo's.
+fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<String, String> {
+    let spec = settings.spec(repo, which)?;
     let own = |is: bool| if is { " (overridden)" } else { "" };
     let features: Vec<String> = spec
         .features
@@ -304,105 +339,120 @@ pub(super) fn thread_text(repo: &Repo, settings: &Settings) -> Result<String, St
         .as_ref()
         .map(|d| format!(", disk {d}{}", own(settings.disk.is_some())))
         .unwrap_or_default();
-    let runner = match settings.runner(repo)? {
-        Some(runner) if runner != runners::LOCAL => runner,
-        _ => "this machine".into(),
+    let nested = match (spec.nested, settings.nested) {
+        (true, mine) => format!(", nested virtualization{}", own(mine.is_some())),
+        (false, Some(_)) => ", no nested virtualization (overridden)".into(),
+        (false, None) => String::new(),
     };
     Ok(format!(
-        "features [{}], memory {}{}{disk}, runner {runner}{}",
+        "features [{}], memory {}{}{disk}{nested}, runner {}{}",
         features.join(", "),
         spec.memory,
         own(settings.memory.is_some()),
+        runner_name(settings.runner(repo, which)?, which),
         own(settings.runner.is_some())
     ))
 }
 
-/// A sidecar as configure shows it.
-pub(super) fn sidecar_text(sidecar: &Settings) -> String {
-    format!(
-        "{}, runner {}",
-        spec_text(&sidecar.over(&threads::sidecar_base())),
-        sidecar.runner.as_deref().unwrap_or_default()
-    )
-}
-
-pub(super) fn thread_configure(
+/// A thread's settings for `which` of its bottles, shown or changed.
+fn thread_configure(
     engine: &Engine,
     matches: &ArgMatches,
     named: &Named,
     thread: &Thread,
+    which: Which,
 ) -> Outcome {
     let repo = &named.repo;
+    let current = match which {
+        Which::Own => Some(&thread.settings),
+        Which::Sidecar => thread.sidecar.as_ref(),
+    };
     if !changes(matches) {
+        let Some(current) = current else {
+            println!("Thread {} has no sidecar", thread.name);
+            return Ok(0);
+        };
+        let text = settings_text(repo, current, which)?;
+        if which == Which::Sidecar {
+            let name = thread.sidecar_bottle();
+            let state = engine.status(std::slice::from_ref(&name))?[&name].state;
+            println!("{text}; bottle {name}, {state}");
+            return Ok(0);
+        }
         let state = threads::states(engine, repo, std::slice::from_ref(thread))?[&thread.name]
             .status
             .state;
         println!(
-            "{}{}; thread {}, {state}",
-            thread_text(repo, &thread.settings)?,
+            "{text}{}; thread {}, {state}",
             others_text(&threads_others(thread)),
             thread.name
         );
         return Ok(0);
     }
-    let whose = format!("thread {}", thread.name);
-    let settings = settings_changed(&thread.settings, matches, "configure", &whose)?;
+    let whose = match which {
+        Which::Own => format!("thread {}", thread.name),
+        Which::Sidecar => format!("thread {}'s sidecar", thread.name),
+    };
+    let current = current.cloned().unwrap_or_default();
+    let settings = settings_changed(&current, matches, command_of(which), &whose)?;
+    if which == Which::Sidecar {
+        if flag(matches, "no-runner") && settings.runner(repo, which)?.is_none() {
+            return Err(format!(
+                "a sidecar is on a runner of its own; `bottle sidecar remove {}` takes it away",
+                named.called(&thread.name)
+            ));
+        }
+        return give_sidecar(engine, named, thread, settings);
+    }
     let thread = threads::set_settings(engine, repo, thread, settings)?;
     println!(
         "Set thread {}: {}{}",
         thread.name,
-        thread_text(repo, &thread.settings)?,
+        settings_text(repo, &thread.settings, which)?,
         when(engine, named, &thread)?
     );
     Ok(0)
 }
 
-pub(super) fn sidecar_configure(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    thread_first(matches, "sidecar configure");
-    let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "sidecar configure", false)? else {
-        return Ok(0);
-    };
-    if !changes(matches) {
-        let Some(sidecar) = &thread.sidecar else {
-            println!("Thread {} has no sidecar", thread.name);
-            return Ok(0);
-        };
-        let name = thread.sidecar_bottle();
-        let state = engine.status(std::slice::from_ref(&name))?[&name].state;
-        println!("{}; bottle {name}, {state}", sidecar_text(sidecar));
+pub(super) fn sidecar_add(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
+    if let Some(sidecar) = &thread.sidecar {
+        println!(
+            "Thread {} has a sidecar: {}",
+            thread.name,
+            settings_text(&named.repo, sidecar, Which::Sidecar)?
+        );
         return Ok(0);
     }
-    if flag(matches, "no-runner") {
-        return Err(format!(
-            "a sidecar is on a runner of its own; `bottle sidecar remove {}` takes it away",
-            named.called(&thread.name)
-        ));
-    }
-    if thread.sidecar.is_none() && arg(matches, "runner").is_none() {
+    give_sidecar(engine, &named, &thread, Settings::default())
+}
+
+/// The thread, its sidecar with `sidecar` over the repo's settings for them, which must come to one
+/// with a runner.
+fn give_sidecar(engine: &Engine, named: &Named, thread: &Thread, sidecar: Settings) -> Outcome {
+    if sidecar.runner(&named.repo, Which::Sidecar)?.is_none() {
         return Err(format!(
             "thread {} has no sidecar; give it one with `bottle sidecar configure {} --runner RUNNER ...`",
             thread.name,
             named.called(&thread.name)
         ));
     }
-    let current = thread.sidecar.clone().unwrap_or_default();
-    let sidecar = settings_changed(&current, matches, "sidecar configure", "the sidecar")?;
-    let thread = threads::set_sidecar(&named.repo, &thread, Some(sidecar))?;
+    let thread = threads::set_sidecar(&named.repo, thread, Some(sidecar))?;
     println!(
         "Set thread {}'s sidecar: {}{}",
         thread.name,
-        sidecar_text(thread.sidecar.as_ref().unwrap()),
-        when(engine, &named, &thread)?
+        settings_text(
+            &named.repo,
+            thread.sidecar.as_ref().unwrap(),
+            Which::Sidecar
+        )?,
+        when(engine, named, &thread)?
     );
     Ok(0)
 }
 
 pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "sidecar remove", false)? else {
-        return Ok(0);
-    };
+    let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
     if thread.sidecar.is_none() {
         println!("Thread {} has no sidecar", thread.name);
         return Ok(0);
@@ -417,10 +467,7 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
 }
 
 pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "sidecar shell", false)? else {
-        return Ok(0);
-    };
+    let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
     match threads::sidecar_shell(engine, &named.repo, &thread)? {}
 }
 
@@ -438,11 +485,22 @@ pub(super) fn when(engine: &Engine, named: &Named, thread: &Thread) -> Result<St
     ))
 }
 
-pub(super) fn runner_text(repo: &Repo) -> Result<String, String> {
-    Ok(repo
-        .runner()?
-        .map(|r| format!(", runner {r}"))
-        .unwrap_or_default())
+/// `runner`, where `which` is made, as configure shows it.
+fn runner_name(runner: Option<String>, which: Which) -> String {
+    match (runner, which) {
+        (Some(runner), _) if runner != runners::LOCAL => runner,
+        (None, Which::Sidecar) => "none".into(),
+        _ => "this machine".into(),
+    }
+}
+
+/// The repo's runner for `which`, after its spec: for bottles of its threads' own, only if it says one.
+fn runner_text(repo: &Repo, which: Which) -> Result<String, String> {
+    let runner = repo.runner_for(which)?;
+    if runner.is_none() && which == Which::Own {
+        return Ok(String::new());
+    }
+    Ok(format!(", runner {}", runner_name(runner, which)))
 }
 
 pub(super) fn spec_text(spec: &Spec) -> String {
@@ -452,8 +510,13 @@ pub(super) fn spec_text(spec: &Spec) -> String {
         .map(|d| format!(", disk {d}"))
         .unwrap_or_default();
     format!(
-        "features [{}], memory {}{disk}",
+        "features [{}], memory {}{disk}{}",
         spec.features.join(", "),
-        spec.memory
+        spec.memory,
+        if spec.nested {
+            ", nested virtualization"
+        } else {
+            ""
+        }
     )
 }

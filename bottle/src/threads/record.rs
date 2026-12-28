@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::git::succeeds;
 use crate::lanes::Lane;
 use crate::notes;
-use crate::repos::{self, Repo, default_spec};
+use crate::repos::{self, Repo, Which};
 use crate::snapshots;
 use crate::specs::Spec;
 use crate::store::{self, Content};
@@ -18,8 +18,8 @@ const RECORD: &str = "thread.json";
 
 /// What a thread has that the repo's settings don't, or a sidecar has that a new one doesn't (its
 /// base): features it adds or changes the options of (by name: one can't be taken away), and its
-/// own memory, disk and runner. What it doesn't say, it has as its base has it, as that is when a
-/// bottle's made.
+/// own memory, disk, runner and nested virtualization. What it doesn't say, it has as its base has
+/// it, as that is when a bottle's made.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -30,6 +30,9 @@ pub struct Settings {
     pub disk: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
+    /// Whether it has nested virtualization, to run VMs of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested: Option<bool>,
 }
 
 impl Settings {
@@ -43,33 +46,33 @@ impl Settings {
         if let Some(disk) = &self.disk {
             spec.disk = Some(disk.clone());
         }
+        if let Some(nested) = self.nested {
+            spec.nested = nested;
+        }
         spec
     }
 
-    /// The spec a thread's bottle is made from: the repo's, with these over it.
-    pub fn spec(&self, repo: &Repo) -> Result<Spec, String> {
-        Ok(self.over(&repo.spec()?.unwrap_or_else(default_spec)))
+    /// The spec a thread's bottle, or its sidecar, is made from: the repo's, with these over it.
+    pub fn spec(&self, repo: &Repo, which: Which) -> Result<Spec, String> {
+        Ok(self.over(&repo.spec_for(which)?))
     }
 
-    /// Where a thread's bottle is made: its own runner, else the repo's; None: this machine.
-    pub fn runner(&self, repo: &Repo) -> Result<Option<String>, String> {
+    /// Where a thread's bottle, or its sidecar, is made: its own runner, else the repo's
+    /// (Repo::runner_for says what None is).
+    pub fn runner(&self, repo: &Repo, which: Which) -> Result<Option<String>, String> {
         match &self.runner {
             Some(runner) => Ok(Some(runner.clone())),
-            None => repo.runner(),
+            None => repo.runner_for(which),
         }
     }
 
     /// Whether it says anything of a spec: else its spec is its base's.
     pub fn changes_spec(&self) -> bool {
-        !self.features.is_empty() || self.memory.is_some() || self.disk.is_some()
-    }
-}
-
-/// What a sidecar has when it's given nothing: it runs no sessions, so no features.
-pub fn sidecar_base() -> Spec {
-    Spec {
-        memory: repos::DEFAULT_MEMORY.into(),
-        ..Spec::default()
+        let spec = Settings {
+            runner: None,
+            ..self.clone()
+        };
+        spec != Settings::default()
     }
 }
 
@@ -87,7 +90,7 @@ pub struct Thread {
     pub broker: bool,
     /// What it has that the repo's settings don't, as a sidecar's are kept.
     pub settings: Settings,
-    /// Its sidecar, if it has one: a runner of its own, always.
+    /// Its sidecar, if it has one: what that has that the repo's for them (Repo::spec_for) doesn't.
     pub sidecar: Option<Settings>,
     /// Where its bottles have its repo checked out: chosen as it's made, and kept (others::place), as
     /// Claude's conversation, its snapshot, and what its agent knows are all of that path. Unsaid,

@@ -7,7 +7,7 @@ use clap::ArgMatches;
 
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::repos::Repo;
+use crate::repos::{Repo, Which};
 use crate::threads::{self, Settings, Thread};
 use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos};
 
@@ -15,7 +15,7 @@ use super::output::{ago, human_size};
 use super::{Named, Outcome, arg, args, current, flag};
 
 /// The thread `given` names, THREAD or REPO/THREAD, which there must be.
-fn named_thread(given: &str) -> Result<(Named, Thread), String> {
+pub(super) fn named_thread(given: &str) -> Result<(Named, Thread), String> {
     let named = Named::parse(given)?;
     let thread = threads::load(&named.repo, named.name.as_deref().unwrap_or_default())?;
     Ok((named, thread))
@@ -528,7 +528,9 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
         let sidecar = match &thread.sidecar {
             None => "-".to_string(),
             Some(s) => {
-                let runner = s.runner.clone().unwrap_or_default();
+                let runner = s
+                    .runner(&repo, Which::Sidecar)?
+                    .unwrap_or_else(|| "none".into());
                 match row.sidecar {
                     Some(State::Missing) | None => runner,
                     Some(state) => format!("{runner} ({state})"),

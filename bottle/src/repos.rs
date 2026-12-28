@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::git::{bottle_git, git};
 use crate::specs::Spec;
 use crate::store;
+use crate::threads::Settings;
 
 /// What bottle needs in every thread's bottle, by feature, and what for: every repo's spec has them,
 /// one saved before they were needed too, and none can be taken away.
@@ -30,21 +31,33 @@ const OWNED: &str = "repos";
 /// with its thread itself.
 const NOT_IN_A_REPOS_SPEC: [&str; 2] = ["permissions", "labels"];
 
-/// What a new repo's bottles get: what bottle needs, and memory, which every spec gives.
-pub fn default_spec() -> Spec {
-    Spec {
-        features: REQUIRED_FEATURES
-            .iter()
-            .map(|(f, _)| f.to_string())
-            .collect(),
-        memory: DEFAULT_MEMORY.into(),
-        ..Spec::default()
+/// Which of a thread's bottles something is of. What either has is said, kept and shown the same way:
+/// the repo's for its threads, over a new one's, and a thread's own over that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// The thread's own bottle.
+    Own,
+    /// Its sidecar, which it has only if it's given one, and which runs no sessions.
+    Sidecar,
+}
+
+impl Which {
+    /// What one has while nothing's said of it: what bottle needs in it, and memory, which every
+    /// spec gives.
+    pub fn default_spec(self) -> Spec {
+        Spec {
+            features: match self {
+                Which::Own => with_required(Vec::new()),
+                Which::Sidecar => Vec::new(),
+            },
+            memory: DEFAULT_MEMORY.into(),
+            ..Spec::default()
+        }
     }
 }
 
-/// `spec`, if it's one a repo's threads (or, with `sidecar`, their sidecars, which run no
-/// sessions) can be made from.
-pub fn check_repo_spec(spec: Spec, sidecar: bool) -> Result<Spec, String> {
+/// `spec`, if it's one that `which` of a repo's threads' bottles can be made from.
+pub fn check_repo_spec(spec: Spec, which: Which) -> Result<Spec, String> {
     let given: Vec<&str> = NOT_IN_A_REPOS_SPEC
         .into_iter()
         .zip([spec.permissions.is_empty(), spec.labels.is_empty()])
@@ -60,7 +73,7 @@ pub fn check_repo_spec(spec: Spec, sidecar: bool) -> Result<Spec, String> {
     }
     let there = feature_names(&spec);
     for (feature, why) in REQUIRED_FEATURES {
-        if !there.iter().any(|f| f == feature) && !sidecar {
+        if !there.iter().any(|f| f == feature) && which == Which::Own {
             return Err(format!(
                 "bottle's threads need the {feature} feature: {why}"
             ));
@@ -155,19 +168,66 @@ impl Repo {
     /// Give the repo its directory, if it hasn't one yet.
     pub fn remember(&self) -> Result<(), String> {
         if !self.record_path().exists() {
-            self.save_record(None, &[])?;
+            self.save_record(None, &[], &Settings::default())?;
         }
         Ok(())
     }
 
-    fn save_record(&self, runner: Option<&str>, repos: &[OtherRepo]) -> Result<(), String> {
+    fn save_record(
+        &self,
+        runner: Option<&str>,
+        repos: &[OtherRepo],
+        sidecar: &Settings,
+    ) -> Result<(), String> {
         let record = Record {
             name: &self.name,
             path: self.path.to_string_lossy().into_owned(),
             runner,
             repos,
+            sidecar,
         };
         store::write_json(&self.record_path(), &record)
+    }
+
+    /// The spec `which` of its threads' bottles are made from, but for what a thread says itself.
+    pub fn spec_for(&self, which: Which) -> Result<Spec, String> {
+        let base = which.default_spec();
+        Ok(match which {
+            Which::Own => self.spec()?.unwrap_or(base),
+            Which::Sidecar => self.sidecar()?.over(&base),
+        })
+    }
+
+    pub fn save_spec_for(&self, which: Which, spec: &Spec) -> Result<(), String> {
+        match which {
+            Which::Own => self.save_spec(spec),
+            Which::Sidecar => self.save_sidecar(&Settings {
+                features: spec.features.clone(),
+                memory: Some(spec.memory.clone()),
+                disk: spec.disk.clone(),
+                nested: spec.nested.then_some(true),
+                runner: self.sidecar()?.runner,
+            }),
+        }
+    }
+
+    /// The runner `which` of its threads' bottles are made on, unless a thread says otherwise; None:
+    /// this machine, or for a sidecar none, and it can't be made without.
+    pub fn runner_for(&self, which: Which) -> Result<Option<String>, String> {
+        match which {
+            Which::Own => self.runner(),
+            Which::Sidecar => Ok(self.sidecar()?.runner),
+        }
+    }
+
+    pub fn save_runner_for(&self, which: Which, runner: Option<&str>) -> Result<(), String> {
+        match which {
+            Which::Own => self.save_runner(runner),
+            Which::Sidecar => self.save_sidecar(&Settings {
+                runner: runner.filter(|r| !r.is_empty()).map(String::from),
+                ..self.sidecar()?
+            }),
+        }
     }
 
     /// The runner its threads' bottles are made on, unless a thread says otherwise; None: bottle's
@@ -178,7 +238,11 @@ impl Repo {
     }
 
     pub fn save_runner(&self, runner: Option<&str>) -> Result<(), String> {
-        self.save_record(runner.filter(|r| !r.is_empty()), &self.repos()?)
+        self.save_record(
+            runner.filter(|r| !r.is_empty()),
+            &self.repos()?,
+            &self.sidecar()?,
+        )
     }
 
     /// The other repos its threads work in too, from their next bottles on. What a thread has is its
@@ -193,7 +257,21 @@ impl Repo {
     }
 
     pub fn save_repos(&self, repos: &[OtherRepo]) -> Result<(), String> {
-        self.save_record(self.runner()?.as_deref(), repos)
+        self.save_record(self.runner()?.as_deref(), repos, &self.sidecar()?)
+    }
+
+    /// What its threads' sidecars have, over what a new one does, as its record keeps it.
+    fn sidecar(&self) -> Result<Settings, String> {
+        let record = store::read_json(&self.record_path())?;
+        match record.and_then(|mut r| r.get_mut("sidecar").map(Value::take)) {
+            None => Ok(Settings::default()),
+            Some(sidecar) => serde_json::from_value(sidecar)
+                .map_err(|e| format!("{}: {e}", self.record_path().display())),
+        }
+    }
+
+    fn save_sidecar(&self, sidecar: &Settings) -> Result<(), String> {
+        self.save_record(self.runner()?.as_deref(), &self.repos()?, sidecar)
     }
 }
 
@@ -205,6 +283,12 @@ struct Record<'a> {
     runner: Option<&'a str>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     repos: &'a [OtherRepo],
+    #[serde(skip_serializing_if = "is_default")]
+    sidecar: &'a Settings,
+}
+
+fn is_default(sidecar: &&Settings) -> bool {
+    **sidecar == Settings::default()
 }
 
 /// Another repo that a repo's threads work in too, as its settings have it.
@@ -758,21 +842,31 @@ mod tests {
         assert!(
             check_repo_spec(
                 Spec::of(json!({"features": ["tools"], "memory": "2G"})),
-                false
+                Which::Own
             )
             .is_ok()
         );
         assert_eq!(
-            check_repo_spec(Spec::of(json!({"features": [], "memory": "2G"})), false).unwrap_err(),
+            check_repo_spec(
+                Spec::of(json!({"features": [], "memory": "2G"})),
+                Which::Own
+            )
+            .unwrap_err(),
             "bottle's threads need the tools feature: shpool, which every thread's sessions run in"
         );
-        assert!(check_repo_spec(Spec::of(json!({"features": [], "memory": "2G"})), true).is_ok());
+        assert!(
+            check_repo_spec(
+                Spec::of(json!({"features": [], "memory": "2G"})),
+                Which::Sidecar
+            )
+            .is_ok()
+        );
         assert!(
             check_repo_spec(
                 Spec::of(
                     json!({"features": ["tools"], "memory": "2G", "permissions": ["message-any"]})
                 ),
-                false
+                Which::Own
             )
             .unwrap_err()
             .starts_with("a repo's spec can't give permissions:")

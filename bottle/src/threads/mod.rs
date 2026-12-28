@@ -22,7 +22,7 @@
 //! until it's unarchived. Only creating one of its name says it's there.
 //!
 //! A thread can have a sidecar (`bottle sidecar configure`): a bottle of a spec of its own, on a
-//! runner of its own, `<thread's bottle>-sidecar`, with the thread's repos, fetch-only, which the
+//! runner of its own, `<thread's bottle>-sidecar`, with the thread's repos and remotes, which the
 //! thread's bottle reaches as `ssh sidecar`. It's scratch: made just before the thread's bottle is,
 //! started with it, and deleted with it, a pause included. So a sidecar given to a thread with a
 //! bottle comes with the next one: pause and resume it.
@@ -32,7 +32,7 @@
 //! started keeps running. shpool passes the session's output straight through, so it's the
 //! terminal's own scrollback that has it.
 
-use crate::repos::Repo;
+use crate::repos::{Repo, Which};
 
 mod archive;
 mod busy;
@@ -56,7 +56,7 @@ pub use others::{others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
     Settings, Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_other_repos,
-    repo_of, sidecar_base, snapshot_size, snapshot_taken,
+    repo_of, snapshot_size, snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, bring_up, copy, exec};
@@ -79,7 +79,7 @@ pub fn runner_of(repo: &Repo, thread: &Thread) -> Result<Option<String>, String>
     if thread.broker {
         return Ok(None);
     }
-    thread.settings.runner(repo)
+    thread.settings.runner(repo, Which::Own)
 }
 
 #[cfg(test)]

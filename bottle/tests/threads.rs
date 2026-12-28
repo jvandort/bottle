@@ -777,6 +777,48 @@ fn settings(f: &Bottle) -> Value {
 }
 
 #[test]
+fn bottles_can_have_nested_virtualization_as_the_repo_says_or_the_thread() {
+    let f = Bottle::new();
+    f.ok(&["new", "fix-it"]);
+    f.ok(&["new", "other"]);
+    let nested = |t: &str| {
+        f.ok(&["pause", t]);
+        f.ok(&["claude", t]);
+        f.machine(t)["nested"].clone()
+    };
+    assert_eq!(nested("fix-it"), false);
+    // A thread's own, with nothing else of its own.
+    f.ok(&["configure", "fix-it", "--nested-virtualization"]);
+    assert!(
+        f.ok(&["configure", "fix-it"])
+            .contains(", nested virtualization (overridden), runner")
+    );
+    assert_eq!(nested("fix-it"), true);
+    assert_eq!(nested("other"), false);
+    // The repo's, and a thread that says otherwise.
+    f.ok(&["configure", "--nested-virtualization"]);
+    f.ok(&["configure", "fix-it", "--nested-virtualization=false"]);
+    assert!(f.ok(&["configure"]).contains(", nested virtualization"));
+    assert!(
+        f.ok(&["configure", "fix-it"])
+            .contains(", no nested virtualization (overridden), runner")
+    );
+    assert_eq!(nested("fix-it"), false);
+    assert_eq!(nested("other"), true);
+    // Its own taken away, it has the repo's again.
+    f.ok(&["configure", "fix-it", "--no-nested-virtualization"]);
+    assert!(
+        f.ok(&["configure", "fix-it"])
+            .contains(", nested virtualization, runner")
+    );
+    assert_eq!(nested("fix-it"), true);
+    // Its sidecars' is another setting.
+    assert!(!f.ok(&["sidecar", "configure"]).contains("nested"));
+    f.ok(&["configure", "--no-nested-virtualization"]);
+    assert_eq!(nested("other"), false);
+}
+
+#[test]
 fn a_threads_configure_without_options_shows_what_its_next_bottle_gets_and_whats_its_own() {
     let mut f = started();
     assert_eq!(

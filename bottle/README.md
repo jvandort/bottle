@@ -431,20 +431,24 @@ thread's bottle has. The thread's agent reaches it as `ssh sidecar` -- a shell,
 a command, scp, git over ssh -- and is told so.
 
 ```sh
-bottle sidecar configure fix-it --runner desktop --feature jvm:version=21 --memory 32G
-bottle sidecar configure fix-it --memory 64G --disk 100G --no-feature jvm
+bottle sidecar configure --runner desktop --memory 32G   # what this repo's have
+bottle sidecar configure          # shows it
+bottle sidecar add fix-it         # gives the thread one
+bottle sidecar configure fix-it --memory 64G --feature jvm:version=21   # its own
 bottle sidecar configure fix-it   # shows it
 bottle sidecar remove fix-it
-bottle sidecar shell fix-it     # a shell of your own there, while the thread runs
-bottle sidecar exec fix-it -- make test           # one command there
-bottle sidecar cp fix-it:build/report .  # a copy out of it (or into it)
+bottle sidecar shell fix-it       # a shell of your own there, while the thread runs
+bottle sidecar exec fix-it -- make test   # one command there
+bottle sidecar cp fix-it:build/report .   # a copy out of it (or into it)
 ```
 
-`bottle sidecar configure` takes what `bottle configure THREAD` does (below), for
-the sidecar, and keeps it as a thread's own settings are kept, over what a new
-sidecar has, no features and 2G of memory, rather than over the repo's: a
-thread without one is given one, which needs `--runner`; `bottle sidecar remove`
-takes it away.
+`bottle sidecar configure` takes what `bottle configure` does (below). Without a
+thread it sets what all the repo's threads' sidecars have, over what a new one
+does, which is no features and 2G of memory. `--nested-virtualization` there lets
+sidecars run VMs of their own. With a thread it sets that one's
+own, over the repo's. A thread has a sidecar only once you give it one, with
+`bottle sidecar add` or by configuring its own, and it needs a runner, its own or
+the repo's. `bottle sidecar remove` takes it away.
 
 It has the thread's repos, as they were when it was made, and their remotes,
 pushes included: what the agent pushes from there lands in the thread's lane,
@@ -859,9 +863,10 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
-| `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner]` | The repo's spec and runner, or a thread's: features, memory and disk, and where it runs; shown without options |
+| `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disk, where it runs, and whether it can run VMs; shown without options |
 | `bottle configure [--git PATH] [--no-git NAME]` | The other repos its threads work in too (see Threads) |
-| `bottle sidecar configure` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar (see Sidecars): `shell`, `exec` and `cp` as for its bottle |
+| `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
+| `bottle sidecar add` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar: `shell`, `exec` and `cp` as for its bottle |
 | `bottle broker [claude\|shell\|pause\|notes]` | The broker: attach, pause, or open its notes |
 | `bottle repo list` (`ls`) | Every repo bottle has state for |
 | `bottle runner add` / `ls` / `check` / `ssh` / `detach` / `attach` / `rm` | The other machines bottle makes bottles on (see Runners) |
@@ -948,12 +953,23 @@ bottle configure --feature claude --feature jvm:version=21 --memory 8G --disk 50
 bottle configure --no-feature jvm
 ```
 
+`--nested-virtualization` lets the bottles run VMs of their own, with KVM, for a
+repo whose tests boot them, and `--no-nested-virtualization` takes it back. It's
+off unless you ask, because it opens more of the kernel of the machine they're on
+to what's in them: the code that runs a VM's VMs has had bugs that let one take
+over that machine. A bottle's VMs share its memory and cores, and its network's
+rules. The machine has to allow it, or the bottle doesn't start and says why. A
+Mac needs an M3 or newer, and macOS 15 or newer. Linux allows it by default
+(`/sys/module/kvm_amd/parameters/nested`, or `kvm_intel`, says `1` or `Y`).
+
 **`bottle configure THREAD`** does the same for one thread, which has the repo's
 settings but for what it's given of its own: features it adds, or gives other
 options (`--feature jvm:version=21` over the repo's `jvm`), and its own memory,
-disk and runner. It can't take away a feature the repo gives. Each `--no-...`
-takes its own away, and it has the repo's again; the repo's changes reach it,
-but for what's its own. Shown, what it overrides says so. A change comes with the
+disk, runner, and nested virtualization. It can't take away a feature the repo
+gives. Each `--no-...` takes its own away, and it has the repo's again. A thread
+of a repo with nested virtualization goes without it with
+`--nested-virtualization=false`. The repo's changes reach it, but for what's its
+own. Shown, what it overrides says so. A change comes with the
 thread's next bottle (`bottle pause`, then `bottle claude`); a thread with a
 bottle on another runner than the one it comes to is refused: pause it first.
 

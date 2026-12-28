@@ -3,10 +3,10 @@
 use crate::advice::sidecar_itself;
 use crate::bottles::State;
 use crate::engine::{self, Engine, Mount, Order};
-use crate::repos::{Repo, check_repo_spec};
+use crate::repos::{Repo, Which, check_repo_spec};
 
 use super::state::state_of;
-use super::{Settings, Thread, directory, save, sidecar_base};
+use super::{Settings, Thread, directory, save};
 
 /// Make the thread's sidecar afresh, from its spec as it is now: the thread's repos and remotes,
 /// pushes included, which bottle allows as the thread's bottle may ssh to it.
@@ -18,14 +18,23 @@ pub(super) fn make_sidecar(
 ) -> Result<(), String> {
     let sidecar = thread.sidecar.as_ref().unwrap();
     // Scratch: whatever's left of one is no use.
-    let runner = sidecar.runner.as_deref();
+    let runner = sidecar.runner(repo, Which::Sidecar)?;
     if !delete_sidecar(engine, thread)? {
         return Err(format!(
             "its old one is on runner {}, which is off",
             runner.unwrap_or_default()
         ));
     }
-    let spec = check_repo_spec(engine::validate_spec(&sidecar.over(&sidecar_base()))?, true)?;
+    let Some(runner) = runner else {
+        return Err(format!(
+            "it has no runner: `bottle sidecar configure {} --runner RUNNER`",
+            thread.name
+        ));
+    };
+    let spec = check_repo_spec(
+        engine::validate_spec(&sidecar.spec(repo, Which::Sidecar)?)?,
+        Which::Sidecar,
+    )?;
     engine.create(&Order {
         owner: &directory(repo, &thread.name),
         name: &thread.sidecar_bottle(),
@@ -33,7 +42,7 @@ pub(super) fn make_sidecar(
         mounts: repos_,
         restored: &[],
         context: &sidecar_itself(&thread.name, &repo.name),
-        runner,
+        runner: Some(&runner),
         sidecar: None,
     })
 }
@@ -159,7 +168,10 @@ pub fn set_sidecar(
         return Err("the broker has no sidecar".into());
     }
     if let Some(sidecar) = &sidecar {
-        check_repo_spec(engine::validate_spec(&sidecar.over(&sidecar_base()))?, true)?;
+        check_repo_spec(
+            engine::validate_spec(&sidecar.spec(repo, Which::Sidecar)?)?,
+            Which::Sidecar,
+        )?;
     }
     let changed = Thread {
         sidecar,

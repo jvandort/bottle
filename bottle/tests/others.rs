@@ -46,7 +46,7 @@ fn a_repos_threads_get_its_other_repos_with_their_next_bottles_and_keep_them() {
     f.ok(&["configure", "--runner", "local"]);
     assert!(
         f.ok(&["configure"])
-            .contains("runner local, other repos tool (")
+            .contains("runner this machine, other repos tool (")
     );
 
     // A new thread has it from the start, and one there already as it resumes.
