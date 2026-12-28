@@ -6,6 +6,7 @@
 //!
 //!     bottle on [--connect-timeout SECONDS] NAME COMMAND [ARG]...   (bottle-runner on a runner)
 //!     bottle serve --control PATH --service NAME=PATH... [--restore]   (bottle serve itself)
+//!     bottle ssh-relay WHAT COMMAND...   (an ssh connection bottle serve took)
 //!     bottle hook pre-receive|post-receive   (git's, for a push bottle serve takes)
 //!
 //! It runs the VM side's code (vm/) only by running bottle-runner: here ($BOTTLE_RUNNER, else bottle-runner on PATH),
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
         {
             serve::main(args.by_ref().skip(1))
         }
+        Some(serve::ssh::RELAY) => serve::ssh::relay_main(args.by_ref().skip(1)),
         Some("hook") => hook::main(args.by_ref().skip(1)),
         _ => cli::main(all),
     }

@@ -3,16 +3,20 @@
 //! runs (here, or on a runner, through bottle-cli on), until sshd is done. Only ever that: an address
 //! granted to nothing, or to a bottle gone or made again since, reaches nothing.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 
 use super::service::{Bound, Caller, Flow, Service};
 use super::{Bottle, exec_command, relay};
 use crate::log::log;
 
 const SSHD: &str = "mkdir -p /run/sshd && exec /usr/sbin/sshd -i -e";
+
+/// The command a connection is relayed by.
+pub const RELAY: &str = "ssh-relay";
 
 const SSH_PORT: u16 = 22;
 
@@ -68,18 +72,52 @@ fn join(
         return ("no-ssh".into(), 0, 0);
     };
     let command = exec_command(&there, &["sh", "-c", SSHD], "root");
-    let child = Command::new(&command[0])
-        .args(&command[1..])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
+    // In a process of its own, given the connection, which outlives this one: a bottle serve
+    // restarted for a rebuilt bottle takes no one's ssh with it.
+    let relayed = Command::new(std::env::current_exe().unwrap_or_else(|_| "bottle".into()))
+        .arg(RELAY)
+        .arg(format!("{}: sshd at {address}", bottle.name))
+        .args(&command)
+        .stdin(OwnedFd::from(stream))
+        .stderr(Stdio::inherit())
+        .output();
+    let said = match relayed {
+        Ok(relayed) => String::from_utf8_lossy(&relayed.stdout).into_owned(),
         Err(e) => {
             log!("bottle.daemon", "{}: sshd at {address}: {e}", bottle.name);
             return ("error".into(), 0, 0);
         }
+    };
+    let mut bytes = said.split_whitespace().map(|n| n.parse().unwrap_or(0));
+    match (bytes.next(), bytes.next()) {
+        (Some(up), Some(down)) => ("ok".into(), up, down),
+        _ => ("error".into(), 0, 0),
+    }
+}
+
+/// `bottle ssh-relay WHAT COMMAND...`: the connection on stdin joined to COMMAND, sshd in a bottle,
+/// until it's done, then the bytes each way said on stdout, if bottle serve is there to hear.
+pub fn relay_main(mut args: impl Iterator<Item = String>) -> ExitCode {
+    let (Some(what), Some(program)) = (args.next(), args.next()) else {
+        return crate::usage_error("ssh-relay WHAT COMMAND...");
+    };
+    let failed = |e: std::io::Error| {
+        log!("bottle.daemon", "{what}: {e}");
+        ExitCode::from(crate::FAILED)
+    };
+    let stream = match std::io::stdin().as_fd().try_clone_to_owned() {
+        Ok(fd) => UnixStream::from(fd),
+        Err(e) => return failed(e),
+    };
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => return failed(e),
     };
     let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
     let mut stderr = child.stderr.take().unwrap();
@@ -98,10 +136,10 @@ fn join(
     if status.is_some_and(|s| !s.success()) && !said.trim().is_empty() {
         log!(
             "bottle.daemon",
-            "{}: sshd at {address}: {}",
-            bottle.name,
+            "{what}: {}",
             said.trim().lines().last().unwrap_or_default()
         );
     }
-    ("ok".into(), up, down)
+    let _ = writeln!(std::io::stdout(), "{up} {down}");
+    ExitCode::SUCCESS
 }

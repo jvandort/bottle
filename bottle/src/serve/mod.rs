@@ -39,7 +39,7 @@ mod idle;
 pub(crate) mod messages;
 mod proxy;
 mod service;
-mod ssh;
+pub(crate) mod ssh;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;

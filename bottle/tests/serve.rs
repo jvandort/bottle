@@ -567,3 +567,31 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     assert!(at("app-foo") > before);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_ssh_connection_outlives_the_bottle_serve_that_took_it() {
+    use std::io::{Read, Write};
+    let dir = PathBuf::from(format!("/tmp/fsout{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("bottle-runner");
+    fs::write(&fake, "#!/bin/sh\nexec cat\n").unwrap();
+    Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
+    let mut serve = Serve::start(
+        "o",
+        &[("BOTTLE_RUNNER", fake.display().to_string())],
+        json!([]),
+    );
+    serve.ok(bind("sidecar", "m-side", json!({"id": "7"})));
+    serve.ok(bind("b", "m1", json!({"ssh": [{"name": "sidecar", "bottle": "sidecar", "id": "7", "address": "192.0.2.2"}]})));
+    let mut flow = serve.connect("ssh", [192, 0, 2, 2], 22, None, false, "m1");
+    let mut said = |text: &[u8]| {
+        flow.write_all(text)?;
+        let mut back = vec![0; text.len()];
+        flow.read_exact(&mut back).map(|()| back)
+    };
+    assert_eq!(said(b"before").unwrap(), b"before");
+    serve.ok(json!({"op": "shutdown"}));
+    assert!(serve.exits());
+    assert_eq!(said(b"after").unwrap(), b"after");
+    let _ = fs::remove_dir_all(&dir);
+}
