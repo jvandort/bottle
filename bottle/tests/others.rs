@@ -147,10 +147,9 @@ fn a_running_thread_given_one_has_it_at_once_and_mounted_after_a_pause() {
     f.ok(&["new", "fix-it"]);
     let id = f.record("fix-it")["id"].clone();
     let said = f.ok(&["configure", "fix-it", &git_arg(&tool)]);
-    assert!(said.contains("tool is at /workspace/tool now"), "{said}");
-    assert!(
-        said.contains("M) until the thread's paused and resumed"),
-        "{said}"
+    assert_eq!(
+        said,
+        "Gave thread fix-it tool, at /workspace/tool. It adds 1M to each snapshot until you pause and resume the thread\n"
     );
     assert_eq!(f.record("fix-it")["id"], id);
     assert_eq!(f.calls("create").len(), 1);
@@ -248,7 +247,13 @@ fn a_running_thread_that_cant_be_given_one_is_as_it_was_and_keeps_whats_there() 
 
     // Out of the way, it's there when it's given again.
     fs::remove_dir_all(&there).unwrap();
-    f.ok(&give);
+    // With a setting changed too, both are said.
+    let said = f.ok(&[&give[..], &["--memory", "3G"]].concat());
+    assert!(
+        said.contains("Set thread fix-it: features")
+            && said.contains("\nGave thread fix-it tool, at"),
+        "{said}"
+    );
     assert!(there.join("tool.txt").exists());
     assert!(f.thread("fix-it").get("coming").is_none());
 }

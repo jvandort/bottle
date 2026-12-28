@@ -360,28 +360,20 @@ fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<Strin
     ))
 }
 
-/// What a running thread has just been given, each repo and what it costs, for you to weigh a pause.
-fn given_text(given: &[threads::Given]) -> String {
-    if given.is_empty() {
-        return String::new();
-    }
-    let each: String = given
-        .iter()
-        .map(|g| {
-            let size = match g.kib {
-                Some(kib) => format!(" ({}M)", kib.div_ceil(1024)),
-                None => String::new(),
-            };
-            format!(
-                ". {} is at {} now. Its history is there without old files' contents, which git fetches as \
-                 they're needed. Every snapshot has a copy of it{size} until the thread's paused and resumed",
-                g.name, g.path
-            )
-        })
-        .collect();
-    format!(
-        "{each}. The agent isn't told, and a feature of the repo's own comes with the thread's next bottle"
-    )
+/// What a running thread has just been given, a line for each repo, with what it costs, for you to weigh
+/// a pause.
+fn given_text(thread: &Thread, given: &[threads::Given]) -> Vec<String> {
+    let each = given.iter().map(|g| {
+        let size = match g.kib {
+            Some(kib) => format!("{}M", kib.div_ceil(1024)),
+            None => "its history".into(),
+        };
+        format!(
+            "Gave thread {} {}, at {}. It adds {size} to each snapshot until you pause and resume the thread",
+            thread.name, g.name, g.path
+        )
+    });
+    each.collect()
 }
 
 /// When the repos the thread is still to have come.
@@ -451,17 +443,23 @@ fn thread_configure(
     }
     let change = Change::of(&current, &settings);
     let (thread, given) = threads::set_settings(engine, repo, thread, settings, add)?;
-    let repos = match add.is_empty() || thread.coming.is_empty() {
-        true => given_text(&given),
-        false => repos_come(engine, named, &thread)?,
-    };
-    println!(
-        "Set thread {}: {}{}{}{repos}",
-        thread.name,
-        settings_text(repo, &thread.settings, which)?,
-        others_text(&threads_others(&thread)),
-        when(engine, named, &thread, change)?
-    );
+    // Given repos and nothing else, only that's said.
+    if given.is_empty() || change != Change::of(&current, &current) {
+        let repos = match add.is_empty() || thread.coming.is_empty() {
+            true => String::new(),
+            false => repos_come(engine, named, &thread)?,
+        };
+        println!(
+            "Set thread {}: {}{}{}{repos}",
+            thread.name,
+            settings_text(repo, &thread.settings, which)?,
+            others_text(&threads_others(&thread)),
+            when(engine, named, &thread, change)?
+        );
+    }
+    for line in given_text(&thread, &given) {
+        println!("{line}");
+    }
     Ok(0)
 }
 
