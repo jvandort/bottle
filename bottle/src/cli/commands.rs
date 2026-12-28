@@ -282,7 +282,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(configure_arguments(
             Command::new("configure")
-                .about("the repo's spec, runner, and other repos, or a thread's spec and runner")
+                .about("the spec, runner, and other repos of the repo's threads, or of one thread")
                 .override_usage("bottle configure [THREAD] [OPTIONS]")
                 .long_about(
                     "The repo's spec and runner, or, given a thread, the thread's: shown without options, changed \
@@ -298,12 +298,12 @@ pub(super) fn command() -> Command {
                         .help("the thread to configure, or REPO/THREAD, another repo's (default: the repo you're in)"),
                 )
                 .arg(Arg::new("git").long("git").value_name("PATH").action(ArgAction::Append).help(
-                    "another repo the repo's threads work in too, beside it in their bottles, by its name; one \
-                     that has moved, where it is now (the repo only; repeatable)",
+                    "another repo the repo's threads, or the one given, work in too, beside it in their bottles, \
+                     by its name; one that has moved, where it is now (repeatable)",
                 ))
                 .arg(Arg::new("no-git").long("no-git").value_name("NAME").action(ArgAction::Append).help(
                     "take another repo away by its name; threads that have it \
-                     keep it (the repo only; repeatable)",
+                     keep it, so it can't be taken from a thread (the repo only; repeatable)",
                 )),
             "the runner bottles are made on (`bottle runner ls` lists them; `local`: this machine; default: the \
              repo's, else this machine)",

@@ -168,17 +168,17 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
         Which::Sidecar => (Vec::new(), Vec::new()),
     };
     let changes_others = !add.is_empty() || !remove.is_empty();
-    if changes_others && arg(matches, "thread").is_some() {
+    if !remove.is_empty() && arg(matches, "thread").is_some() {
         usage_error(
             command,
-            "--git and --no-git are the repo's, and all its threads': leave the thread out",
+            "--no-git is for the repo's settings alone: a thread keeps every other repo it's been given",
         );
     }
     let named = Named::of(matches)?;
     let repo = &named.repo;
     if let Some(name) = &named.name {
         let thread = threads::load(repo, name)?;
-        return thread_configure(engine, matches, &named, &thread, which);
+        return thread_configure(engine, matches, &named, &thread, which, &add);
     }
     if !changes(matches) && !changes_others {
         let unset = match which {
@@ -268,12 +268,18 @@ fn others_text(listed: &str) -> String {
     }
 }
 
-/// Those a thread has, each with where its bottle has it.
+/// Those a thread has, each with where its bottle has it, and those of its own still to come.
 fn threads_others(thread: &Thread) -> String {
     let each: Vec<String> = thread
         .repos
         .iter()
         .map(|r| format!("{} ({}, at {})", r.name(), r.repo.display(), r.path))
+        .chain(
+            thread
+                .coming
+                .iter()
+                .map(|o| format!("{} ({}, in its next bottle)", o.name, o.repo.display())),
+        )
         .collect();
     each.join(", ")
 }
@@ -354,20 +360,21 @@ fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<Strin
     ))
 }
 
-/// A thread's settings for `which` of its bottles, shown or changed.
+/// A thread's settings for `which` of its bottles, shown or changed, or the other repos at `add` given it.
 fn thread_configure(
     engine: &Engine,
     matches: &ArgMatches,
     named: &Named,
     thread: &Thread,
     which: Which,
+    add: &[String],
 ) -> Outcome {
     let repo = &named.repo;
     let current = match which {
         Which::Own => Some(&thread.settings),
         Which::Sidecar => thread.sidecar.as_ref(),
     };
-    if !changes(matches) {
+    if !changes(matches) && add.is_empty() {
         let Some(current) = current else {
             println!("Thread {} has no sidecar", thread.name);
             return Ok(0);
@@ -404,11 +411,12 @@ fn thread_configure(
         }
         return give_sidecar(engine, named, thread, settings);
     }
-    let thread = threads::set_settings(engine, repo, thread, settings)?;
+    let thread = threads::set_settings(engine, repo, thread, settings, add)?;
     println!(
-        "Set thread {}: {}{}",
+        "Set thread {}: {}{}{}",
         thread.name,
         settings_text(repo, &thread.settings, which)?,
+        others_text(&threads_others(&thread)),
         when(engine, named, &thread)?
     );
     Ok(0)

@@ -70,8 +70,9 @@ never clashes. The repo key is the repo's name and a hash of its path.
 the program that uses it, say:
 
 ```sh
-bottle configure --git=~/src/app     # at /workspace/app in every thread's bottle
-bottle configure --no-git app        # not in new threads' any more
+bottle configure --git=~/src/app          # at /workspace/app in every thread's bottle
+bottle configure --no-git app             # not in new threads' any more
+bottle configure fix-it --git=~/src/app   # in thread fix-it's alone
 ```
 
 Each is checked out at `/workspace/<name>`, at its own default branch, and the thread
@@ -86,11 +87,13 @@ get this one.
 
 A new thread has them from the start, and one there already gets them with its
 next bottle, a paused one as it resumes. A thread keeps each repo it's had, even
-once that's taken away from the settings. If one has moved, `--git` with where it is
-now tells every thread that has it, as long as its name is the same. A paused
-thread isn't resumed while one it has is missing, unless with `--force`: it goes on
-without that one, whose part of the snapshot is kept until it's back. A stopped one starts, and can be
-paused, though git can't read that repo's history in it until then.
+once that's taken away from the settings, and one can't be taken from a thread,
+so `--no-git` is refused with one. If one has moved, `--git` with where it is
+now tells every thread that has it, or the thread given, as long as its name is
+the same. A paused thread isn't resumed while one it has is missing, unless with
+`--force`: it goes on without that one, whose part of the snapshot is kept until
+it's back. A stopped one starts, and can be paused, though git can't read that
+repo's history in it until then.
 
 A thread is **running**; **stopped**, its VM stopped with the disk intact (a
 crash, a restart); **paused**, its bottle deleted and a snapshot kept; or
@@ -864,7 +867,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
 | `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disk, where it runs, and whether it can run VMs; shown without options |
-| `bottle configure [--git PATH] [--no-git NAME]` | The other repos its threads work in too (see Threads) |
+| `bottle configure [THREAD] [--git PATH]`, `bottle configure --no-git NAME` | The other repos its threads, or one thread, work in too (see Threads) |
 | `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
 | `bottle sidecar add` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar: `shell`, `exec` and `cp` as for its bottle |
 | `bottle broker [claude\|shell\|pause\|notes]` | The broker: attach, pause, or open its notes |

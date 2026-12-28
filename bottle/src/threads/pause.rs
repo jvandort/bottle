@@ -17,7 +17,7 @@ use super::checkouts::{
     Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, say_gone, working,
 };
 use super::lifecycle::{bottle_mounts, make_bottle, workdir};
-use super::others::with_others;
+use super::others::{moved_command, with_others};
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
 use super::state::state_of;
@@ -369,10 +369,15 @@ pub(super) fn resume(
         }
         return Err(format!(
             "thread {name} works in {path} too, and its repo, {repo}, isn't there. Put it back, say \
-             where it is now (`bottle configure --git PATH`), or go on without it, what the snapshot has of it kept: `bottle claude {name} --force`",
+             where it is now (`{moved}`), or go on without it, what the snapshot has of it kept: `bottle claude {name} --force`",
             name = thread.name,
             path = one.path,
-            repo = one.repo.display()
+            repo = one.repo.display(),
+            moved = moved_command(
+                repo,
+                thread,
+                one.path.rsplit('/').next().unwrap_or_default()
+            )?
         ));
     }
     // Saved before the bottle's made: having a repo that no snapshot has yet is nothing to undo.

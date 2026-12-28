@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::git::succeeds;
 use crate::lanes::Lane;
 use crate::notes;
-use crate::repos::{self, Repo, Which};
+use crate::repos::{self, OtherRepo, Repo, Which};
 use crate::snapshots;
 use crate::specs::Spec;
 use crate::store::{self, Content};
@@ -105,6 +105,10 @@ pub struct Thread {
     /// say, not the repo's settings: a repo taken out of those is still one the thread has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<WorkRepo>,
+    /// The repos it was given of its own (`bottle configure THREAD --git`) that no bottle of it has
+    /// yet. Its next bottle does, and they're among `repos` from then on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coming: Vec<OtherRepo>,
     /// Set while it's archived (see archive.rs): out of reach by name, until it's unarchived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<Archived>,
@@ -437,6 +441,10 @@ mod tests {
                 notes: "/repo-notes/app".into(),
                 path: "/workspace/app".into(),
                 repo: "/src/app".into(),
+            }],
+            coming: vec![OtherRepo {
+                name: "lib".into(),
+                repo: "/src/lib".into(),
             }],
             archived: Some(Archived {
                 when: 2.5,

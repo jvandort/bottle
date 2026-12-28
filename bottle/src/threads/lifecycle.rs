@@ -14,7 +14,7 @@ use crate::repos::{Repo, Which, check_repo_spec};
 use crate::{broker, lanes, notes, runners, store};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
-use super::others::{place, with_others};
+use super::others::{own, place, remember, with_added, with_others};
 use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
@@ -95,6 +95,7 @@ pub fn create(
         workspace: place(WORKSPACE, &repo.name, &[]),
         repo_notes: place(notes::REPO_MOUNT, &repo.name, &[]),
         repos: Vec::new(),
+        coming: Vec::new(),
         archived: None,
     };
     let thread = with_others(repo, &thread, true)?;
@@ -250,7 +251,8 @@ pub(super) fn bottle_for(
     Ok(thread.bottle.clone())
 }
 
-/// The thread, with `settings` from its next bottle on; its spec, over the repo's, checked first.
+/// The thread, with `settings`, and the other repos at `add` too, from its next bottle on. Its spec,
+/// over the repo's, and those repos are checked first.
 ///
 /// A paused thread resumes on the runner they come to. One with a bottle elsewhere is refused: its
 /// work is in that bottle, and pausing it is what brings it back here, to go on.
@@ -259,6 +261,7 @@ pub fn set_settings(
     repo: &Repo,
     thread: &Thread,
     settings: Settings,
+    add: &[String],
 ) -> Result<Thread, String> {
     if thread.broker {
         return Err(
@@ -288,13 +291,14 @@ pub fn set_settings(
             name = thread.name
         ));
     }
-    if thread.settings == settings {
-        return Ok(thread.clone());
-    }
     let changed = Thread {
         settings,
-        ..thread.clone()
+        ..with_added(repo, thread, add)?
     };
+    if changed == *thread {
+        return Ok(changed);
+    }
+    remember(&own(&changed))?;
     save(repo, &changed, Vec::new())?;
     Ok(changed)
 }

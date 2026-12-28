@@ -84,6 +84,123 @@ fn a_repos_threads_get_its_other_repos_with_their_next_bottles_and_keep_them() {
 }
 
 #[test]
+fn a_thread_can_be_given_another_repo_of_its_own_and_keeps_it() {
+    let f = Bottle::new();
+    let (tool, lib) = (repo(&f, "src", "tool"), repo(&f, "src", "lib"));
+    for t in ["fix-it", "other"] {
+        f.ok(&["new", t]);
+    }
+    // Its bottle now hasn't got it, and is paused as it is.
+    let said = f.ok(&["configure", "fix-it", &git_arg(&tool), "--memory", "3G"]);
+    let coming = format!("other repos tool ({}, in its next bottle)", tool.display());
+    assert!(
+        said.contains(&coming) && said.contains("memory 3G (overridden)"),
+        "{said}"
+    );
+    assert!(said.contains("bottle pause fix-it"), "{said}");
+    assert!(f.ok(&["configure", "fix-it"]).contains(&coming));
+    assert!(f.thread("fix-it").get("repos").is_none());
+    for t in ["fix-it", "other"] {
+        f.ok(&["pause", t]);
+        // Given to one that's paused, it's kept beside one given before.
+        if t == "fix-it" {
+            f.ok(&["configure", t, &git_arg(&lib)]);
+        }
+        f.ok(&["shell", t]);
+    }
+    let has = json!([
+        {"path": "/workspace/tool", "repo": tool, "notes": "/repo-notes/tool"},
+        {"path": "/workspace/lib", "repo": lib, "notes": "/repo-notes/lib"},
+    ]);
+    assert_eq!(f.thread("fix-it")["repos"], has);
+    assert!(f.thread("fix-it").get("coming").is_none());
+    assert!(checkout(&f, "fix-it", "tool").join("tool.txt").exists());
+    let remote = format!("bottle/{}/fix-it", f.key());
+    assert_eq!(git_in(&tool, &["remote"]).trim(), remote);
+    // No other thread has it, nor the repo's settings.
+    assert!(!checkout(&f, "other", "tool").exists());
+    assert!(f.thread("other").get("repos").is_none());
+    assert!(!f.ok(&["configure"]).contains("other repos"));
+
+    // What's done in it is there after a pause.
+    fs::write(checkout(&f, "fix-it", "tool").join("new.txt"), "draft\n").unwrap();
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["shell", "fix-it"]);
+    assert!(checkout(&f, "fix-it", "tool").join("new.txt").exists());
+    // Given again, it's there once.
+    f.ok(&["configure", "fix-it", &git_arg(&tool)]);
+    assert_eq!(f.thread("fix-it")["repos"], has);
+    assert!(f.thread("fix-it").get("coming").is_none());
+}
+
+#[test]
+fn a_thread_isnt_given_one_it_cant_have_nor_has_one_taken() {
+    let f = Bottle::new();
+    f.ok(&["new", "fix-it"]);
+    let (tool, lib) = (repo(&f, "src", "tool"), repo(&f, "src", "lib"));
+    f.ok(&["configure", "fix-it", &git_arg(&tool)]);
+    f.ok(&["configure", &git_arg(&lib)]);
+    let was = f.thread("fix-it");
+    let refused = |args: &[&str], why: &str| {
+        let out = f.bottle(&[&["configure", "fix-it"], args].concat());
+        assert_ne!(out.code, 0, "{args:?}");
+        assert!(out.stderr.contains(why), "{args:?}: {}", out.stderr);
+        assert_eq!(f.thread("fix-it"), was, "{args:?}");
+    };
+    refused(&["--no-git", "tool"], "a thread keeps every other repo");
+    refused(
+        &["--memory", "9G", "--no-git", "tool"],
+        "a thread keeps every other repo",
+    );
+    refused(&[&git_arg(&f.repo)], "itself");
+    refused(&["--memory", "9G", &git_arg(&f.tmp)], "is not a git repo");
+    // Nor another of the name of one it has coming, its own or from the repo's settings.
+    for name in ["tool", "lib"] {
+        let same = repo(&f, "elsewhere", name);
+        refused(&[&git_arg(&same)], "can't have two of a name");
+    }
+}
+
+#[test]
+fn a_threads_own_that_moved_is_found_again_once_the_threads_told_where() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["new", "fix-it"]);
+    f.ok(&["configure", "fix-it", &git_arg(&tool)]);
+    f.ok(&["pause", "fix-it"]);
+    let move_to = |from: &Path, under: &str| {
+        let to = f.tmp.join(under).join("tool");
+        fs::create_dir(f.tmp.join(under)).unwrap();
+        fs::rename(from, &to).unwrap();
+        to
+    };
+    // Moved before any bottle had it, it's left out, and still to come.
+    let second = move_to(&tool, "second");
+    let out = f.bottle(&["shell", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let told = "bottle configure fix-it --git PATH";
+    assert!(out.stderr.contains(told), "{}", out.stderr);
+    assert!(!checkout(&f, "fix-it", "tool").exists());
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["configure", "fix-it", &git_arg(&second)]);
+    f.ok(&["shell", "fix-it"]);
+    assert!(checkout(&f, "fix-it", "tool").exists());
+    // Moved since, the thread isn't gone on with until it's said where.
+    f.ok(&["pause", "fix-it"]);
+    let third = move_to(&second, "third");
+    let out = f.bottle(&["shell", "fix-it"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains(told), "{}", out.stderr);
+    f.ok(&["configure", "fix-it", &git_arg(&third)]);
+    // Bottle knows it there from then on, before any bottle's made.
+    let known = f.ok(&["repo", "list"]);
+    assert!(known.contains(third.to_str().unwrap()), "{known}");
+    f.ok(&["shell", "fix-it"]);
+    assert_eq!(f.thread("fix-it")["repos"][0]["repo"], json!(third));
+    assert!(!f.ok(&["configure"]).contains("other repos"));
+}
+
+#[test]
 fn what_the_agent_pushes_to_another_repo_is_in_its_lane_there_for_you_to_fetch() {
     let f = Bottle::new();
     let tool = repo(&f, "src", "tool");
@@ -157,10 +274,6 @@ fn one_that_cant_be_another_repo_is_refused_and_nothing_is_saved() {
     refused(
         &["configure", "--memory", "9G", "--no-git", "app"],
         "no other repo app",
-    );
-    refused(
-        &["configure", "fix-it", &git_arg(&tool)],
-        "leave the thread out",
     );
     // Given again, it's there once.
     f.ok(&["configure", &git_arg(&tool)]);

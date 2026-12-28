@@ -384,6 +384,7 @@ mod tests {
             workspace: crate::threads::WORKSPACE.into(),
             repo_notes: notes::REPO_MOUNT.into(),
             repos: Vec::new(),
+            coming: Vec::new(),
             archived: None,
         }
     }

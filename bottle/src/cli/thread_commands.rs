@@ -263,7 +263,7 @@ pub(super) fn attach(
             runner: Some(runner.into()),
             ..thread.settings.clone()
         };
-        thread = threads::set_settings(engine, repo, &thread, settings)?;
+        thread = threads::set_settings(engine, repo, &thread, settings, &[])?;
     }
     match threads::attach(engine, repo, &thread, session, force)? {}
 }
