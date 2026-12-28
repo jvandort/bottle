@@ -2,7 +2,9 @@
 
 use admin::{auth_list, auth_remove, auth_set, repo_list, runner_command, serve_start, serve_stop};
 use commands::command;
-use configure::{configure, sidecar_add, sidecar_remove, sidecar_shell};
+use configure::{
+    configure, sidecar_add, sidecar_remove, sidecar_shell, sidecar_start, sidecar_stop,
+};
 use thread_commands::{
     archive, attach, broker_command, cp, delete, exec, menu, new, pause, rename, start_command,
     stop, unarchive,
@@ -92,6 +94,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
                 "configure" => configure(engine, sub, Which::Sidecar),
                 "add" => sidecar_add(engine, sub),
                 "remove" => sidecar_remove(engine, sub),
+                "stop" => sidecar_stop(engine, sub),
+                "start" => sidecar_start(engine, sub),
                 "shell" => sidecar_shell(engine, sub),
                 "exec" => exec(engine, sub, true, "sidecar exec"),
                 _ => cp(engine, sub, true, "sidecar cp"),

@@ -122,7 +122,8 @@ pub(super) fn has_it((state, granted): (State, bool)) -> bool {
 }
 
 /// Start the thread's sidecar with its bottle, if it has one that's stopped: bottle-vm starts only the
-/// one asked. One it's without is made, with `bring`, as when its bottle has just been started.
+/// one asked. One it's without is made, with `bring`, as when its bottle has just been started, and one
+/// `bottle sidecar stop` stopped is started only then.
 pub(super) fn start_sidecar(
     engine: &Engine,
     repo: &Repo,
@@ -153,6 +154,14 @@ pub(super) fn start_sidecar(
         return Ok(());
     }
     let bottle = thread.sidecar_bottle();
+    // Stopped by you, it's left so by what only comes to a running thread.
+    if !bring && state == State::Stopped && stopped_by_you(engine, &bottle)? {
+        crate::log::say!(
+            "threads",
+            "bottle: thread {name}'s sidecar is stopped: `bottle sidecar start {name}` starts it"
+        );
+        return Ok(());
+    }
     if matches!(state, State::Stopped | State::Created) {
         refit(engine, &bottle, sidecar.spec(repo, Which::Sidecar));
     }
@@ -198,6 +207,49 @@ pub(super) fn stop_sidecar(engine: &Engine, thread: &Thread) -> Result<(), Strin
     Ok(())
 }
 
+/// Whether the bottle was stopped by a command, not a crash or a restart.
+fn stopped_by_you(engine: &Engine, bottle: &str) -> Result<bool, String> {
+    let row = &engine.status(std::slice::from_ref(&bottle.to_string()))?[bottle];
+    Ok(row.bottle.as_ref().is_some_and(|b| b.stopped))
+}
+
+/// Stop the thread's sidecar alone, its disk kept, whatever the thread's doing. Nothing starts it but a
+/// command for it, or the thread's own next start. False if it was stopped already.
+pub fn sidecar_stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
+    let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    let (name, bottle) = (&thread.name, thread.sidecar_bottle());
+    engine.forget(std::slice::from_ref(&bottle));
+    // By its bottle, as stop_sidecar.
+    let state = engine.status(std::slice::from_ref(&bottle))?[&bottle].state;
+    match state {
+        State::Running | State::Stopped | State::Created => engine.stop(&bottle)?,
+        State::Missing => return Err(format!("thread {name} has no sidecar to stop")),
+        _ => {
+            return Err(format!(
+                "thread {name}'s sidecar is {state}, so it can't be stopped"
+            ));
+        }
+    }
+    crate::log::log!("threads", "{name}: its sidecar stopped");
+    Ok(state == State::Running)
+}
+
+/// Start the running thread's sidecar, with the memory and nested virtualization its settings come to
+/// now. False if it was running already.
+pub fn sidecar_start(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
+    let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    let bottle = thread.sidecar_bottle();
+    engine.forget(&[thread.bottle.clone(), bottle.clone()]);
+    let was = engine.status(std::slice::from_ref(&bottle))?[&bottle].state;
+    running_sidecar(engine, repo, thread)?;
+    if was == State::Running {
+        return Ok(false);
+    }
+    engine.start(&bottle)?;
+    crate::log::log!("threads", "{}: its sidecar started", thread.name);
+    Ok(true)
+}
+
 /// Replace bottle with a login shell in the thread's sidecar, at its first mount: only while the
 /// thread is running, which is what the sidecar is for. Nothing keeps it: closing the terminal ends
 /// it.
@@ -214,7 +266,7 @@ pub fn sidecar_shell(
 }
 
 /// The thread's sidecar's bottle, while the thread runs, which is what it's for; refused, saying
-/// why, else.
+/// why, else. One that's stopped is ready to be started, by the command that's to run in it.
 pub(super) fn running_sidecar(
     engine: &Engine,
     repo: &Repo,
@@ -233,13 +285,20 @@ pub(super) fn running_sidecar(
             name = thread.name
         ));
     }
-    if !has_it(sidecar_state(engine, thread)?) {
+    let (state, granted) = sidecar_state(engine, thread)?;
+    if !has_it((state, granted)) {
         return Err(format!(
             "thread {name} is without its sidecar: `bottle sidecar add {name}` makes it",
             name = thread.name
         ));
     }
-    Ok(thread.sidecar_bottle())
+    let bottle = thread.sidecar_bottle();
+    if matches!(state, State::Stopped | State::Created)
+        && let Some(sidecar) = &thread.sidecar
+    {
+        refit(engine, &bottle, sidecar.spec(repo, Which::Sidecar));
+    }
+    Ok(bottle)
 }
 
 /// When a change to its sidecar reaches a thread.

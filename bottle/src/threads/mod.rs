@@ -61,7 +61,7 @@ pub use record::{
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, copy, exec, start, stop};
-pub use sidecar::{Reaches, set_sidecar, sidecar_shell};
+pub use sidecar::{Reaches, set_sidecar, sidecar_shell, sidecar_start, sidecar_stop};
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{clear_left, takeover, takeover_plan};
 

@@ -136,7 +136,7 @@ pub(super) fn command() -> Command {
             "A thread's sidecar: a bottle with a spec and runner of its own (a bigger machine, say), the thread's \
              repos and remotes, which the thread's bottle reaches as `ssh sidecar`. It's scratch: made and started \
              with the thread's bottle, and deleted with it, a pause included. A running thread \
-             given one has it at once. A change to one that's there comes as the thread's stopped and started, if it's \
+             given one has it at once. A change to one that's there comes as it's stopped and started, if it's \
              of its memory or nested virtualization, else when it's paused and resumed.",
         )
         .subcommand_required(true)
@@ -168,6 +168,21 @@ pub(super) fn command() -> Command {
                 .arg(thread_arg(false)),
         )
         .subcommand(Command::new("remove").about("take the thread's sidecar away").arg(thread_arg(false)))
+        .subcommand(
+            Command::new("stop")
+                .about("stop the thread's sidecar alone, keeping its disk")
+                .long_about(
+                    "Stop the VM of the thread's sidecar, giving back its memory, while the thread runs on. Its \
+                     disk is kept; what was running in it is lost. It stays stopped until `bottle sidecar start`, \
+                     a `bottle sidecar` command that runs in it, or the thread's own next start.",
+                )
+                .arg(thread_arg(false)),
+        )
+        .subcommand(
+            Command::new("start")
+                .about("start the running thread's sidecar, with the memory it's now configured to have")
+                .arg(thread_arg(false)),
+        )
         .subcommand(
             Command::new("shell")
                 .about("a shell in the running thread's sidecar, at its repo, for as long as you're in it")

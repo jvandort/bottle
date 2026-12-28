@@ -386,7 +386,7 @@ fn repos_come(engine: &Engine, named: &Named, thread: &Thread) -> Result<String,
             ". The other repo comes as the thread's started: `bottle start {}`",
             named.called(&thread.name)
         ),
-        _ => when(engine, named, thread, Change::REMADE)?,
+        _ => when(engine, named, thread, Which::Own, Change::REMADE)?,
     })
 }
 
@@ -454,7 +454,7 @@ fn thread_configure(
             thread.name,
             settings_text(repo, &thread.settings, which)?,
             others_text(&threads_others(&thread)),
-            when(engine, named, &thread, change)?
+            when(engine, named, &thread, Which::Own, change)?
         );
     }
     for line in given_text(&thread, &given) {
@@ -492,7 +492,7 @@ fn give_sidecar(engine: &Engine, named: &Named, thread: &Thread, sidecar: Settin
         }
         Reaches::AsItsOwn => {
             let change = Change::of(&before.unwrap_or_default(), now);
-            when(engine, named, &thread, change)?
+            when(engine, named, &thread, Which::Sidecar, change)?
         }
     };
     println!("Set thread {}'s sidecar: {text}{when}", thread.name);
@@ -509,7 +509,30 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
     println!(
         "Took thread {}'s sidecar away{}",
         thread.name,
-        when(engine, &named, &thread, Change::REMADE)?
+        when(engine, &named, &thread, Which::Sidecar, Change::REMADE)?
+    );
+    Ok(0)
+}
+
+pub(super) fn sidecar_stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
+    let stopped = threads::sidecar_stop(engine, &named.repo, &thread)?;
+    println!(
+        "Thread {}'s sidecar is stopped{}. Start it with: bottle sidecar start {}",
+        thread.name,
+        if stopped { "" } else { " already" },
+        named.called(&thread.name)
+    );
+    Ok(0)
+}
+
+pub(super) fn sidecar_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
+    let started = threads::sidecar_start(engine, &named.repo, &thread)?;
+    println!(
+        "Thread {}'s sidecar is running{}",
+        thread.name,
+        if started { "" } else { " already" }
     );
     Ok(0)
 }
@@ -552,6 +575,7 @@ pub(super) fn when(
     engine: &Engine,
     named: &Named,
     thread: &Thread,
+    which: Which,
     change: Change,
 ) -> Result<String, String> {
     let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
@@ -563,16 +587,23 @@ pub(super) fn when(
     let name = named.called(&thread.name);
     let restart = match state {
         State::Stopped => format!("`bottle start {name}`"),
+        _ if which == Which::Sidecar => {
+            format!("`bottle sidecar stop {name}`, then `bottle sidecar start {name}`")
+        }
         _ => format!("`bottle stop {name}`, then `bottle start {name}`"),
+    };
+    let it = match which {
+        Which::Own => "the thread's",
+        Which::Sidecar => "it's",
     };
     let remake = format!("`bottle pause {name}`, then `bottle claude {name}`");
     Ok(match (change.restarted, change.remade) {
         (false, false) => String::new(),
-        (true, false) => format!(". It comes as the thread's next started: {restart}"),
+        (true, false) => format!(". It comes as {it} next started: {restart}"),
         (false, true) => format!(". It comes with the thread's next bottle: {remake}"),
         (true, true) => format!(
-            ". Its memory and nested virtualization come as the thread's next started: {restart}. \
-             The rest comes with its next bottle: {remake}"
+            ". Its memory and nested virtualization come as {it} next started: {restart}. \
+             The rest comes with the thread's next bottle: {remake}"
         ),
     })
 }

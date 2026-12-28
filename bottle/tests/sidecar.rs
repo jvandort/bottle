@@ -198,8 +198,8 @@ fn one_thats_there_is_never_replaced_or_deleted_under_a_running_thread() {
         "tools",
     ]);
     assert!(
-        out.contains("Its memory and nested virtualization come as the thread's next started: `bottle stop fix-it`, then `bottle start fix-it`")
-            && out.contains("The rest comes with its next bottle: `bottle pause fix-it`"),
+        out.contains("Its memory and nested virtualization come as it's next started: `bottle sidecar stop fix-it`, then `bottle sidecar start fix-it`")
+            && out.contains("The rest comes with the thread's next bottle: `bottle pause fix-it`"),
         "{out}"
     );
     let same = |memory: &str| {
@@ -727,4 +727,74 @@ fn a_stop_stops_it_too_and_a_start_starts_it() {
     s.f.ok(&["start", "fix-it"]);
     assert_eq!(s.state(), "running");
     assert_eq!(s.desktop.machine_named(&s.sidecar)["state"], "running");
+}
+
+#[test]
+fn it_alone_is_stopped_and_started_with_the_memory_it_now_has() {
+    let s = Sidecar::with_one();
+    let id = s.sidecar_record()["id"].clone();
+    let state = || s.desktop.machine_named(&s.sidecar)["state"].clone();
+    let started = s.f.machine("fix-it")["started"].clone();
+    let said =
+        s.f.ok(&["sidecar", "configure", "fix-it", "--memory", "64G"]);
+    assert!(said.contains("It comes as it's next started"), "{said}");
+    assert!(
+        s.f.ok(&["sidecar", "stop", "fix-it"])
+            .contains("is stopped. Start it with: bottle sidecar start fix-it")
+    );
+    assert_eq!(state(), "stopped");
+    assert!(
+        s.f.ok(&["sidecar", "stop", "fix-it"])
+            .contains("is stopped already")
+    );
+    // What attaches to the thread leaves it so, and says so.
+    let out = s.f.bottle(&["claude", "fix-it"]);
+    assert!(
+        out.stderr
+            .contains("sidecar is stopped: `bottle sidecar start fix-it` starts it"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(state(), "stopped");
+    s.f.ok(&["sidecar", "start", "fix-it"]);
+    assert_eq!(state(), "running");
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["mem"], "65536");
+    assert_eq!(s.sidecar_record()["id"], id);
+    assert!(
+        s.f.ok(&["sidecar", "start", "fix-it"])
+            .contains("is running already")
+    );
+    // The thread ran on through it all.
+    assert_eq!(s.f.machine("fix-it")["started"], started);
+    assert_eq!(s.state(), "running");
+
+    // A command that runs in it starts it, and so does the thread's own start.
+    s.f.ok(&["sidecar", "configure", "fix-it", "--memory", "32G"]);
+    s.f.ok(&["sidecar", "stop", "fix-it"]);
+    s.f.ok(&["sidecar", "exec", "fix-it", "--", "true"]);
+    assert_eq!(state(), "running");
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["mem"], "32768");
+    s.f.ok(&["sidecar", "stop", "fix-it"]);
+    s.f.ok(&["stop", "fix-it"]);
+    let out = s.f.bottle(&["sidecar", "start", "fix-it"]);
+    assert!(
+        out.stderr.contains("thread fix-it is stopped"),
+        "{}",
+        out.stderr
+    );
+    s.f.ok(&["start", "fix-it"]);
+    assert_eq!(state(), "running");
+}
+
+#[test]
+fn one_a_thread_hasnt_got_is_neither_stopped_nor_started() {
+    let s = Sidecar::new();
+    for (command, why) in [
+        ("stop", "has no sidecar to stop"),
+        ("start", "has no sidecar; give it one"),
+    ] {
+        let out = s.f.bottle(&["sidecar", command, "fix-it"]);
+        assert_ne!(out.code, 0);
+        assert!(out.stderr.contains(why), "{}", out.stderr);
+    }
 }

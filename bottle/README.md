@@ -458,6 +458,8 @@ bottle sidecar add fix-it         # gives the thread one
 bottle sidecar configure fix-it --memory 64G --feature jvm:version=21   # its own
 bottle sidecar configure fix-it   # shows it
 bottle sidecar remove fix-it
+bottle sidecar stop fix-it        # its memory given back, its disk kept
+bottle sidecar start fix-it       # with the memory it's now configured to have
 bottle sidecar shell fix-it       # a shell of your own there, while the thread runs
 bottle sidecar exec fix-it -- make test   # one command there
 bottle sidecar cp fix-it:build/report .   # a copy out of it (or into it)
@@ -482,9 +484,11 @@ keeping there is pushed before. A running thread given a sidecar gets it at
 once, and a stopped one as it's started. The agent isn't told, so tell it if it
 should know. Its `~/BOTTLE.md` says so from then on. A sidecar that's there is
 never replaced or deleted while its thread runs, since it may be at work. Its
-memory and nested virtualization change when the thread's stopped and started,
-as the thread's own do, and anything else, `bottle sidecar remove` too, when it's
-paused and resumed. The menu
+memory and nested virtualization change when it's stopped and started, with
+`bottle sidecar stop` and `start` while the thread runs on, or with the thread.
+Anything else, `bottle sidecar remove` too, comes when the thread's paused and
+resumed. One you stopped stays stopped, whatever attaches to the thread, until you
+start it, run something in it from here, or start the thread again. The menu
 shows each thread's sidecar's runner, and its state (`running`, `stopped`, or
 `detached` while its runner is turned off: see `bottle runner detach`).
 
