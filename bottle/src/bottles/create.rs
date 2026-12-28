@@ -426,6 +426,7 @@ pub(super) fn run_machine(
                     env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
                     memory_mib: Some(memory_mib(bottle.memory())?),
                     disk_gib: bottle.spec.disk_gib(),
+                    nested: bottle.spec.nested,
                     // What bottle-runner's exec uses unless told, and what its ls shows.
                     user: Some(USER),
                     workdir: Some(bottle.workdir()),

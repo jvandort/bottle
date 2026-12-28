@@ -542,7 +542,9 @@ fn create(name: &str, options: &[String]) -> Result<(), String> {
         "-e",
         "--network",
     ];
-    let (given, rest) = self::options(options, &takes);
+    let (given, mut rest) = self::options(options, &takes);
+    let nested = rest.iter().any(|o| o == "--nested");
+    rest.retain(|o| o != "--nested");
     if !rest.is_empty() {
         return Err(format!("unknown options {rest:?}"));
     }
@@ -583,7 +585,7 @@ fn create(name: &str, options: &[String]) -> Result<(), String> {
         "state": "created", "disks": image.disks, "run": image.run(), "mem": one("--mem"),
         "storage": one("--storage"), "user": one("--user"), "workdir": one("--workdir"),
         "labels": pairs("--label"), "mounts": mounts, "env": env, "network": network, "started": 0,
-        "sessions": {}, "exited": [],
+        "sessions": {}, "exited": [], "nested": nested,
     });
     state.save();
     // Its home, as an image gives it.

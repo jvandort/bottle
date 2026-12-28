@@ -4,7 +4,7 @@
 //!     bottle-vm create NAME [--disk DISK]... [--cpus N] [--mem MIB] [--storage GIB]
 //!                       [-v SOURCE:TARGET[:ro|:rw]]... [-e NAME=VALUE]... [--user USER]
 //!                       [--workdir DIR] [--label NAME=VALUE]...
-//!                       [--network FILE|-] [-- COMMAND [ARG]...]
+//!                       [--network FILE|-] [--nested] [-- COMMAND [ARG]...]
 //!     bottle-vm start NAME [--net-direct]
 //!     bottle-vm stop NAME
 //!     bottle-vm status NAME [--json]
@@ -27,7 +27,7 @@
 //! made for that policy's hosts as it starts. Without one, with --net-direct, every connection's
 //! allowed; otherwise, it has none. A machine is "created" until it's first started, then "running"
 //! or "stopped". Its hostname is its name. It has all of this
-//! machine's cores, unless --cpus says. --user and --workdir are who and where `exec` runs a command unless it says;
+//! machine's cores, unless --cpus says. With --nested, it can run VMs of its own. --user and --workdir are who and where `exec` runs a command unless it says;
 //! labels are its creator's, shown by `ls`. `shell` is a login shell, the user's own ($SHELL, as
 //! the agent sets it from /etc/passwd), in a terminal. `shell` and `exec` start a stopped machine
 //! that has its policy. `configure` gives a stopped machine another policy. `info` is this
@@ -92,6 +92,9 @@ struct Config {
     /// Its hostname, if it isn't its name; empty for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hostname: Option<String>,
+    /// Whether it can run VMs of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    nested: bool,
 }
 
 /// A machine command (see the module's doc): `ls`, or one whose first argument is a machine's name.

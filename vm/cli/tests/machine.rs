@@ -131,6 +131,7 @@ fn machines_are_made_started_used_stopped_and_deleted() {
         "/mnt/share",
         "--label",
         "thread=fix-it",
+        "--nested",
         "--",
         "sh",
         "-c",
@@ -159,6 +160,9 @@ fn machines_are_made_started_used_stopped_and_deleted() {
         f.ok(&["status", "m1", "--json"]),
         "{\"name\":\"m1\",\"state\":\"running\"}\n"
     );
+    let options =
+        fs::read_to_string(f.dir.join("home/krun/machines/m1/boot-options.json")).unwrap();
+    assert!(options.contains("\"--nested\": true"), "{options}");
     let exec = |script: &str| f.ok(&["exec", "m1", "--", "sh", "-c", script]);
     assert_eq!(
         exec("cat /proc/sys/kernel/hostname; echo $GREETING; cat /mnt/share/f"),

@@ -191,6 +191,9 @@ impl Machine {
             .args(["--size", &config.storage_gib.to_string()])
             .arg("--console")
             .arg(self.dir.join("console.log"));
+        if config.nested {
+            boot.arg("--nested");
+        }
         let hostname = config.hostname.as_deref().unwrap_or(&self.name);
         if !hostname.is_empty() {
             boot.args(["--hostname", hostname]);

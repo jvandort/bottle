@@ -35,6 +35,9 @@ pub struct Spec {
     pub memory: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<String>,
+    /// Whether it can run VMs of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -65,7 +68,14 @@ impl Spec {
     }
 }
 
-pub const KEYS: [&str; 5] = ["features", "memory", "disk", "permissions", "labels"];
+pub const KEYS: [&str; 6] = [
+    "features",
+    "memory",
+    "disk",
+    "nested",
+    "permissions",
+    "labels",
+];
 /// What a bottle may be allowed beyond answering messages (serve/messages.rs), and what its agent
 /// is told it can do with each (bottles' context).
 pub const PERMISSIONS: [(&str, &str); 2] = [
@@ -153,6 +163,13 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
                 disk
             ));
         }
+    }
+    match data.get("nested") {
+        None | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            spec.insert("nested".into(), true.into());
+        }
+        Some(_) => return Err("nested is true or false: whether it can run VMs of its own".into()),
     }
     let permissions = match data.get("permissions") {
         None => Vec::new(),
@@ -336,6 +353,15 @@ mod tests {
             spec.unwrap(),
             json!({"features": ["claude", "jvm:additionalVersions=17,21", "tools"], "memory": "2G"})
         );
+    }
+
+    #[test]
+    fn a_spec_says_if_its_bottle_can_run_vms() {
+        let on = canon(json!({"memory": "2G", "nested": true})).unwrap();
+        assert_eq!(on["nested"], true);
+        let off = canon(json!({"memory": "2G", "nested": false})).unwrap();
+        assert!(off.get("nested").is_none());
+        assert!(canon(json!({"memory": "2G", "nested": "yes"})).is_err());
     }
 
     #[test]

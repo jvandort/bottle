@@ -17,6 +17,8 @@ while i < len(args):
         run = json.loads(args[i + 1]); i += 2
     elif a == "--mount":
         s, t = args[i + 1].rsplit(":", 1); mounts.append({"source": s, "target": t}); i += 2
+    elif a == "--nested":
+        opts[a] = True; i += 1
     elif a == "--net-direct":
         i += 1
     else:

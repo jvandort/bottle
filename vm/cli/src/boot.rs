@@ -4,7 +4,7 @@
 //!     bottle-vm boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] [--size GIB]
 //!                     [--hostname NAME] [--console FILE] [--env NAME=VALUE]...
 //!                     [--mount SOURCE:TARGET]...
-//!                     [--network FILE | --net-direct] [--ca NAME]
+//!                     [--network FILE | --net-direct] [--ca NAME] [--nested]
 //!
 //! DISKs are the disks under the bottle's own, bottom first; UPPER is its
 //! own, read-write, made (--size GIB, sparse) if it isn't there. SOCKET is where the agent is
@@ -15,6 +15,7 @@
 //! (see bottle-net's ca), NAME being who a service is told they're from; its certificate
 //! is given to the bottle at /run/bottle/ca.crt (CA_CERTIFICATE), for its image to trust. With --net-direct,
 //! every connection's allowed; without either, there's none.
+//! With --nested, it can run VMs of its own (/dev/kvm), if this machine's hypervisor lets it.
 //! --run's JSON array of strings is what its image runs (entrypoint and command), started once
 //! it's up. While it runs, its clock is set from this machine's and its freed memory given back
 //! (see upkeep).
@@ -50,7 +51,7 @@ pub const USAGE: &str = "boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] [--s
                          [--hostname NAME] [--console FILE] [--env NAME=VALUE]... \
                          [--mount SOURCE:TARGET]... \
                          [--network FILE | --net-direct] \
-                         [--ca NAME] [--run JSON]";
+                         [--ca NAME] [--run JSON] [--nested]";
 
 /// How often a bottle's network removes what's gone unused from the HTTP cache, after once at start.
 const CACHE_EXPIRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
@@ -121,6 +122,8 @@ struct Args {
     ca: Option<String>,
     /// What the image runs, started once the bottle's up.
     run: Option<Vec<String>>,
+    /// Whether it can run VMs of its own.
+    nested: bool,
 }
 
 /// The bottle's network: every connection decided by a policy in a file, every connection allowed
@@ -176,6 +179,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut net = Net::None;
     let mut ca = None;
     let mut run = None;
+    let mut nested = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if let Some(taken) = net.take(&arg, || args.next()) {
@@ -190,6 +194,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hostname" => hostname = Some(value("--hostname")?),
             "--console" => console = Some(value("--console")?.into()),
             "--ca" => ca = Some(value("--ca")?),
+            "--nested" => nested = true,
             "--env" => {
                 let pair = value("--env")?;
                 let (name, val) = pair
@@ -235,6 +240,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         net,
         ca,
         run,
+        nested,
     })
 }
 
@@ -491,6 +497,12 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
     vm.vcpus(cpus).map_err(krun::error("setting cpus"))?;
     vm.ram_mib(args.mem_mib)
         .map_err(krun::error("setting memory"))?;
+    if args.nested && !::krun::check_nested_virt() {
+        return Err(io::Error::other(
+            "this machine's hypervisor doesn't let a VM run VMs of its own (nested virtualization)",
+        ));
+    }
+    vm.nested_virt(args.nested);
     vm.payload(payload).devices(devices);
     let vm = vm.build().map_err(krun::error("making the VM"))?;
     match vm.run_and_exit() {
@@ -630,6 +642,8 @@ mod tests {
         assert_eq!((a.cpus, a.mem_mib, a.size_gib), (4, 4096, 8));
         assert_eq!(a.hostname.as_deref(), Some("b"));
         assert_eq!(a.console, None);
+        assert!(!a.nested);
+        assert!(args("/s --nested /rw").unwrap().nested);
     }
 
     #[test]

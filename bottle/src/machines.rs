@@ -286,6 +286,8 @@ pub struct Create<'a> {
     pub memory_mib: Option<u64>,
     /// GiB; None: bottle-vm's default.
     pub disk_gib: Option<u64>,
+    /// Whether it can run VMs of its own.
+    pub nested: bool,
     pub user: Option<&'a str>,
     pub workdir: Option<&'a str>,
     pub labels: BTreeMap<String, String>,
@@ -301,6 +303,9 @@ pub fn create(machine: &Create, network: &Policy, cli: &Cli) -> Result<(), Strin
     }
     if let Some(gib) = machine.disk_gib {
         args.extend(["--storage".into(), gib.to_string()]);
+    }
+    if machine.nested {
+        args.push("--nested".into());
     }
     if let Some(user) = machine.user {
         args.extend(["--user".into(), user.into()]);

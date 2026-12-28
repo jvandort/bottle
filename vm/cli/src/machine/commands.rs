@@ -36,6 +36,8 @@ pub struct New {
     /// Its name, if this is None; empty for none.
     pub hostname: Option<String>,
     pub network: Option<Policy>,
+    /// Whether it can run VMs of its own.
+    pub nested: bool,
 }
 
 /// A directory of the host's, at `target` in a machine.
@@ -61,6 +63,7 @@ impl Default for New {
             labels: BTreeMap::new(),
             hostname: None,
             network: None,
+            nested: false,
         }
     }
 }
@@ -93,6 +96,7 @@ impl New {
                 "--user" => new.user = Some(value()?),
                 "--workdir" => new.workdir = Some(value()?),
                 "--network" => new.network = Some(crate::boot::policy_given(&value()?)?),
+                "--nested" => new.nested = true,
                 "--label" => new.labels.extend([pair(value()?)?]),
                 // Read-only, unless it says :rw.
                 "-v" => {
@@ -136,6 +140,7 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
         workdir: new.workdir,
         labels: new.labels,
         hostname: new.hostname,
+        nested: new.nested,
     };
     for mount in new.mounts {
         let source = fs::canonicalize(&mount.source)

@@ -299,6 +299,11 @@ fn mount_system() -> io::Result<()> {
         mount(source, target, fstype, flags, data)?;
     }
     let _ = std::os::unix::fs::symlink("/proc/self/fd", "/dev/fd");
+    // There if this VM can run its own, and for whoever's in it, as udev has it: there's no udev.
+    let kvm = Path::new("/dev/kvm");
+    if kvm.exists() {
+        fs::set_permissions(kvm, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
+    }
     Ok(())
 }
 
