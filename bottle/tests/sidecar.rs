@@ -99,32 +99,147 @@ impl Sidecar {
 }
 
 #[test]
-fn given_one_it_says_it_comes_with_the_next_bottle() {
+fn given_one_while_it_runs_it_has_it_at_once() {
     let s = Sidecar::new();
-    let out =
-        s.f.bottle(&[
-            "sidecar",
-            "configure",
-            "fix-it",
-            "--runner",
-            "desktop",
-            "--memory",
-            "32G",
-        ])
-        .stdout;
+    let bottle = s.f.record("fix-it");
+    let made = s.f.calls("create").len();
+    let out = s.f.ok(&[
+        "sidecar",
+        "configure",
+        "fix-it",
+        "--runner",
+        "desktop",
+        "--memory",
+        "32G",
+    ]);
     assert!(
         out.contains("Set thread fix-it's sidecar: features [], memory 32G (overridden), runner desktop (overridden)"),
         "{out}"
     );
-    assert!(
-        out.contains("`bottle pause fix-it`, then `bottle claude fix-it`"),
-        "{out}"
-    );
-    assert!(s.desktop.machine_named(&s.sidecar).is_null());
+    assert!(out.contains("It's there now, as `ssh sidecar`"), "{out}");
     assert_eq!(
         s.thread_sidecar(),
         json!({"runner": "desktop", "memory": "32G"})
     );
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["state"], "running");
+    assert_eq!(s.grants(), json!({"sidecar": s.sidecar}));
+    // The thread's bottle is the one it was, and neither stopped nor made again.
+    assert_eq!(s.f.record("fix-it")["id"], bottle["id"]);
+    assert_eq!(s.f.calls("create").len(), made);
+    assert!(s.f.calls("stop").is_empty());
+    // It reaches it by name, let in, and ~/BOTTLE.md says so, to whatever reads it next.
+    let ran: Vec<String> =
+        s.f.execs("fix-it")
+            .iter()
+            .map(|e| e["argv"][2].as_str().unwrap_or_default().to_string())
+            .collect();
+    assert!(ran.iter().any(|r| r.contains("192.0.2.2 sidecar")));
+    assert!(ran.iter().any(|r| r.contains("known_hosts")));
+    let told = ran.last().unwrap();
+    assert!(
+        told.contains("BOTTLE.md") && told.contains("## Your sidecar"),
+        "{told}"
+    );
+    s.f.ok(&["sidecar", "exec", "fix-it", "--", "true"]);
+}
+
+#[test]
+fn one_that_cant_be_made_leaves_the_thread_as_it_was_and_add_tries_again() {
+    let s = Sidecar::new();
+    let before = s.f.record("fix-it");
+    let give = [
+        "sidecar",
+        "configure",
+        "fix-it",
+        "--runner",
+        "desktop",
+        "--memory",
+        "32G",
+    ];
+    // Not made, then made and not let in to.
+    for fail in [format!("create:{}", s.sidecar), "hosts".into()] {
+        let out = s.f.with(&give, &[("FAKE_CLI_FAIL", &fail)]);
+        assert_ne!(out.code, 0, "{fail}");
+        assert!(
+            out.stderr
+                .contains("`bottle sidecar add fix-it` tries again"),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(s.machines(), std::slice::from_ref(&s.bottle), "{fail}");
+        assert_eq!(s.f.record("fix-it")["ssh"], before["ssh"], "{fail}");
+        assert_eq!(s.f.record("fix-it")["context"], before["context"], "{fail}");
+        assert_eq!(s.state(), "running");
+        // What it's to have is kept.
+        assert_eq!(s.thread_sidecar()["memory"], "32G");
+    }
+    let out = s.f.ok(&["sidecar", "add", "fix-it"]);
+    assert!(out.contains("It's there now"), "{out}");
+    assert_eq!(s.sidecar_record()["spec"]["memory"], "32G");
+    assert_eq!(s.grants(), json!({"sidecar": s.sidecar}));
+    // There, it isn't made again.
+    let made = s.desktop.calls("create").len();
+    let out = s.f.ok(&["sidecar", "add", "fix-it"]);
+    assert!(out.contains("Thread fix-it has a sidecar"), "{out}");
+    assert_eq!(s.desktop.calls("create").len(), made);
+}
+
+#[test]
+fn one_thats_there_is_never_replaced_or_deleted_under_a_running_thread() {
+    let s = Sidecar::with_one();
+    let id = s.sidecar_record()["id"].clone();
+    let out = s.f.ok(&[
+        "sidecar",
+        "configure",
+        "fix-it",
+        "--memory",
+        "64G",
+        "--feature",
+        "tools",
+    ]);
+    assert!(
+        out.contains("Its memory and nested virtualization come as the thread's next started: `bottle stop fix-it`, then `bottle start fix-it`")
+            && out.contains("The rest comes with its next bottle: `bottle pause fix-it`"),
+        "{out}"
+    );
+    let same = |memory: &str| {
+        assert_eq!(s.sidecar_record()["id"], id);
+        assert_eq!(s.sidecar_record()["spec"]["memory"], memory);
+        assert_eq!(
+            s.sidecar_record()["spec"]["features"],
+            json!(["jvm:version=21"])
+        );
+        assert_eq!(s.desktop.machine_named(&s.sidecar)["state"], "running");
+    };
+    same("32G");
+    // Its memory comes with a stop and a start, the rest not.
+    s.f.ok(&["stop", "fix-it"]);
+    s.f.ok(&["start", "fix-it"]);
+    same("64G");
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["mem"], "65536");
+    // Taken away, it's there till a pause.
+    let out = s.f.ok(&["sidecar", "remove", "fix-it"]);
+    assert!(out.contains("with the thread's next bottle"), "{out}");
+    same("64G");
+    s.f.ok(&["pause", "fix-it"]);
+    assert!(s.desktop.machine_named(&s.sidecar).is_null());
+}
+
+#[test]
+fn a_stopped_thread_given_one_has_it_as_its_started() {
+    let s = Sidecar::new();
+    s.f.ok(&["stop", "fix-it"]);
+    let out =
+        s.f.ok(&["sidecar", "configure", "fix-it", "--runner", "desktop"]);
+    assert!(
+        out.contains("It comes as the thread's started: `bottle start fix-it`"),
+        "{out}"
+    );
+    assert!(s.desktop.machine_named(&s.sidecar).is_null());
+    assert_eq!(s.state(), "stopped");
+    s.f.ok(&["start", "fix-it"]);
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["state"], "running");
+    assert_eq!(s.grants(), json!({"sidecar": s.sidecar}));
 }
 
 #[test]
@@ -300,7 +415,7 @@ fn configured_as_the_repos_spec_is_shown_and_removed() {
         s.f.ok(&["sidecar", "configure", "fix-it"]).trim(),
         format!(
             "features [jvm:version=21 (overridden), tools (overridden)], memory 64G (overridden), \
-             disk 100G (overridden), runner desktop (overridden); bottle {}, missing",
+             disk 100G (overridden), runner desktop (overridden); bottle {}, running",
             s.sidecar
         )
     );
@@ -422,7 +537,7 @@ fn a_resume_goes_on_without_a_sidecar_it_cant_make() {
     assert!(
         s.f.bottle(&["sidecar", "shell", "fix-it"])
             .stderr
-            .contains("comes with its next bottle")
+            .contains("is without its sidecar: `bottle sidecar add fix-it` makes it")
     );
 }
 
@@ -501,19 +616,19 @@ fn its_runner_turned_off_holds_nothing_up() {
     assert!(
         s.f.bottle(&["claude", "fix-it"])
             .stderr
-            .contains("comes with its next bottle")
+            .contains("is without its sidecar: `bottle sidecar add fix-it` makes it")
     );
     // Back on: the next bottle has it, the old one gone first.
     s.desktop.power(true);
+    let gone = |s: &Sidecar| {
+        let deletes = s.desktop.calls("delete");
+        deletes.iter().filter(|c| c[1] == s.sidecar).count()
+    };
+    let before = gone(&s);
     s.f.ok(&["pause", "fix-it"]);
     s.f.ok(&["claude", "fix-it"]);
     assert_eq!(s.grants(), json!({"sidecar": s.sidecar}));
-    let deletes = s.desktop.calls("delete");
-    assert_eq!(
-        deletes.iter().filter(|c| c[1] == s.sidecar).count(),
-        1,
-        "{deletes:?}"
-    );
+    assert_eq!(gone(&s), before + 1);
     assert_eq!(s.f.table("THREAD")[0]["SIDECAR"], "desktop (running)");
 }
 
@@ -526,11 +641,7 @@ fn shell_only_while_the_thread_runs() {
             .contains("has no sidecar")
     );
     s.give_it_one();
-    assert!(
-        s.f.bottle(&["sidecar", "shell", "fix-it"])
-            .stderr
-            .contains("comes with its next bottle")
-    );
+    s.f.ok(&["sidecar", "shell", "fix-it"]);
     s.f.ok(&["pause", "fix-it"]);
     assert!(
         s.f.bottle(&["sidecar", "shell", "fix-it"])

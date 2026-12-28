@@ -24,8 +24,8 @@
 //! A thread can have a sidecar (`bottle sidecar configure`): a bottle of a spec of its own, on a
 //! runner of its own, `<thread's bottle>-sidecar`, with the thread's repos and remotes, which the
 //! thread's bottle reaches as `ssh sidecar`. It's scratch: made just before the thread's bottle is,
-//! started with it, and deleted with it, a pause included. So a sidecar given to a thread with a
-//! bottle comes with the next one: pause and resume it.
+//! started with it, and deleted with it, a pause included. One given to a running thread is made and
+//! joined to its bottle at once. One that's there is never replaced under a running thread.
 //!
 //! Inside the bottle, Claude and a shell each run in a shpool session of their own, started by one
 //! exec and attached to by another, so closing a terminal only detaches it, and whatever the session
@@ -61,7 +61,7 @@ pub use record::{
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, copy, exec, start, stop};
-pub use sidecar::{set_sidecar, sidecar_shell};
+pub use sidecar::{Reaches, set_sidecar, sidecar_shell};
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{clear_left, takeover, takeover_plan};
 

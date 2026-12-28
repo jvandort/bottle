@@ -472,15 +472,20 @@ two people share a remote: a push that lost a race is refused, never lost, and
 the agent is told to fetch, merge and push again. It's
 scratch: it's made just before the thread's bottle, started with it, and
 deleted with it, a pause included, which keeps nothing of it: what's worth
-keeping there is pushed before. So a thread that has a bottle gets its new
-sidecar, or loses its old one, when it's paused and resumed. The menu
+keeping there is pushed before. A running thread given a sidecar gets it at
+once, and a stopped one as it's started. The agent isn't told, so tell it if it
+should know. Its `~/BOTTLE.md` says so from then on. A sidecar that's there is
+never replaced or deleted while its thread runs, since it may be at work. Its
+memory and nested virtualization change when the thread's stopped and started,
+as the thread's own do, and anything else, `bottle sidecar remove` too, when it's
+paused and resumed. The menu
 shows each thread's sidecar's runner, and its state (`running`, `stopped`, or
 `detached` while its runner is turned off: see `bottle runner detach`).
 
 A sidecar's runner that's off holds nothing up. `bottle claude` and `bottle
 shell` go on without the sidecar, saying so. A pause leaves it there, to be
 deleted when the thread next gets one; a resume makes the thread's bottle
-without one, saying so, and it comes with the bottle after, once its runner is
+without one, saying so, and `bottle sidecar add THREAD` makes it once its runner is
 back. The same goes for a sidecar that can't be made for any other reason.
 
 ## The broker
@@ -988,7 +993,9 @@ disk, runner, and nested virtualization. It can't take away a feature the repo
 gives. Each `--no-...` takes its own away, and it has the repo's again. A thread
 of a repo with nested virtualization goes without it with
 `--nested-virtualization=false`. The repo's changes reach it, but for what's its
-own. Shown, what it overrides says so. A change comes with the
+own. Shown, what it overrides says so. A running thread's memory and nested
+virtualization, its own or the repo's, change when it's stopped and started
+(`bottle stop`, then `bottle start`). Any other change comes with the
 thread's next bottle (`bottle pause`, then `bottle claude`); a thread with a
 bottle on another runner than the one it comes to is refused: pause it first.
 

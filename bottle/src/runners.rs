@@ -189,6 +189,10 @@ impl Runner {
         machines::configure(machine, &policy, &self.cli)
     }
 
+    pub fn resize(&self, machine: &str, memory_mib: u64, nested: bool) -> Result<(), String> {
+        machines::resize(machine, memory_mib, nested, &self.cli)
+    }
+
     pub fn start(&self, machine: &str) -> Result<(), String> {
         machines::start(machine, &self.cli)
     }

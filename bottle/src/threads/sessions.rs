@@ -6,12 +6,12 @@ use super::checkouts::{register_lanes, say_gone};
 use crate::bottles::State;
 use crate::engine::Engine;
 use crate::notes;
-use crate::repos::Repo;
+use crate::repos::{Repo, Which};
 
 use super::CLAUDE;
 use super::lifecycle::{bottle_for, workdir};
 use super::pause::resume;
-use super::sidecar::{start_sidecar, stop_sidecar};
+use super::sidecar::{refit, start_sidecar, stop_sidecar};
 use super::state::state_of;
 use super::{TERM, Thread, lock};
 
@@ -208,11 +208,12 @@ pub(super) fn ensure_running(
     force: bool,
 ) -> Result<(), String> {
     if state_of(engine, repo, thread)? == State::Running {
-        return start_sidecar(engine, thread);
+        return start_sidecar(engine, repo, thread, false);
     }
     let (_held, thread) = &lock::take(repo, thread, "started")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
-    match state_of(engine, repo, thread)? {
+    let was = state_of(engine, repo, thread)?;
+    match was {
         State::Paused => {
             crate::log::say!("threads", "Resuming thread {}...", thread.name);
             resume(engine, repo, thread, force)?;
@@ -239,10 +240,15 @@ pub(super) fn ensure_running(
         }
         _ => {
             say_gone(repo, thread);
+            if !thread.broker {
+                refit(engine, &thread.bottle, thread.settings.spec(repo, Which::Own));
+            }
             engine.start(&thread.bottle)?
         }
     }
-    start_sidecar(engine, thread)
+    // A resume has made it already, or said why not.
+    let bring = matches!(was, State::Stopped | State::Created);
+    start_sidecar(engine, repo, thread, bring)
 }
 
 pub(super) fn sh(script: impl Into<String>) -> Vec<String> {

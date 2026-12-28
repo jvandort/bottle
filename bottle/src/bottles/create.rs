@@ -13,11 +13,12 @@ use crate::shell::quote as q;
 use crate::specs::Spec;
 use crate::{builds, features, runners, services};
 
+use super::bind::binding;
 use super::context::{context, machine_env};
 use super::machine::runner_of;
 use super::machine::{
-    delete, ensure_running, exec, exec_setting_up, in_bottle, memory_mib, network, point_at_host,
-    sh, start_machine, verify_contract,
+    delete, ensure_running, exec, exec_setting_up, in_bottle, memory_mib, network, place,
+    point_at_host, sh, start_machine, verify_contract,
 };
 use super::record::Made;
 use super::record::{now, save};
@@ -91,12 +92,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     } = *order;
     let runner = runner.unwrap_or(runners::LOCAL);
     let on = runners::get(runner)?;
-    let place = if runner == runners::LOCAL {
-        "this machine".to_string()
-    } else {
-        format!("runner {runner}")
-    };
-    let spec = spec.canonical(Some(on.memory_mib()?), &place)?;
+    let spec = spec.canonical(Some(on.memory_mib()?), &place(runner))?;
     let existing = load()?;
     if existing.contains_key(name) {
         return Err(format!(
@@ -478,6 +474,44 @@ pub(super) fn run_machine(
     Ok(bottle)
 }
 
+/// Let the running bottle ssh to `sidecar`, made since it was, with `context` its creator's for
+/// ~/BOTTLE.md from now on. It's as it was if that fails.
+pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(), String> {
+    let before = super::get(name)?;
+    let bottle = Bottle {
+        ssh: plan_sidecar(Some(sidecar), &load()?)?,
+        context: context.into(),
+        ..before.clone()
+    };
+    let joined = step("Letting it into its sidecar", || {
+        save(&bottle, None)?;
+        known.serve.bind(binding(&bottle)?)?;
+        point_at_host(&bottle)?;
+        for grant in &bottle.ssh {
+            let_in(known, &bottle, grant)?;
+        }
+        in_bottle(&bottle, &sh(&write_context(&bottle)?))
+    });
+    if let Err(e) = joined {
+        crate::interrupt::shielded(|| {
+            save(&before, None)?;
+            known.serve.bind(binding(&before)?)
+        })
+        .map_err(|undo| format!("{e}; putting {name} back also failed: {undo}"))?;
+        return Err(e);
+    }
+    crate::log::log!("bottles", "{name}: may ssh to {sidecar}");
+    Ok(())
+}
+
+/// The script that writes the bottle's ~/BOTTLE.md, as it is now.
+fn write_context(bottle: &Bottle) -> Result<String, String> {
+    Ok(format!(
+        "printf '%s' {} > \"$HOME/{CONTEXT_FILE}\"",
+        q(&context(bottle)?)
+    ))
+}
+
 /// Let the bottle ssh to the one it's granted, as grant.name: its key let in there, that one's host
 /// key known here.
 pub(super) fn let_in(known: &Known, bottle: &Bottle, grant: &SshGrant) -> Result<(), String> {
@@ -723,10 +757,7 @@ pub(super) fn init_mounts(
     }
     // Any that failed fails the script.
     script.push("for pid in $fetching; do wait \"$pid\"; done".into());
-    script.push(format!(
-        "printf '%s' {} > \"$HOME/{CONTEXT_FILE}\"",
-        q(&context(bottle)?)
-    ));
+    script.push(write_context(bottle)?);
     let checked_out = if paths.is_empty() {
         "nothing".to_string()
     } else {

@@ -7,7 +7,7 @@ use crate::engine::{self, Engine};
 use crate::repos::{self, OtherRepo, Repo, Which};
 use crate::runners;
 use crate::specs::Spec;
-use crate::threads::{self, Settings, Thread};
+use crate::threads::{self, Reaches, Settings, Thread};
 
 use super::thread_commands::named_thread;
 use super::{Named, Outcome, arg, args, flag, usage_error};
@@ -411,51 +411,52 @@ fn thread_configure(
         }
         return give_sidecar(engine, named, thread, settings);
     }
+    let mut change = Change::of(&current, &settings);
+    change.remade |= !add.is_empty();
     let thread = threads::set_settings(engine, repo, thread, settings, add)?;
     println!(
         "Set thread {}: {}{}{}",
         thread.name,
         settings_text(repo, &thread.settings, which)?,
         others_text(&threads_others(&thread)),
-        when(engine, named, &thread)?
+        when(engine, named, &thread, change)?
     );
     Ok(0)
 }
 
 pub(super) fn sidecar_add(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    if let Some(sidecar) = &thread.sidecar {
-        println!(
-            "Thread {} has a sidecar: {}",
-            thread.name,
-            settings_text(&named.repo, sidecar, Which::Sidecar)?
-        );
-        return Ok(0);
-    }
-    give_sidecar(engine, &named, &thread, Settings::default())
+    let sidecar = thread.sidecar.clone().unwrap_or_default();
+    give_sidecar(engine, &named, &thread, sidecar)
 }
 
 /// The thread, its sidecar with `sidecar` over the repo's settings for them, which must come to one
 /// with a runner.
 fn give_sidecar(engine: &Engine, named: &Named, thread: &Thread, sidecar: Settings) -> Outcome {
+    let name = named.called(&thread.name);
     if sidecar.runner(&named.repo, Which::Sidecar)?.is_none() {
         return Err(format!(
-            "thread {} has no sidecar; give it one with `bottle sidecar configure {} --runner RUNNER ...`",
+            "thread {} has no sidecar; give it one with `bottle sidecar configure {name} --runner RUNNER ...`",
             thread.name,
-            named.called(&thread.name)
         ));
     }
-    let thread = threads::set_sidecar(&named.repo, thread, Some(sidecar))?;
-    println!(
-        "Set thread {}'s sidecar: {}{}",
-        thread.name,
-        settings_text(
-            &named.repo,
-            thread.sidecar.as_ref().unwrap(),
-            Which::Sidecar
-        )?,
-        when(engine, named, &thread)?
-    );
+    let before = thread.sidecar.clone();
+    let (thread, reaches) = threads::set_sidecar(engine, &named.repo, thread, Some(sidecar))?;
+    let now = thread.sidecar.as_ref().unwrap();
+    let text = settings_text(&named.repo, now, Which::Sidecar)?;
+    let when = match reaches {
+        Reaches::Now => ". It's there now, as `ssh sidecar` in the thread's bottle".into(),
+        Reaches::Started => format!(". It comes as the thread's started: `bottle start {name}`"),
+        Reaches::AsItsOwn if before.as_ref() == Some(now) => {
+            println!("Thread {} has a sidecar: {text}", thread.name);
+            return Ok(0);
+        }
+        Reaches::AsItsOwn => {
+            let change = Change::of(&before.unwrap_or_default(), now);
+            when(engine, named, &thread, change)?
+        }
+    };
+    println!("Set thread {}'s sidecar: {text}{when}", thread.name);
     Ok(0)
 }
 
@@ -465,11 +466,11 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
         println!("Thread {} has no sidecar", thread.name);
         return Ok(0);
     }
-    let thread = threads::set_sidecar(&named.repo, &thread, None)?;
+    let (thread, _) = threads::set_sidecar(engine, &named.repo, &thread, None)?;
     println!(
         "Took thread {}'s sidecar away{}",
         thread.name,
-        when(engine, &named, &thread)?
+        when(engine, &named, &thread, Change::REMADE)?
     );
     Ok(0)
 }
@@ -479,18 +480,62 @@ pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
     match threads::sidecar_shell(engine, &named.repo, &thread)? {}
 }
 
+/// What of a bottle a change of its settings changes, by when it can have it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Change {
+    /// Its memory, or its nested virtualization: as it's started.
+    restarted: bool,
+    /// Its features, disk, runner, or repos, or that it's there: when it's made again.
+    remade: bool,
+}
+
+impl Change {
+    const REMADE: Change = Change {
+        restarted: false,
+        remade: true,
+    };
+
+    fn of(before: &Settings, after: &Settings) -> Change {
+        let rest = |s: &Settings| Settings {
+            memory: None,
+            nested: None,
+            ..s.clone()
+        };
+        Change {
+            restarted: (&before.memory, before.nested) != (&after.memory, after.nested),
+            remade: rest(before) != rest(after),
+        }
+    }
+}
+
 /// When a change to it or its sidecar reaches the thread: at once, for one with no bottle.
-pub(super) fn when(engine: &Engine, named: &Named, thread: &Thread) -> Result<String, String> {
+pub(super) fn when(
+    engine: &Engine,
+    named: &Named,
+    thread: &Thread,
+    change: Change,
+) -> Result<String, String> {
     let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
         .status
         .state;
     if matches!(state, State::Paused | State::Missing) {
         return Ok(String::new());
     }
-    Ok(format!(
-        ". It comes with the thread's next bottle: `bottle pause {name}`, then `bottle claude {name}`",
-        name = named.called(&thread.name)
-    ))
+    let name = named.called(&thread.name);
+    let restart = match state {
+        State::Stopped => format!("`bottle start {name}`"),
+        _ => format!("`bottle stop {name}`, then `bottle start {name}`"),
+    };
+    let remake = format!("`bottle pause {name}`, then `bottle claude {name}`");
+    Ok(match (change.restarted, change.remade) {
+        (false, false) => String::new(),
+        (true, false) => format!(". It comes as the thread's next started: {restart}"),
+        (false, true) => format!(". It comes with the thread's next bottle: {remake}"),
+        (true, true) => format!(
+            ". Its memory and nested virtualization come as the thread's next started: {restart}. \
+             The rest comes with its next bottle: {remake}"
+        ),
+    })
 }
 
 /// `runner`, where `which` is made, as configure shows it.

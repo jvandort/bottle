@@ -135,8 +135,9 @@ pub(super) fn command() -> Command {
         .long_about(
             "A thread's sidecar: a bottle with a spec and runner of its own (a bigger machine, say), the thread's \
              repos and remotes, which the thread's bottle reaches as `ssh sidecar`. It's scratch: made and started \
-             with the thread's bottle, and deleted with it, a pause included. A change reaches a thread with a \
-             bottle when it's paused and resumed.",
+             with the thread's bottle, and deleted with it, a pause included. A running thread \
+             given one has it at once. A change to one that's there comes as the thread's stopped and started, if it's \
+             of its memory or nested virtualization, else when it's paused and resumed.",
         )
         .subcommand_required(true)
         .subcommand(
@@ -319,7 +320,7 @@ pub(super) fn command() -> Command {
                      with them. Bottle checks a spec before it's saved. A thread has the repo's, but for what it's \
                      given of its own: features it adds or gives other options (it can't take away one the repo \
                      gives), and its memory, disk, runner and nested virtualization, each shown as overridden. \
-                     Each --no-... takes its override away, and it has the repo's again. Threads get a change in their next bottle; a bottle already running keeps what \
+                     Each --no-... takes its override away, and it has the repo's again. A thread's memory and nested virtualization change as it's stopped and started, and anything else in its next bottle; one already running keeps what \
                      it has, and one on a runner is paused to move.",
                 )
                 .arg(

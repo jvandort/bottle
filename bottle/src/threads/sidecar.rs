@@ -1,10 +1,12 @@
 //! A thread's sidecar: a bottle of its own, which the thread's may ssh to.
 
-use crate::advice::sidecar_itself;
+use crate::advice::{advice, sidecar as sidecar_advice, sidecar_itself};
 use crate::bottles::State;
 use crate::engine::{self, Engine, Mount, Order};
 use crate::repos::{Repo, Which, check_repo_spec};
+use crate::specs::Spec;
 
+use super::checkouts::mounts;
 use super::state::state_of;
 use super::{Settings, Thread, directory, lock, save};
 
@@ -84,32 +86,101 @@ pub(super) fn sidecar_state(engine: &Engine, thread: &Thread) -> Result<(State, 
     Ok((state, granted))
 }
 
+/// What the thread's agent is told of its sidecar.
+pub(super) fn sidecar_told(repo: &Repo, thread: &Thread) -> Result<String, String> {
+    let Some(sidecar) = &thread.sidecar else {
+        return Ok(String::new());
+    };
+    Ok(sidecar_advice(
+        &sidecar.runner(repo, Which::Sidecar)?.unwrap_or_default(),
+        &sidecar.spec(repo, Which::Sidecar)?,
+        &thread.workspace,
+    ))
+}
+
+/// Make the running thread's sidecar, and let its bottle into it, which goes on as it is if that
+/// fails. Its agent isn't told: ~/BOTTLE.md says so, to whatever reads it next.
+fn bring_sidecar(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+    let (repos_, checkouts) = mounts(repo, thread)?;
+    let context = advice(
+        &thread.name,
+        &repo.name,
+        &checkouts,
+        &sidecar_told(repo, thread)?,
+    );
+    make_sidecar(engine, repo, thread, &repos_)?;
+    engine
+        .join(&thread.bottle, &thread.sidecar_bottle(), &context)
+        .map_err(
+            |e| match crate::interrupt::shielded(|| delete_sidecar(engine, thread)) {
+                Ok(_) => e,
+                Err(cleanup) => format!("{e}; deleting it again also failed: {cleanup}"),
+            },
+        )
+}
+
+/// Whether the thread's bottle has its sidecar, whatever that one's state: neither it going on
+/// without, nor the sidecar gone.
+fn has_it((state, granted): (State, bool)) -> bool {
+    state != State::Missing && granted
+}
+
 /// Start the thread's sidecar with its bottle, if it has one that's stopped: bottle-vm starts only the
-/// one asked.
-pub(super) fn start_sidecar(engine: &Engine, thread: &Thread) -> Result<(), String> {
-    if thread.sidecar.is_none() {
+/// one asked. One it's without is made, with `bring`, as when its bottle has just been started.
+pub(super) fn start_sidecar(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+    bring: bool,
+) -> Result<(), String> {
+    let Some(sidecar) = &thread.sidecar else {
+        return Ok(());
+    };
+    let name = &thread.name;
+    let (state, granted) = sidecar_state(engine, thread)?;
+    if !has_it((state, granted)) {
+        if !bring {
+            crate::log::say!(
+                "threads",
+                "bottle: thread {name} is without its sidecar: `bottle sidecar add {name}` makes it"
+            );
+        } else if let Err(e) = bring_sidecar(engine, repo, thread) {
+            crate::interrupt::check()?;
+            crate::log::say!(
+                "threads",
+                "bottle: thread {name} goes on without its sidecar ({e}); `bottle sidecar add {name}` tries again"
+            );
+        }
         return Ok(());
     }
-    let (state, granted) = sidecar_state(engine, thread)?;
-    // One the thread's bottle wasn't made with (it went on without) is no use to it, if it's there
-    // at all.
-    if state == State::Missing || !granted {
+    if state == State::Running {
+        return Ok(());
+    }
+    let bottle = thread.sidecar_bottle();
+    if matches!(state, State::Stopped | State::Created) {
+        refit(engine, &bottle, sidecar.spec(repo, Which::Sidecar));
+    }
+    if let Err(e) = engine.start(&bottle) {
         crate::log::say!(
             "threads",
-            "bottle: thread {name}'s sidecar comes with its next bottle: pause and resume it \
-             (`bottle pause {name}`, then `bottle claude {name}`)",
-            name = thread.name
-        );
-    } else if state != State::Running
-        && let Err(e) = engine.start(&thread.sidecar_bottle())
-    {
-        crate::log::say!(
-            "threads",
-            "bottle: thread {}'s sidecar didn't start ({e}); the thread goes on without it",
-            thread.name
+            "bottle: thread {name}'s sidecar didn't start ({e}); the thread goes on without it"
         );
     }
     Ok(())
+}
+
+/// Give a stopped bottle the memory, and nested virtualization, its settings come to now. One that
+/// can't have them starts as it was, that said.
+pub(super) fn refit(engine: &Engine, bottle: &str, spec: Result<Spec, String>) {
+    let given = spec
+        .and_then(|spec| engine::validate_spec(&spec))
+        .and_then(|spec| engine.refit(bottle, &spec));
+    if let Err(e) = given {
+        crate::log::say!(
+            "threads",
+            "bottle: {bottle} starts with the memory and nested virtualization it had ({e})"
+        );
+    }
 }
 
 /// Stop the thread's sidecar with its bottle, if it has one there: not one whose runner is off.
@@ -166,23 +237,35 @@ pub(super) fn running_sidecar(
             name = thread.name
         ));
     }
-    let (state, granted) = sidecar_state(engine, thread)?;
-    if state == State::Missing || !granted {
+    if !has_it(sidecar_state(engine, thread)?) {
         return Err(format!(
-            "thread {name}'s sidecar comes with its next bottle: pause and resume it \
-             (`bottle pause {name}`, then `bottle claude {name}`)",
+            "thread {name} is without its sidecar: `bottle sidecar add {name}` makes it",
             name = thread.name
         ));
     }
     Ok(thread.sidecar_bottle())
 }
 
-/// The thread, with `sidecar` (None: none) from its next bottle on; its spec checked first.
+/// When a change to its sidecar reaches a thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reaches {
+    /// It had none, and it's there.
+    Now,
+    /// It has none, and gets it as it's started.
+    Started,
+    /// It has one, or no bottle: as a change to the thread's own settings does.
+    AsItsOwn,
+}
+
+/// The thread, with `sidecar` (None: none), its spec checked first. A running thread without one gets
+/// it now. One that's there is never replaced, or deleted, while the thread has its bottle: it may be
+/// at work.
 pub fn set_sidecar(
+    engine: &Engine,
     repo: &Repo,
     thread: &Thread,
     sidecar: Option<Settings>,
-) -> Result<Thread, String> {
+) -> Result<(Thread, Reaches), String> {
     if thread.broker {
         return Err("the broker has no sidecar".into());
     }
@@ -193,10 +276,30 @@ pub fn set_sidecar(
         )?;
     }
     let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     let changed = Thread {
         sidecar,
         ..thread.clone()
     };
-    save(repo, &changed, Vec::new())?;
-    Ok(changed)
+    if changed != *thread {
+        save(repo, &changed, Vec::new())?;
+    }
+    if changed.sidecar.is_none() || has_it(sidecar_state(engine, &changed)?) {
+        return Ok((changed, Reaches::AsItsOwn));
+    }
+    let reaches = match state_of(engine, repo, &changed)? {
+        State::Running => {
+            bring_sidecar(engine, repo, &changed).map_err(|e| {
+                format!(
+                    "thread {name} goes on without its sidecar: {e}. What it's to have is kept, and \
+                     `bottle sidecar add {name}` tries again",
+                    name = changed.name
+                )
+            })?;
+            Reaches::Now
+        }
+        State::Stopped | State::Created => Reaches::Started,
+        _ => Reaches::AsItsOwn,
+    };
+    Ok((changed, reaches))
 }

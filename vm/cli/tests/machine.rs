@@ -311,8 +311,30 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     let other = other.display().to_string();
     let refused = f.cli(&["configure", "m2", "--network", &other]);
     assert!(!refused.status.success(), "running");
+    let config = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(machine.join("config.json")).unwrap()).unwrap()
+    };
+    let made = config();
+    let refused = f.cli(&["configure", "m2", "--mem", "3072"]);
+    assert!(!refused.status.success(), "running");
+    assert_eq!(config(), made);
     f.ok(&["stop", "m2"]);
     f.ok(&["configure", "m2", "--network", &other]);
+    assert_eq!(config(), made);
+    // Its memory, and whether it runs VMs, too: nothing else of it changes.
+    f.ok(&["configure", "m2", "--mem", "3072", "--nested"]);
+    let mut wanted = made.clone();
+    wanted["mem_mib"] = 3072.into();
+    wanted["nested"] = true.into();
+    assert_eq!(config(), wanted);
+    f.ok(&["configure", "m2", "--no-nested"]);
+    wanted.as_object_mut().unwrap().remove("nested");
+    assert_eq!(config(), wanted);
+    for bad in [&["--mem", "lots"][..], &["--mem", "0"], &["--mem"], &[]] {
+        let refused = f.cli(&[&["configure", "m2"], bad].concat());
+        assert!(!refused.status.success(), "{bad:?}");
+    }
+    assert_eq!(config(), wanted);
     // Stopped, it isn't started by what's only for one that's running.
     let refused = f.cli(&["exec", "m2", "--if-running", "--", "true"]);
     assert!(!refused.status.success());

@@ -341,6 +341,18 @@ pub fn configure(machine: &str, network: &Policy, cli: &Cli) -> Result<(), Strin
     Ok(())
 }
 
+/// Give a stopped machine `memory_mib` of memory, and have it run VMs of its own, or not.
+pub fn resize(machine: &str, memory_mib: u64, nested: bool, cli: &Cli) -> Result<(), String> {
+    let nested = if nested { "--nested" } else { "--no-nested" };
+    let mib = memory_mib.to_string();
+    run(
+        cli,
+        &strings(&["configure", machine, "--mem", &mib, nested]),
+        None,
+    )?;
+    Ok(())
+}
+
 fn policy_json(policy: &Policy) -> String {
     serde_json::to_string(policy).expect("a policy is JSON")
 }

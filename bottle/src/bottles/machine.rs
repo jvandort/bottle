@@ -8,6 +8,7 @@ use crate::machines::Exec;
 use crate::progress::step;
 use crate::services::{self, HOST_ADDRESS, Network};
 use crate::shell::quote as q;
+use crate::specs::Spec;
 use crate::{auth, builds, features, images};
 
 use super::bind::binding;
@@ -232,6 +233,53 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
     }
     known.started(name);
     Ok(bottle)
+}
+
+/// Where a bottle on `runner` is, as it's said of its spec.
+pub(super) fn place(runner: &str) -> String {
+    if runner == runners::LOCAL {
+        "this machine".to_string()
+    } else {
+        format!("runner {runner}")
+    }
+}
+
+/// Give the stopped bottle what `spec` says of what a machine can be given once it's made: its memory,
+/// and whether it runs VMs of its own. The rest of its spec is its image's, or its disk's, and stays.
+pub fn refit(name: &str, spec: &Spec) -> Result<(), String> {
+    let mut bottle = get(name)?;
+    let same = |b: &Bottle| b.spec.memory == spec.memory && b.spec.nested == spec.nested;
+    if same(&bottle) {
+        return Ok(());
+    }
+    let runner = runner_of(&bottle)?;
+    if runner.state(bottle.machine())? == Some(listing::State::Running) {
+        return Ok(());
+    }
+    let wanted = Spec {
+        memory: spec.memory.clone(),
+        nested: spec.nested,
+        ..bottle.spec.clone()
+    };
+    let wanted = wanted.canonical(Some(runner.memory_mib()?), &place(&bottle.runner))?;
+    runner.resize(
+        bottle.machine(),
+        memory_mib(Some(&wanted.memory))?,
+        wanted.nested,
+    )?;
+    bottle.spec = wanted;
+    save(&bottle, None)?;
+    crate::log::log!(
+        "bottles",
+        "{name}: has {} of memory now{}",
+        bottle.spec.memory,
+        if bottle.spec.nested {
+            ", and nested virtualization"
+        } else {
+            ""
+        }
+    );
+    Ok(())
 }
 
 /// Stop the bottle's machine, its disk kept, and have bottle serve let go of it until it's started

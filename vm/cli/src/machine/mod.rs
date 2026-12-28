@@ -10,7 +10,7 @@
 //!     bottle-vm status NAME [--json]
 //!     bottle-vm exec NAME [--if-running] [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
 //!     bottle-vm shell NAME
-//!     bottle-vm configure NAME --network FILE|-
+//!     bottle-vm configure NAME [--network FILE|-] [--mem MIB] [--nested|--no-nested]
 //!     bottle-vm delete NAME [-f]
 //!     bottle-vm ls [--json]
 //!     bottle-vm info --json
@@ -30,7 +30,7 @@
 //! machine's cores, unless --cpus says. With --nested, it can run VMs of its own. --user and --workdir are who and where `exec` runs a command unless it says;
 //! labels are its creator's, shown by `ls`. `shell` is a login shell, the user's own ($SHELL, as
 //! the agent sets it from /etc/passwd), in a terminal. `shell` and `exec` start a stopped machine
-//! that has its policy, but for an `exec` with --if-running, which fails instead. `configure` gives a stopped machine another policy. `info` is this
+//! that has its policy, but for an `exec` with --if-running, which fails instead. `configure` gives a stopped machine another policy, or other memory, or has it run VMs of its own or not. `info` is this
 //! machine's: its memory and cores, what machines here can have, and its $BOTTLE_VM_HOME.
 
 use commands::{configure, delete, exec, start, status};
@@ -58,7 +58,7 @@ pub use ls::all;
 
 pub const USAGE: &str = "create NAME [--disk DISK]... [OPTION]... [-- COMMAND [ARG]...] | start NAME [--net-direct] \
     | stop NAME | status NAME [--json] | exec NAME [--if-running] [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]... \
-    | shell NAME | configure NAME --network FILE|- | delete NAME [-f] | ls [--json] | info --json | cp SRC DST (either NAME:PATH)";
+    | shell NAME | configure NAME [--network FILE|-] [--mem MIB] [--nested|--no-nested] | delete NAME [-f] | ls [--json] | info --json | cp SRC DST (either NAME:PATH)";
 
 /// How long a stopped machine's VM gets to end, before it's killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);

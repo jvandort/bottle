@@ -310,21 +310,59 @@ pub fn give_up(name: &str, take: impl FnOnce(&Path) -> io::Result<()>) -> io::Re
     delete_now(name, false)
 }
 
-/// `configure NAME --network FILE|-`: a stopped machine's network policy, given again (its
-/// creator's, when what it was made with changes).
+/// `configure NAME [--network FILE|-] [--mem MIB] [--nested|--no-nested]`: what a stopped machine
+/// has from its next start: another network policy (its creator's, when what it was made with
+/// changes), other memory, or VMs of its own or not. What isn't given stays as it is.
 pub(super) fn configure(machine: &Machine, args: &[String]) -> io::Result<()> {
-    let network = match args {
-        [flag, network] if flag == "--network" => network,
-        _ => return Err(other("configure takes --network FILE|-")),
-    };
+    let (mut network, mut mem_mib, mut nested) = (None, None, None);
+    let mut given = args.iter();
+    while let Some(arg) = given.next() {
+        let mut value = || {
+            given
+                .next()
+                .ok_or_else(|| other(format!("{arg} needs a value")))
+        };
+        match arg.as_str() {
+            "--network" => network = Some(value()?),
+            "--mem" => {
+                let mib = value()?;
+                let parsed = mib.parse::<u32>().ok().filter(|mib| *mib > 0);
+                mem_mib = Some(parsed.ok_or_else(|| other(format!("--mem {mib}: not MiB")))?);
+            }
+            "--nested" => nested = Some(true),
+            "--no-nested" => nested = Some(false),
+            _ => return Err(other(format!("unknown option {arg}"))),
+        }
+    }
+    if args.is_empty() {
+        return Err(other(
+            "configure takes --network FILE|-, --mem MIB, --nested, or --no-nested",
+        ));
+    }
     machine.must_exist()?;
     if machine.running() {
         return Err(other(format!("{} is running: stop it first", machine.name)));
     }
-    let network = crate::boot::policy_given(network)?;
-    let staged = machine.dir.join(".network.json");
-    fs::write(&staged, serde_json::to_vec(&network)?)?;
-    fs::rename(staged, machine.network())
+    let network = network.map(|n| crate::boot::policy_given(n)).transpose()?;
+    // Each whole or not at all, whatever ends this.
+    let replace = |path: PathBuf, json: Vec<u8>| {
+        let staged = machine.dir.join(".configuring.json");
+        fs::write(&staged, json)?;
+        fs::rename(staged, path)
+    };
+    if mem_mib.is_some() || nested.is_some() {
+        let mut config = machine.config()?;
+        config.mem_mib = mem_mib.unwrap_or(config.mem_mib);
+        config.nested = nested.unwrap_or(config.nested);
+        replace(
+            machine.dir.join("config.json"),
+            serde_json::to_vec_pretty(&config)?,
+        )?;
+    }
+    match network {
+        Some(network) => replace(machine.network(), serde_json::to_vec(&network)?),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn status(machine: &Machine, args: &[String]) -> io::Result<()> {

@@ -922,12 +922,65 @@ fn a_feature_the_repo_gives_cant_be_taken_away() {
 }
 
 #[test]
+fn its_memory_and_nested_virtualization_come_as_its_started() {
+    let f = started();
+    let said = f.ok(&[
+        "configure",
+        "fix-it",
+        "--memory",
+        "3G",
+        "--nested-virtualization",
+    ]);
+    assert!(
+        said.contains("It comes as the thread's next started: `bottle stop fix-it`, then `bottle start fix-it`"),
+        "{said}"
+    );
+    assert_eq!(f.record("fix-it")["spec"]["memory"], "2G");
+    assert_eq!(f.machine("fix-it")["mem"], "2048");
+    f.ok(&["stop", "fix-it"]);
+    // One that can't be given it starts as it was.
+    let out = f.with(&["start", "fix-it"], &[("FAKE_CLI_FAIL", "resize")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("starts with the memory and nested virtualization it had"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(f.record("fix-it")["spec"]["memory"], "2G");
+    f.ok(&["stop", "fix-it"]);
+    let out = f.bottle(&["start", "fix-it"]);
+    assert_eq!(f.record("fix-it")["spec"]["memory"], "3G", "{}", out.stderr);
+    assert_eq!(f.record("fix-it")["spec"]["nested"], true);
+    assert_eq!(f.machine("fix-it")["mem"], "3072");
+    assert_eq!(f.machine("fix-it")["nested"], true);
+    // The same bottle, and given it once.
+    assert_eq!(f.calls("create").len(), 1);
+    let given = f.calls("configure").len();
+    f.ok(&["stop", "fix-it"]);
+    f.ok(&["start", "fix-it"]);
+    assert_eq!(f.calls("configure").len(), given);
+    // More than the machine has isn't in the way of starting it.
+    f.ok(&["configure", "fix-it", "--memory", "9999G"]);
+    f.ok(&["stop", "fix-it"]);
+    let out = f.bottle(&["start", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("memory 9999G is more than this machine has"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(f.machine("fix-it")["mem"], "3072");
+}
+
+#[test]
 fn a_change_to_a_thread_with_a_bottle_comes_with_its_next() {
     let f = started();
-    assert!(f.ok(&["configure", "fix-it", "--memory", "8G"]).contains(
+    assert!(f.ok(&["configure", "fix-it", "--disk", "100G"]).contains(
         "It comes with the thread's next bottle: `bottle pause fix-it`, then `bottle claude fix-it`"
     ));
-    assert_eq!(f.record("fix-it")["spec"]["memory"], "2G");
+    assert!(f.record("fix-it")["spec"]["disk"].is_null());
     // Nothing made.
     assert_eq!(f.calls("create").len(), 1);
 }

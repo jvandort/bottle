@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::advice::{advice, durable, sidecar as sidecar_advice};
+use crate::advice::{advice, durable};
 use crate::bottles::State;
 use crate::engine::{self, Engine, Order};
 use crate::git::git;
@@ -16,7 +16,7 @@ use crate::{broker, lanes, notes, runners, store};
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
 use super::others::{own, place, remember, with_added, with_others};
 use super::sessions::ensure_running;
-use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
+use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar, sidecar_told};
 use super::state::{state_of, states};
 use super::{
     Settings, Thread, WORKSPACE, directory, exists, is_name, lock, notes_dir, runner_of, save,
@@ -173,20 +173,15 @@ pub(super) fn make_bottle(
                 ));
             }
         }
-        Some(sidecar) => match make_sidecar(engine, repo, thread, &repos_) {
+        Some(_) => match make_sidecar(engine, repo, thread, &repos_) {
             // The thread is what's wanted: it goes on without, as when its sidecar doesn't start.
             Err(e) => crate::log::say!(
                 "threads",
-                "bottle: thread {name} goes on without its sidecar ({e}); it comes with the thread's next bottle: \
-                 pause and resume it (`bottle pause {name}`, then `bottle claude {name}`)",
+                "bottle: thread {name} goes on without its sidecar ({e}); `bottle sidecar add {name}` tries again",
                 name = thread.name
             ),
             Ok(()) => {
-                told = sidecar_advice(
-                    &sidecar.runner(repo, Which::Sidecar)?.unwrap_or_default(),
-                    &sidecar.spec(repo, Which::Sidecar)?,
-                    &thread.workspace,
-                );
+                told = sidecar_told(repo, thread)?;
                 sidecar_bottle = Some(thread.sidecar_bottle());
             }
         },

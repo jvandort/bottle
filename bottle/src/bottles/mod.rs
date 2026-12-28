@@ -39,8 +39,10 @@ mod machine;
 mod state;
 
 pub use bind::bindings;
-pub use create::{MountRequest, Needed, Order, create, tracks};
-pub use machine::{abandon, delete, ensure_running, exec_command, readopt, runner_of, start, stop};
+pub use create::{MountRequest, Needed, Order, create, join, tracks};
+pub use machine::{
+    abandon, delete, ensure_running, exec_command, readopt, refit, runner_of, start, stop,
+};
 pub use state::{Known, State, Status, status};
 
 mod record;

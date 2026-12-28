@@ -131,6 +131,19 @@ impl Engine {
         }
     }
 
+    /// Give a stopped bottle the memory and nested virtualization `spec` has (bottles::refit).
+    pub fn refit(&self, name: &str, spec: &Spec) -> Result<(), String> {
+        self.known.forget(name);
+        bottles::refit(name, spec)
+    }
+
+    /// Let a running bottle ssh to `sidecar`, made since it was (bottles::join).
+    pub fn join(&self, name: &str, sidecar: &str, context: &str) -> Result<(), String> {
+        bottles::join(&self.known, name, sidecar, context)?;
+        self.known.forget(name);
+        Ok(())
+    }
+
     /// Start a stopped bottle. On this terminal, as `new` is: starting can need a login.
     pub fn start(&self, name: &str) -> Result<(), String> {
         self.known.forget(name);

@@ -21,7 +21,7 @@
 //! every image is gone as the first build or create begins.
 //!
 //! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-runner would: create,
-//! configure, start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
+//! configure, resize (configure's memory), start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
 //! delete for one machine alone as create:NAME, delete:NAME); failures
 //! look like bottle-runner's, `bottle-vm: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
 //! $FAKE_CLI_SLOW_SECONDS (default 30), to be interrupted. An exec whose command has
@@ -261,6 +261,28 @@ pub fn main(args: Vec<String>) -> ExitCode {
             };
             machine["network"] = network;
             machine["configured"] = json!(machine["configured"].as_u64().unwrap_or(0) + 1);
+            state.save();
+            ExitCode::SUCCESS
+        }
+        [
+            "configure",
+            name,
+            "--mem",
+            mem,
+            nested @ ("--nested" | "--no-nested"),
+        ] => {
+            if failing("resize") {
+                return fail("resize failed");
+            }
+            let mut state = State::open();
+            let Some(machine) = state.machine(name) else {
+                return fail(&format!("no machine {name}"));
+            };
+            if machine["state"] == "running" {
+                return fail(&format!("{name} is running: stop it first"));
+            }
+            machine["mem"] = json!(mem);
+            machine["nested"] = json!(*nested == "--nested");
             state.save();
             ExitCode::SUCCESS
         }
