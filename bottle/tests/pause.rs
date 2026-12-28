@@ -1267,3 +1267,24 @@ fn deleting_a_paused_thread_reads_what_would_be_lost_from_the_snapshot() {
     // The notes, with nothing in them, with the rest.
     assert!(!f.thread_dir("fix-it").exists());
 }
+
+/// A snapshot runs commands in the bottle, which would start it.
+#[test]
+fn a_stopped_thread_isnt_snapshotted_until_its_started() {
+    let f = idling("0");
+    // Another's bottle, so bottle serve has one to answer and runs on.
+    f.ok(&["new", "other"]);
+    at_work(&f);
+    f.ok(&["stop", "fix-it"]);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(state(&f), "stopped");
+    // Nor once bottle serve's started again.
+    f.ok(&["serve", "stop"]);
+    harness::eventually("bottle serve gone", || !f.home.join("serve.sock").exists());
+    f.ok(&["serve", "start"]);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(state(&f), "stopped");
+    assert_eq!(taken(&f), None);
+    f.ok(&["start", "fix-it"]);
+    assert!(within(30, || taken(&f).is_some()), "no snapshot");
+}

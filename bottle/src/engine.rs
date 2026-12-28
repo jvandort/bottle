@@ -130,6 +130,11 @@ impl Engine {
         bottles::start(&self.known, name).map(|_| ())
     }
 
+    /// Stop a bottle, its disk kept (bottles::stop).
+    pub fn stop(&self, name: &str) -> Result<(), String> {
+        bottles::stop(&self.known, name)
+    }
+
     pub fn delete(&self, name: &str) -> Result<(), String> {
         bottles::delete(&self.known, name)
     }

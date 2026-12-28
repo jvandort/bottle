@@ -95,12 +95,19 @@ the same. A paused thread isn't resumed while one it has is missing, unless with
 it's back. A stopped one starts, and can be paused, though git can't read that
 repo's history in it until then.
 
-A thread is **running**; **stopped**, its VM stopped with the disk intact (a
-crash, a restart); **paused**, its bottle deleted and a snapshot kept; or
+A thread is **running**; **stopped**, its VM stopped with the disk intact
+(`bottle stop`, a crash, a restart); **paused**, its bottle deleted and a snapshot kept; or
 **missing**, its bottle gone with no snapshot, leaving only what's in its
 lane. A paused or missing thread can be **archived** (see Archiving).
 Attaching to a stopped thread starts it, and to a paused one resumes it
 in a new bottle. Either way only running processes are lost.
+
+`bottle stop` stops a thread's VM, and its sidecar's, to give back their memory
+for a while. Unlike a pause it's quick, asks the agent nothing, and keeps the
+whole disk, installed packages and build output too, but it takes no snapshot.
+bottle serve leaves a stopped thread alone, so no message or idle snapshot
+starts it. `bottle start` (or `resume`) brings a stopped or paused thread back
+without attaching to it, and Claude starts when you next attach.
 
 ## Notes
 
@@ -850,7 +857,7 @@ serves, in `~/.bottle/logs/serve.log` (`src/serve/`).
 
 bottle serve starts automatically when a command needs it, and when it starts it
 picks up the bottles there are. It stops itself once there's no bottle left to
-answer: when the last is deleted, or its thread paused. While it's stopped, a running bottle's
+answer: when the last is deleted, or its thread paused or stopped. While it's stopped, a running bottle's
 connections go on as its policy says, but for what it routes to bottle serve
 (its services, ssh, credentials' hosts), which is refused. A command that finds it running other code (another
 checkout's, or this one's before it changed) restarts it first, and says so.
@@ -864,6 +871,8 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle shell [THREAD] [--runner RUNNER] [--force]` | Attach to the thread's shell, starting the thread if it's new |
 | `bottle exec [-t] THREAD [--] COMMAND...` | Run one command in a thread's bottle, wherever it runs, and exit with its status |
 | `bottle cp SRC DST` | Copy into or out of a thread's bottle, wherever it runs: `THREAD:PATH`, or a path here |
+| `bottle stop [THREAD]` | Stop a thread's bottle, and its sidecar, keeping their disks |
+| `bottle start [THREAD] [--runner RUNNER] [--force]` (`resume`) | Start a stopped thread, or resume a paused one, without attaching to it |
 | `bottle pause [THREAD] [--force]` | Ask its agent to get ready, snapshot the thread, and delete its bottle (--force: without asking) |
 | `bottle` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |

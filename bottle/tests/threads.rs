@@ -1098,3 +1098,62 @@ fn a_home_in_a_newer_bottles_format_is_refused() {
         out.stderr
     );
 }
+
+// --- stop and start ----------------------------------------------------------------------------
+
+#[test]
+fn a_stop_keeps_the_bottle_and_a_start_brings_it_back_with_nothing_running() {
+    let f = started();
+    f.ok(&["claude", "fix-it"]);
+    let out = f.ok(&["stop", "fix-it"]);
+    assert!(
+        out.contains("Thread fix-it is stopped. Start it with: bottle start fix-it"),
+        "{out}"
+    );
+    assert_eq!(f.rows()["fix-it"][0], "stopped");
+    // Claude's hung up, to write its conversation out, before the machine stops.
+    assert!(
+        f.ran("fix-it")
+            .iter()
+            .any(|argv| argv[..2] == ["kill", "-HUP"])
+    );
+    assert_eq!(f.record("fix-it")["stopped"], true);
+    assert!(f.ok(&["stop", "fix-it"]).contains("is stopped already"));
+    assert_eq!(f.calls("stop").len(), 1);
+
+    let out = f.ok(&["start", "fix-it"]);
+    assert!(
+        out.contains("Thread fix-it is running. Work in it with"),
+        "{out}"
+    );
+    assert_eq!(f.rows()["fix-it"][0], "running");
+    assert_eq!(f.machine("fix-it")["sessions"], json!({}));
+    assert!(f.record("fix-it")["stopped"].is_null());
+    assert!(f.ok(&["resume", "fix-it"]).contains("is running already"));
+}
+
+#[test]
+fn a_start_resumes_a_paused_thread_which_a_stop_refuses() {
+    let f = started();
+    f.ok(&["pause", "fix-it"]);
+    let out = f.bottle(&["stop", "fix-it"]);
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr
+            .contains("thread fix-it is paused: it has no bottle to stop"),
+        "{}",
+        out.stderr
+    );
+    f.ok(&["resume", "fix-it"]);
+    assert_eq!(f.rows()["fix-it"][0], "running");
+    assert_eq!(f.machine("fix-it")["sessions"], json!({}));
+}
+
+#[test]
+fn a_start_that_fails_leaves_it_stopped() {
+    let mut f = started();
+    f.ok(&["stop", "fix-it"]);
+    f.set("FAKE_CLI_FAIL", "start");
+    assert_eq!(f.bottle(&["start", "fix-it"]).code, 1);
+    assert_eq!(f.record("fix-it")["stopped"], true);
+}

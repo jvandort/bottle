@@ -63,7 +63,8 @@ pub(super) fn binding(bottle: &Bottle) -> Result<Bind, String> {
 }
 
 /// What bottle serve is told of every ready bottle as it starts (daemon::Restore), to answer them
-/// before anyone else: wherever they run, but on a runner detached (turned off).
+/// before anyone else: wherever they run, but on a runner detached (turned off), or stopped by
+/// `bottle stop`.
 pub fn bindings() -> Result<Vec<Bind>, String> {
     let detached = runners::registered()?;
     Ok(load()?
@@ -71,7 +72,7 @@ pub fn bindings() -> Result<Vec<Bind>, String> {
         .filter(|bottle| {
             let off = bottle.runner != runners::LOCAL
                 && detached.get(&bottle.runner).copied().unwrap_or(false);
-            bottle.status == Made::Ready && !off
+            bottle.status == Made::Ready && !off && !bottle.stopped
         })
         .filter_map(|bottle| {
             binding(bottle)

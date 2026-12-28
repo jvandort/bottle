@@ -112,6 +112,25 @@ pub(super) fn start_sidecar(engine: &Engine, thread: &Thread) -> Result<(), Stri
     Ok(())
 }
 
+/// Stop the thread's sidecar with its bottle, if it has one there: not one whose runner is off.
+pub(super) fn stop_sidecar(engine: &Engine, thread: &Thread) -> Result<(), String> {
+    if thread.broker {
+        return Ok(());
+    }
+    // By its bottle, not the thread's settings: one taken away since is there until a pause.
+    let name = thread.sidecar_bottle();
+    let state = engine.status(std::slice::from_ref(&name))?[&name].state;
+    if matches!(state, State::Running | State::Stopped) {
+        engine.stop(&name).map_err(|e| {
+            format!(
+                "thread {} is stopped, but its sidecar isn't: {e}",
+                thread.name
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Replace bottle with a login shell in the thread's sidecar, at its first mount: only while the
 /// thread is running, which is what the sidecar is for. Nothing keeps it: closing the terminal ends
 /// it.

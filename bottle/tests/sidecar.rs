@@ -606,3 +606,14 @@ fn its_name_is_at_an_address_of_its_own_and_its_keys_are_exchanged() {
         format!("sidecar ssh-ed25519 HOSTKEY-OF-{}\n", s.sidecar)
     );
 }
+
+#[test]
+fn a_stop_stops_it_too_and_a_start_starts_it() {
+    let s = Sidecar::with_one();
+    s.f.ok(&["stop", "fix-it"]);
+    assert_eq!(s.state(), "stopped");
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["state"], "stopped");
+    s.f.ok(&["start", "fix-it"]);
+    assert_eq!(s.state(), "running");
+    assert_eq!(s.desktop.machine_named(&s.sidecar)["state"], "running");
+}

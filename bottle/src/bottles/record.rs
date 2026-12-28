@@ -173,6 +173,10 @@ pub struct Bottle {
     pub network_version: u32,
     /// When it was last used (touch): made, or attached to.
     pub last_active: f64,
+    /// Stopped by `bottle stop`, until it's started. bottle serve doesn't answer it meanwhile, as a
+    /// message or an idle snapshot runs a command in it, which would start it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 impl Bottle {

@@ -171,9 +171,14 @@ pub fn start(known: &Known, name: &str) -> Result<Bottle, String> {
 
 /// A running bottle, bottle serve answering it: one on a runner is bound again, whatever bottle serve
 /// has of it, since one that started while the runner was detached (a thread there taken over,
-/// say) didn't bind it; one here, bottle serve binds as it starts, if it had stopped.
-fn rebind(known: &Known, bottle: &Bottle) -> Result<(), String> {
-    if bottle.runner == runners::LOCAL {
+/// say) didn't bind it; one here, bottle serve binds as it starts, if it had stopped, unless
+/// `bottle stop` had it let go of (its machine since started some other way).
+fn rebind(known: &Known, bottle: &mut Bottle) -> Result<(), String> {
+    if bottle.stopped {
+        known.serve.bind(binding(bottle)?)?;
+        bottle.stopped = false;
+        save(bottle, None)
+    } else if bottle.runner == runners::LOCAL {
         known.serve.start().map(|_| ())
     } else {
         known.serve.bind(binding(bottle)?)
@@ -185,7 +190,7 @@ fn rebind(known: &Known, bottle: &Bottle) -> Result<(), String> {
 pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
     let mut bottle = get(name)?;
     if known.running(name) {
-        rebind(known, &bottle)?;
+        rebind(known, &mut bottle)?;
         return Ok(bottle);
     }
     if bottle.status != Made::Ready {
@@ -211,6 +216,10 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
         }
         start_machine(known, &bottle)?;
         crate::log::log!("bottles", "{}: started", bottle.name);
+        if bottle.stopped {
+            bottle.stopped = false;
+            save(&bottle, None)?;
+        }
         if given {
             // What's set up in it for its policy, again; one made with this policy has all it needs
             // on its disk, as bottle-vm's start alone would find it.
@@ -219,10 +228,41 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
             point_remotes(&bottle)?;
         }
     } else {
-        rebind(known, &bottle)?;
+        rebind(known, &mut bottle)?;
     }
     known.started(name);
     Ok(bottle)
+}
+
+/// Stop the bottle's machine, its disk kept, and have bottle serve let go of it until it's started
+/// (Bottle::stopped). One stopped already is let go of all the same.
+pub fn stop(known: &Known, name: &str) -> Result<(), String> {
+    let mut bottle = get(name)?;
+    let runner = runner_of(&bottle)?;
+    bottle.stopped = true;
+    save(&bottle, None)?;
+    known.forget(name);
+    let running =
+        || Ok::<_, String>(runner.state(bottle.machine())? == Some(listing::State::Running));
+    let stopped = known.serve.release(name).and_then(|()| {
+        if !running()? {
+            return Ok(());
+        }
+        match runner.stop(bottle.machine()) {
+            // One that had to be killed is said to have failed, and is stopped.
+            Err(e) if running()? => Err(e),
+            _ => Ok(()),
+        }
+    });
+    if let Err(e) = stopped {
+        // It runs on, answered as before.
+        bottle.stopped = false;
+        save(&bottle, None)?;
+        known.serve.bind(binding(&bottle)?)?;
+        return Err(format!("couldn't stop {name}: {e}"));
+    }
+    crate::log::log!("bottles", "{name}: stopped");
+    Ok(())
 }
 
 /// Fail loudly unless the running bottle provides everything bottle relies on (CONTRACT).

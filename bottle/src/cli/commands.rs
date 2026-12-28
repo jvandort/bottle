@@ -210,6 +210,36 @@ pub(super) fn command() -> Command {
         .subcommand(exec)
         .subcommand(cp)
         .subcommand(
+            Command::new("stop")
+                .about("stop a thread's bottle, keeping its disk")
+                .long_about(
+                    "Stop the VM of the thread's bottle, and its sidecar's, giving back their memory. Everything \
+                     on their disks is kept, installed packages and build output too; only running processes are \
+                     lost. Its agent isn't asked to get ready, and carries on with its conversation. No snapshot \
+                     is taken. It stays stopped until a command for it: `bottle start`, or one that starts it \
+                     first, as `bottle claude` does.",
+                )
+                .arg(thread_arg(true)),
+        )
+        .subcommand(
+            Command::new("start")
+                .visible_alias("resume")
+                .about("start a stopped thread or resume a paused one, without attaching")
+                .long_about(
+                    "Bring the thread to running without attaching to it: its bottle started, if it's stopped, or \
+                     resumed from its snapshot in a new one, if it's paused. Nothing runs in it, Claude included, \
+                     until `bottle claude` or `bottle shell`.",
+                )
+                .arg(thread_arg(true))
+                .arg(Arg::new("runner").long("runner").value_name("RUNNER").help(format!(
+                    "{RUNNER_HELP}; a paused thread resumes there, and one taken over (its runner off) goes there"
+                )))
+                .arg(Arg::new("force").long("force").action(ArgAction::SetTrue).help(
+                    "resume it even if another repo it works in isn't there: without that one, what the snapshot \
+                     has of it kept",
+                )),
+        )
+        .subcommand(
             Command::new("pause")
                 .about("snapshot a thread and delete its bottle")
                 .long_about(

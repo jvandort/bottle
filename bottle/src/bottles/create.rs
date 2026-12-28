@@ -134,6 +134,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         ssh: grants,
         network_version: 0,
         last_active: now,
+        stopped: false,
     };
     let repos: Vec<Repo> = planned.into_iter().map(|(_, r)| r).collect();
     let bring_up = |image: &str| bring_up(known, bottle.clone(), &repos, restored, image, owner);

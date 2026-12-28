@@ -1,4 +1,4 @@
-//! The thread commands: new, claude/shell, exec, cp, pause, notes, broker, rename, list, delete.
+//! The thread commands: new, claude/shell, exec, cp, stop, start, pause, notes, broker, rename, list, delete.
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -248,24 +248,68 @@ pub(super) fn attach(
 ) -> Outcome {
     let named = Named::of(matches)?;
     let repo = &named.repo;
-    let Some(mut thread) = thread_of(engine, matches, &named, command, true)? else {
+    let Some(thread) = thread_of(engine, matches, &named, command, true)? else {
         return Ok(0);
     };
+    let thread = placed(engine, matches, repo, thread)?;
     // Without another repo it works in, if that isn't there.
-    let force = flag(matches, "force");
-    // Its runner off, it's taken over, if it's agreed, onto the one asked for, else this machine.
-    let to = arg(matches, "runner").unwrap_or(crate::runners::LOCAL);
-    if let Some(taken) = offer_takeover(engine, repo, &thread, to, force)? {
-        match threads::attach(engine, repo, &taken, session, force)? {}
+    match threads::attach(engine, repo, &thread, session, flag(matches, "force"))? {}
+}
+
+/// `thread`, to be brought to running where the command says, if it does: taken over, if its runner's
+/// off and it's agreed, onto the one asked for, else this machine; else given the one asked for.
+fn placed(
+    engine: &Engine,
+    matches: &ArgMatches,
+    repo: &Repo,
+    thread: Thread,
+) -> Result<Thread, String> {
+    let runner = arg(matches, "runner");
+    let to = runner.unwrap_or(crate::runners::LOCAL);
+    if let Some(taken) = offer_takeover(engine, repo, &thread, to, flag(matches, "force"))? {
+        return Ok(taken);
     }
-    if let Some(runner) = arg(matches, "runner") {
-        let settings = Settings {
-            runner: Some(runner.into()),
-            ..thread.settings.clone()
-        };
-        thread = threads::set_settings(engine, repo, &thread, settings, &[])?;
-    }
-    match threads::attach(engine, repo, &thread, session, force)? {}
+    let Some(runner) = runner else {
+        return Ok(thread);
+    };
+    let settings = Settings {
+        runner: Some(runner.into()),
+        ..thread.settings.clone()
+    };
+    threads::set_settings(engine, repo, &thread, settings, &[])
+}
+
+/// `bottle start`: the thread brought to running, paused or stopped, with nothing attached to.
+pub(super) fn start_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "start", false)? else {
+        return Ok(0);
+    };
+    let thread = placed(engine, matches, &named.repo, thread)?;
+    let started = threads::start(engine, &named.repo, &thread, flag(matches, "force"))?;
+    println!(
+        "Thread {} is running{}. Work in it with: bottle claude {called}  (or bottle shell {called})",
+        thread.name,
+        if started { "" } else { " already" },
+        called = named.called(&thread.name)
+    );
+    Ok(0)
+}
+
+pub(super) fn stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let named = Named::of(matches)?;
+    let Some(thread) = thread_of(engine, matches, &named, "stop", false)? else {
+        return Ok(0);
+    };
+    crate::log::say!("threads", "Stopping thread {}...", thread.name);
+    let stopped = threads::stop(engine, &named.repo, &thread)?;
+    println!(
+        "Thread {} is stopped{}. Start it with: bottle start {}",
+        thread.name,
+        if stopped { "" } else { " already" },
+        named.called(&thread.name)
+    );
+    Ok(0)
 }
 
 /// `bottle claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this

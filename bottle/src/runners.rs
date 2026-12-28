@@ -193,6 +193,10 @@ impl Runner {
         machines::start(machine, &self.cli)
     }
 
+    pub fn stop(&self, machine: &str) -> Result<(), String> {
+        machines::stop(machine, &self.cli)
+    }
+
     pub fn delete(&self, machine: &str) -> Result<(), String> {
         machines::delete(machine, &self.cli)
     }

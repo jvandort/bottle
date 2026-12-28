@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! running   the bottle is up: attach to it
-//! stopped   the VM stopped, its disk intact (a crash, a restart, `bottle-runner stop`): start it, and the
+//! stopped   the VM stopped, its disk intact (`bottle stop`, a crash, a restart): start it, and the
 //!           work is all there
 //! paused    no bottle, and a snapshot of it (see snapshots.rs): attaching resumes it in a new
 //!           bottle, made from the repo's spec as it is now
@@ -59,7 +59,7 @@ pub use record::{
     repo_of, snapshot_size, snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
-pub use sessions::{attach, bring_up, copy, exec};
+pub use sessions::{attach, bring_up, copy, exec, start, stop};
 pub use sidecar::{set_sidecar, sidecar_shell};
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{clear_left, takeover, takeover_plan};

@@ -351,6 +351,12 @@ pub fn start(machine: &str, cli: &Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// Stop a running machine, its disk kept.
+pub fn stop(machine: &str, cli: &Cli) -> Result<(), String> {
+    run(cli, &strings(&["stop", machine]), None)?;
+    Ok(())
+}
+
 /// Delete a machine; a no-op if there's none.
 pub fn delete(machine: &str, cli: &Cli) -> Result<(), String> {
     if state(machine, cli)?.is_some() {

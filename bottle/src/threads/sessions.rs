@@ -11,7 +11,7 @@ use crate::repos::Repo;
 use super::CLAUDE;
 use super::lifecycle::{bottle_for, workdir};
 use super::pause::resume;
-use super::sidecar::start_sidecar;
+use super::sidecar::{start_sidecar, stop_sidecar};
 use super::state::state_of;
 use super::{TERM, Thread};
 
@@ -125,6 +125,42 @@ pub fn copy(
         (src_bottle.as_deref(), src.1),
         (dst_bottle.as_deref(), dst.1),
     )
+}
+
+/// Bring the thread to running, and nothing more: no session is started in it until something
+/// attaches, as in a new one. False if it was running already.
+pub fn start(engine: &Engine, repo: &Repo, thread: &Thread, force: bool) -> Result<bool, String> {
+    let was = state_of(engine, repo, thread)?;
+    register_lanes(repo, thread)?;
+    ensure_running(engine, repo, thread, force)?;
+    engine.touch(&thread.bottle)?;
+    Ok(was != State::Running)
+}
+
+/// Stop the thread's bottle, and its sidecar's, their disks kept: only what's running is lost. Its
+/// sessions are hung up first, so Claude has written its conversation out. Its agent isn't asked to
+/// get ready, as for a pause: it carries on with that conversation. Nothing starts it but a command
+/// for it. False if it was stopped already.
+pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
+    let name = &thread.name;
+    let state = state_of(engine, repo, thread)?;
+    match state {
+        State::Running => stop_sessions(engine, thread)?,
+        State::Stopped | State::Created => {}
+        State::Paused => {
+            return Err(format!("thread {name} is paused: it has no bottle to stop"));
+        }
+        _ => {
+            return Err(format!(
+                "thread {name}'s bottle, {}, is {state}, so it can't be stopped",
+                thread.bottle
+            ));
+        }
+    }
+    engine.stop(&thread.bottle)?;
+    stop_sidecar(engine, thread)?;
+    crate::log::log!("threads", "{name}: stopped");
+    Ok(state == State::Running)
 }
 
 /// Bring the thread to running, Claude started in its session, without attaching: what attaching
