@@ -47,7 +47,7 @@ mod sidecar;
 mod state;
 mod takeover;
 
-pub use archive::{archive, unarchive};
+pub use archive::{archive, archive_now, unarchive};
 pub use checkouts::{places, unchanged, working};
 pub use lifecycle::{
     Plan, YourLane, create, delete, delete_branch, delete_left_notes, drop_review, left_notes,

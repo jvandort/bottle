@@ -20,14 +20,33 @@ use super::checkouts::lanes;
 use super::lifecycle::now;
 use super::record::{Archived, Thread};
 use super::state::state_of;
-use super::{recorded, save};
+use super::{lock, recorded, save};
 
 /// Archive the thread, which must have no bottle.
 pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
+    let (_held, thread) = &lock::take(repo, thread, "archived")?;
+    put_away(engine, repo, thread)
+}
+
+/// As archive, but None if something else is being done to the thread, rather than wait for it.
+pub fn archive_now(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<Option<Thread>, String> {
+    let Some((_held, thread)) = &lock::try_take(repo, thread, "archived")? else {
+        return Ok(None);
+    };
+    put_away(engine, repo, thread).map(Some)
+}
+
+/// What archive does, the thread's lock held.
+fn put_away(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
     let name = &thread.name;
     if thread.broker {
         return Err("the broker can't be archived".into());
     }
+    engine.forget(std::slice::from_ref(&thread.bottle));
     let state = state_of(engine, repo, thread)?;
     if !matches!(state, State::Paused | State::Missing) {
         return Err(format!(
@@ -69,14 +88,18 @@ pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, 
 /// Unarchive the thread of the name: its remote back, and the upstreams of your branches that
 /// tracked it, those still there.
 pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
-    let Some(thread) = recorded(repo, name).filter(|t| t.archived.is_some()) else {
-        return Err(format!(
+    let none = || {
+        format!(
             "no archived thread named {} in {}",
             crate::quoted(name),
             repo.path.display()
-        ));
+        )
     };
-    let archived = thread.archived.clone().unwrap();
+    let thread = recorded(repo, name)
+        .filter(|t| t.archived.is_some())
+        .ok_or_else(none)?;
+    let (_held, thread) = lock::take(repo, &thread, "unarchived")?;
+    let archived = thread.archived.clone().ok_or_else(none)?;
     for (n, (path, lane)) in lanes(repo, &thread).into_iter().enumerate() {
         let tracked = match n {
             0 => Some(&archived.tracking),

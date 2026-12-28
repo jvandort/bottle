@@ -235,3 +235,50 @@ fn unarchiving_gives_back_its_remote_and_your_upstream() {
         out.stderr
     );
 }
+
+/// Archived while something else waits its turn, a thread is left alone by it; and archiving waits its
+/// own. The lock is held here as whatever's being done to the thread would.
+#[test]
+fn archiving_and_what_else_is_done_to_a_thread_take_turns() {
+    use std::io::Write;
+    let f = archived();
+    // Each save is a slot of its own.
+    let record = || {
+        harness::current_slot(&f.thread_dir("fix-it"))
+            .unwrap()
+            .join("thread.json")
+    };
+    let as_archived = std::fs::read(record()).unwrap();
+    f.ok(&["unarchive", "fix-it"]);
+    let as_paused = std::fs::read(record()).unwrap();
+    let held = |command: &[&str], meanwhile: &dyn Fn()| {
+        let lock = std::fs::File::create(f.thread_dir("fix-it").join("lock")).unwrap();
+        lock.lock().unwrap();
+        (&lock).write_all(b"changed").unwrap();
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| f.bottle(command));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            assert!(!run.is_finished());
+            meanwhile();
+            drop(lock);
+            run.join().unwrap()
+        })
+    };
+    let waited = "Thread fix-it is being changed: waiting for that to finish";
+    for command in ["start", "archive"] {
+        let out = held(&[command, "fix-it"], &|| {
+            std::fs::write(record(), &as_archived).unwrap()
+        });
+        assert_ne!(out.code, 0);
+        assert!(
+            out.stderr.contains(waited) && out.stderr.contains("thread fix-it is archived; "),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(std::fs::read(record()).unwrap(), as_archived);
+        std::fs::write(record(), &as_paused).unwrap();
+    }
+    let out = held(&["archive", "fix-it"], &|| ());
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(waited), "{}", out.stderr);
+}

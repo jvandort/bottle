@@ -73,6 +73,13 @@ pub(super) fn try_take(
         .map_err(failed)?;
     // Read with it held: deleted or renamed meanwhile, there's none.
     let now = recorded(repo, &thread.name).ok_or_else(gone)?;
+    // Archived meanwhile, only what was for an archived one goes on.
+    if now.archived.is_some() && thread.archived.is_none() {
+        return Err(format!(
+            "thread {name} is archived; `bottle unarchive {name}` brings it back",
+            name = thread.name
+        ));
+    }
     Ok(Some((Held { _file: file }, now)))
 }
 
