@@ -473,6 +473,8 @@ pub enum Action {
     /// A thread paused, as `bottle pause`; one that's paused or stopped resumed instead, Claude
     /// started in it, not attached to.
     Pause(Repo, String),
+    /// A running thread stopped, as `bottle stop`.
+    Stop(Repo, String),
 }
 
 /// What's in `view`. `current` is the repo `bottle` was run in, if any.
@@ -1782,7 +1784,10 @@ impl Menu {
                     _ => add("A", "archive", Action::Archive(repo(), name())),
                 }
                 match state {
-                    ThreadIs::Running => add("P", "pause", Action::Pause(repo(), name())),
+                    ThreadIs::Running => {
+                        add("P", "pause", Action::Pause(repo(), name()));
+                        add("S", "stop", Action::Stop(repo(), name()));
+                    }
                     ThreadIs::Down => add("P", "resume", Action::Pause(repo(), name())),
                     ThreadIs::Archived => {}
                 }
@@ -2488,14 +2493,14 @@ fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
 }
 
 /// Archive the thread if it's paused, as there's nothing to ask then: false if there is. The menu
-/// stays up meanwhile, or what the terminal had before it would flash by.
+/// stays up meanwhile, or what the terminal had before it would flash by. False too if something else
+/// is being done to it, as waiting for that is said.
 fn archive_paused(engine: &Engine, repo: &Repo, thread: &str) -> Result<bool, String> {
     let thread = threads::load(repo, thread)?;
     if threads::state_of(engine, repo, &thread)? != crate::bottles::State::Paused {
         return Ok(false);
     }
-    threads::archive(engine, repo, &thread)?;
-    Ok(true)
+    Ok(threads::archive_now(engine, repo, &thread)?.is_some())
 }
 
 /// Pause the thread, asking its agent to get ready, as `bottle pause` does; resume one that's
@@ -2513,6 +2518,15 @@ fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
         }
     });
     done.unwrap_or_else(shown)
+}
+
+/// Stop the thread, its disk kept, as `bottle stop` does: `P` resumes it.
+fn stop_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
+    println!();
+    crate::log::say!("threads", "Stopping thread {thread}...");
+    threads::load(repo, thread)
+        .and_then(|t| threads::stop(engine, repo, &t))
+        .map_or_else(shown, |_| format!("Stopped {thread}"))
 }
 
 /// The file shell.sh's function reads, once bottle's gone, for where to move your shell to.
@@ -2714,6 +2728,9 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 Action::Pause(repo, thread) => {
                     outside(&mut screen, || pause_or_resume(engine, &repo, &thread))
                         .map_err(failed)?
+                }
+                Action::Stop(repo, thread) => {
+                    outside(&mut screen, || stop_thread(engine, &repo, &thread)).map_err(failed)?
                 }
                 Action::ReviewBranch(place, branch) => {
                     return Ok(Some(Then::Review(Box::new(move || {
@@ -3935,8 +3952,12 @@ mod tests {
         assert_eq!(on(&mut m, 'P'), Action::Pause(bottle(), name("memory")));
         // Running, P pauses it; paused, it resumes it.
         assert!(drawn(&mut m, 120, 8)[6].contains("P pause"));
+        // S stops it, and there's nothing to stop of one that isn't running.
+        assert_eq!(on(&mut m, 'S'), Action::Stop(bottle(), name("memory")));
+        assert!(drawn(&mut m, 120, 8)[6].contains("S stop"));
         m.press(key(KeyCode::Char('j')));
         assert!(drawn(&mut m, 120, 8)[6].contains("P resume"));
+        assert_eq!(on(&mut m, 'S'), Action::Nothing);
         // An archived one's: D deletes it, A brings it back, and there's no P.
         m.press(key(KeyCode::Char('j')));
         assert_eq!(on(&mut m, 'D'), Action::DeleteThread(bottle(), name("old")));
@@ -3961,7 +3982,7 @@ mod tests {
         // Not on the way up, which is no thread.
         m.press(key(KeyCode::Char('g')));
         m.press(key(KeyCode::Char('g')));
-        for k in ['D', 'A', 'P'] {
+        for k in ['D', 'A', 'P', 'S'] {
             assert_eq!(on(&mut m, k), Action::Nothing);
         }
     }

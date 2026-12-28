@@ -774,7 +774,7 @@ fn r_renames_a_paused_thread_and_says_why_not_a_running_one() {
 }
 
 #[test]
-fn p_pauses_a_thread_and_resumes_it_a_archives_it_and_back_and_d_deletes_it() {
+fn p_pauses_a_thread_and_resumes_it_s_stops_it_a_archives_it_and_back_and_d_deletes_it() {
     let f = started();
     // Running: the thread is the last row. P pauses it.
     let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Paused", b"q")]);
@@ -784,6 +784,15 @@ fn p_pauses_a_thread_and_resumes_it_a_archives_it_and_back_and_d_deletes_it() {
     let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Resumed", b"q")]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(f.machine("fix-it")["state"], "running");
+    // S stops it, its bottle kept, and P resumes it from that too.
+    let id = f.record("fix-it")["id"].clone();
+    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GS"), (b"Stopped", b"q")]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(f.machine("fix-it")["state"], "stopped");
+    let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"GP"), (b"Resumed", b"q")]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(f.machine("fix-it")["state"], "running");
+    assert_eq!(f.record("fix-it")["id"], id);
     // A on a running one asks to pause it first.
     let (code, out) = f.on_terminal(
         &[],
