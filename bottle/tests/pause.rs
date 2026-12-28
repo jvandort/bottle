@@ -1288,3 +1288,35 @@ fn a_stopped_thread_isnt_snapshotted_until_its_started() {
     f.ok(&["start", "fix-it"]);
     assert!(within(30, || taken(&f).is_some()), "no snapshot");
 }
+
+/// The stand-in's machine stopped by nothing of bottle's, as a crash leaves it: bottle serve answers it
+/// still.
+#[test]
+fn a_crashed_bottle_isnt_started_for_an_idle_snapshot() {
+    let f = idling("0");
+    f.set_machine("fix-it", json!({"state": "stopped", "sessions": {}}));
+    at_work(&f);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(state(&f), "stopped");
+    assert_eq!(taken(&f), None);
+}
+
+/// A pause waits for the agent, and what's set meanwhile isn't put back as it was.
+#[test]
+fn a_setting_changed_while_the_agent_gets_ready_is_kept() {
+    let f = started();
+    std::thread::scope(|scope| {
+        let pausing = scope.spawn(|| {
+            f.with(
+                &["pause", "fix-it"],
+                &[("FAKE_CLI_EVENT", "one|two|three|four|five|snapshot")],
+            )
+        });
+        harness::eventually("asked", || !events(&f).is_empty());
+        f.ok(&["configure", "fix-it", "--memory", "3G"]);
+        let out = pausing.join().unwrap();
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    });
+    assert_eq!(state(&f), "paused");
+    assert_eq!(f.thread("fix-it")["settings"]["memory"], "3G");
+}

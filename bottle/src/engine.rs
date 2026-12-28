@@ -124,6 +124,13 @@ impl Engine {
             .collect())
     }
 
+    /// Each named bottle's status is out of date: something else may have changed it.
+    pub fn forget(&self, names: &[String]) {
+        for name in names {
+            self.known.forget(name);
+        }
+    }
+
     /// Start a stopped bottle. On this terminal, as `new` is: starting can need a login.
     pub fn start(&self, name: &str) -> Result<(), String> {
         self.known.forget(name);

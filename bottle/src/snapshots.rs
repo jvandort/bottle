@@ -173,12 +173,21 @@ done"#;
 
 /// Points the checkout at `path` at its bottle's objects and remotes' URLs, as bottle's status
 /// gives them. None: its objects were fetched, so they're all in the snapshot's .git.
+///
+/// One that was fetched and is mounted now has its own copy of what it can borrow, which every
+/// snapshot would keep. So it's repacked without that, once, as it has alternates from then on. What
+/// nothing refers to is kept (-k). It's as good a checkout without, so a failure is let be.
 pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String>) -> String {
     let alternates = format!("{}/.git/objects/info/alternates", q(path));
     let mut lines = vec![
         "set -e".to_string(),
         match objects {
-            Some(objects) => format!("echo {} > {alternates}", q(objects)),
+            Some(objects) => format!(
+                "owned=; [ -s {alternates} ] || owned=1; echo {} > {alternates}; \
+                 if [ -n \"$owned\" ]; then git -C {} repack -q -a -d -l -k || true; fi",
+                q(objects),
+                q(path)
+            ),
             // A snapshot of the checkout when it was mounted lacks what it borrowed.
             None => {
                 format!("borrowed=; if [ -e {alternates} ]; then rm {alternates}; borrowed=1; fi")
@@ -302,7 +311,7 @@ mod tests {
         )]);
         assert_eq!(
             repoint("/workspace", Some("/mnt/objects/workspace"), &urls),
-            "set -e\necho /mnt/objects/workspace > /workspace/.git/objects/info/alternates\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
+            "set -e\nowned=; [ -s /workspace/.git/objects/info/alternates ] || owned=1; echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates; if [ -n \"$owned\" ]; then git -C /workspace repack -q -a -d -l -k || true; fi\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
         );
         // Fetched, its objects are all its own; a snapshot from when it was mounted has them back.
         assert!(repoint("/repo-notes", None, &BTreeMap::new()).starts_with(
@@ -484,6 +493,79 @@ mod tests {
         assert!(!alternates.exists());
         assert!(git(&notes, &["fsck", "--connectivity-only"]).0);
         assert_eq!(git(&notes, &["log", "--format=%s"]).1.lines().count(), 2);
+    }
+
+    /// The repoint of a mounted checkout, run on one whose snapshot was taken fetched.
+    #[test]
+    fn a_checkout_that_was_fetched_keeps_only_what_it_cant_borrow_once_mounted() {
+        let _env = crate::tempdir::isolated();
+        let tmp = crate::tempdir::Dir::new();
+        let (host, there) = (tmp.path().join("host"), tmp.path().join("there"));
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=a", "-c", "user.email=a@x"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        crate::tempdir::repo(&host);
+        // Loose, what it has isn't dropped from a checkout of it.
+        git(&host, &["repack", "-q", "-a", "-d"]);
+        std::fs::create_dir(&there).unwrap();
+        git(&there, &["init", "-q", "-b", "main"]);
+        let url = format!("file://{}", host.display());
+        git(&there, &["fetch", "-q", &url, "main"]);
+        git(&there, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+        git(&there, &["commit", "-q", "--allow-empty", "-m", "its own"]);
+        // What only the index and a stash have, and what nothing has.
+        std::fs::write(there.join("stashed"), "stashed").unwrap();
+        git(&there, &["add", "stashed"]);
+        git(&there, &["stash", "-q"]);
+        std::fs::write(there.join("staged"), "staged").unwrap();
+        git(&there, &["add", "staged"]);
+        std::fs::write(there.join("loose"), "loose").unwrap();
+        let loose = git(&there, &["hash-object", "-w", "loose"]);
+        // Whether it has the object itself, borrowing nothing.
+        let alternates = there.join(".git/objects/info/alternates");
+        let has = |object: &str| {
+            let borrowed = std::fs::read(&alternates).ok();
+            let _ = std::fs::remove_file(&alternates);
+            let found = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&there)
+                .args(["cat-file", "-e", object])
+                .status()
+                .unwrap()
+                .success();
+            if let Some(borrowed) = borrowed {
+                std::fs::write(&alternates, borrowed).unwrap();
+            }
+            found
+        };
+        let theirs = git(&host, &["rev-parse", "main"]);
+        let ours = git(&there, &["rev-parse", "main"]);
+        assert!(has(&theirs) && has(&ours));
+        let objects = host.join(".git/objects");
+        let script = repoint(
+            &there.to_string_lossy(),
+            Some(&objects.to_string_lossy()),
+            &BTreeMap::new(),
+        );
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(ran.success(), "{script}");
+        assert!(!has(&theirs));
+        assert!(has(&ours) && has(&loose));
+        assert_eq!(git(&there, &["show", ":staged"]), "staged");
+        assert_eq!(git(&there, &["show", "stash@{0}:stashed"]), "stashed");
+        git(&there, &["fsck", "--connectivity-only"]);
     }
 
     #[test]

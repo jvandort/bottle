@@ -13,7 +13,7 @@ use super::lifecycle::{bottle_for, workdir};
 use super::pause::resume;
 use super::sidecar::{start_sidecar, stop_sidecar};
 use super::state::state_of;
-use super::{TERM, Thread};
+use super::{TERM, Thread, lock};
 
 /// What each session runs. Claude carries on with the thread's conversation if it has one, and
 /// runs the claude feature's channel, bottle-event, if the bottle has it, so events and other
@@ -142,6 +142,7 @@ pub fn start(engine: &Engine, repo: &Repo, thread: &Thread, force: bool) -> Resu
 /// get ready, as for a pause: it carries on with that conversation. Nothing starts it but a command
 /// for it. False if it was stopped already.
 pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
+    let (_held, thread) = &lock::take(repo, thread, "stopped")?;
     let name = &thread.name;
     let state = state_of(engine, repo, thread)?;
     match state {
@@ -215,8 +216,12 @@ pub(super) fn ensure_running(
     thread: &Thread,
     force: bool,
 ) -> Result<(), String> {
-    let state = state_of(engine, repo, thread)?;
-    match state {
+    if state_of(engine, repo, thread)? == State::Running {
+        return start_sidecar(engine, thread);
+    }
+    let (_held, thread) = &lock::take(repo, thread, "started")?;
+    engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
+    match state_of(engine, repo, thread)? {
         State::Paused => {
             crate::log::say!("threads", "Resuming thread {}...", thread.name);
             resume(engine, repo, thread, force)?;

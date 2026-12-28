@@ -21,7 +21,7 @@ use super::others::{moved_command, with_others};
 use super::sessions::{sh, stop_sessions};
 use super::sidecar::delete_sidecar;
 use super::state::state_of;
-use super::{Thread, directory, save, snapshot};
+use super::{Thread, directory, lock, save, snapshot};
 
 /// Lists a workspace's own branches and whether it has uncommitted changes, one per line,
 /// tab-separated so a name is never split.
@@ -44,6 +44,37 @@ changed=$(git status --porcelain) && [ -z \"$changed\" ] || printf '(uncommitted
 /// conversation out. Nothing is deleted until both archives are in the thread's slot and read back
 /// whole; if anything fails before that, the bottle is left as it is.
 pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result<(), String> {
+    ready(engine, repo, thread)?;
+    let quiet = super::snapshot_taken(repo, thread).is_some_and(|t| {
+        crate::activity::quiet_since(&thread.bottle, UNIX_EPOCH + Duration::from_secs_f64(t))
+    });
+    if ask && quiet {
+        crate::log::log!(
+            "threads",
+            "{}: its agent's done nothing since its last snapshot: not asked again",
+            thread.name
+        );
+    } else if ask {
+        interrupt(engine, repo, thread)?;
+    }
+    // Not held while its agent gets ready, which can take a while: so it's as it is now from here.
+    let (_held, thread) = &lock::take(repo, thread, "paused")?;
+    engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
+    ready(engine, repo, thread)?;
+    stop_sessions(engine, thread)?;
+    take(engine, repo, thread, Take::Whole)?;
+    // Snapshotted: the pause is made, and what's left of it is done, interrupted or not.
+    crate::interrupt::shielded(|| -> Result<(), String> {
+        engine.delete(&thread.bottle)?;
+        delete_sidecar(engine, thread)?;
+        Ok(())
+    })?;
+    crate::log::log!("threads", "{}: paused", thread.name);
+    Ok(())
+}
+
+/// The thread's bottle running, for a pause to snapshot; refused if it has none.
+fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     let state = state_of(engine, repo, thread)?;
     if state == State::Paused {
         return Err(format!(
@@ -61,27 +92,6 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
         say_gone(repo, thread);
         engine.start(&thread.bottle)?;
     }
-    let quiet = super::snapshot_taken(repo, thread).is_some_and(|t| {
-        crate::activity::quiet_since(&thread.bottle, UNIX_EPOCH + Duration::from_secs_f64(t))
-    });
-    if ask && quiet {
-        crate::log::log!(
-            "threads",
-            "{}: its agent's done nothing since its last snapshot: not asked again",
-            thread.name
-        );
-    } else if ask {
-        interrupt(engine, repo, thread)?;
-    }
-    stop_sessions(engine, thread)?;
-    take(engine, repo, thread, Take::Whole)?;
-    // Snapshotted: the pause is made, and what's left of it is done, interrupted or not.
-    crate::interrupt::shielded(|| -> Result<(), String> {
-        engine.delete(&thread.bottle)?;
-        delete_sidecar(engine, thread)?;
-        Ok(())
-    })?;
-    crate::log::log!("threads", "{}: paused", thread.name);
     Ok(())
 }
 
@@ -92,24 +102,70 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
 /// CPU and I/O priority, and leave out untracked files over MAX_UNTRACKED (Take::Light). Claude
 /// goes on running. Its archive is taken last, so whatever it writes as it finishes a turn has the
 /// most time to be written, and it's tried again if tar saw it change (archive_claude).
+///
+/// It's put off too while something else is being done to the thread, or if its bottle isn't running,
+/// as a command run in one that's stopped starts it. The thread's lock is held as the snapshot's taken,
+/// and only for each look at whether the bottle's busy, not between them.
 pub fn snapshot_idle(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
     check: bool,
 ) -> Result<bool, String> {
-    if check && is_busy(engine, thread)? {
-        crate::log::log!("threads", "{}: busy, its snapshot put off", thread.name);
-        return Ok(false);
+    let put_off = |why: &str| {
+        crate::log::log!("threads", "{}: {why}, its snapshot put off", thread.name);
+        Ok(false)
+    };
+    if check {
+        match is_busy(engine, repo, thread) {
+            Ok(false) => {}
+            Ok(true) => return put_off("busy"),
+            Err(Look::NotNow(why)) => return put_off(why),
+            Err(Look::Failed(e)) => return Err(e),
+        }
     }
+    let (_held, thread) = &match hold_running(engine, repo, thread) {
+        Ok(held) => held,
+        Err(Look::NotNow(why)) => return put_off(why),
+        Err(Look::Failed(e)) => return Err(e),
+    };
     take(engine, repo, thread, Take::Light)?;
     crate::log::log!("threads", "{}: snapshotted, idle", thread.name);
     Ok(true)
 }
 
+/// Why an idle snapshot can't look in the thread's bottle: not now, or it failed.
+enum Look {
+    NotNow(&'static str),
+    Failed(String),
+}
+
+impl From<String> for Look {
+    fn from(e: String) -> Look {
+        Look::Failed(e)
+    }
+}
+
+/// The thread's lock and the thread as it is, its bottle running, for an idle snapshot.
+fn hold_running(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<(lock::Held, Thread), Look> {
+    let Some((held, thread)) = lock::try_take(repo, thread, "snapshotted")? else {
+        return Err(Look::NotNow("something else is being done to it"));
+    };
+    engine.forget(std::slice::from_ref(&thread.bottle));
+    if state_of(engine, repo, &thread)? != State::Running {
+        return Err(Look::NotNow("not running"));
+    }
+    Ok((held, thread))
+}
+
 /// Whether the thread's bottle is busy (busy.rs), its /proc/stat read through exec.
-fn is_busy(engine: &Engine, thread: &Thread) -> Result<bool, String> {
-    let read = || -> Result<String, String> {
+fn is_busy(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, Look> {
+    let read = || -> Result<String, Look> {
+        let _held = hold_running(engine, repo, thread)?;
         let argv = ["cat".to_string(), "/proc/stat".to_string()];
         Ok(engine.run(&thread.bottle, &argv, None, true)?.stdout)
     };

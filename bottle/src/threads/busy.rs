@@ -67,10 +67,10 @@ pub fn hit(before: &str, after: &str) -> bool {
 }
 
 /// Whether the bottle is busy, read by `read` (its /proc/stat, now), `wait` between reads.
-pub fn busy(
-    mut read: impl FnMut() -> Result<String, String>,
+pub fn busy<E>(
+    mut read: impl FnMut() -> Result<String, E>,
     mut wait: impl FnMut(),
-) -> Result<bool, String> {
+) -> Result<bool, E> {
     let mut hits = Vec::new();
     let mut before = read()?;
     loop {
@@ -147,7 +147,7 @@ mod tests {
                     at = (at.0 + b, at.1 + i);
                 }
                 reads += 1;
-                Ok(stat(&[at, (0, 100 * reads as u64)]))
+                Ok::<_, String>(stat(&[at, (0, 100 * reads as u64)]))
             },
             || {},
         )

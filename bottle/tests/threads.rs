@@ -1157,3 +1157,34 @@ fn a_start_that_fails_leaves_it_stopped() {
     assert_eq!(f.bottle(&["start", "fix-it"]).code, 1);
     assert_eq!(f.record("fix-it")["stopped"], true);
 }
+
+/// One thing is done to a thread at a time, whoever does it. The lock is held here as bottle serve's
+/// idle snapshot would, for a while.
+#[test]
+fn a_stop_waits_for_whats_being_done_to_the_thread_and_says_what() {
+    let f = started();
+    let lock = std::fs::File::create(f.thread_dir("fix-it").join("lock")).unwrap();
+    lock.lock().unwrap();
+    std::io::Write::write_all(&mut &lock, b"snapshotted").unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stopping = scope.spawn(|| {
+            let out = f.bottle(&["stop", "fix-it"]);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            out
+        });
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(f.rows()["fix-it"][0], "running");
+        drop(lock);
+        let out = stopping.join().unwrap();
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(
+            out.stderr
+                .contains("Thread fix-it is being snapshotted: waiting for that to finish"),
+            "{}",
+            out.stderr
+        );
+    });
+    assert_eq!(f.rows()["fix-it"][0], "stopped");
+}

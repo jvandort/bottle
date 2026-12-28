@@ -19,7 +19,8 @@ use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar};
 use super::state::{state_of, states};
 use super::{
-    Settings, Thread, WORKSPACE, directory, exists, is_name, notes_dir, runner_of, save, taken,
+    Settings, Thread, WORKSPACE, directory, exists, is_name, lock, notes_dir, runner_of, save,
+    taken,
 };
 
 /// The paths of the mounts the thread's bottle has, as bottle has them -- a bottle made before this
@@ -291,6 +292,7 @@ pub fn set_settings(
             name = thread.name
         ));
     }
+    let (_held, thread) = &lock::take(repo, thread, "configured")?;
     let changed = Thread {
         settings,
         ..with_added(repo, thread, add)?
@@ -343,6 +345,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
             name = thread.name
         ));
     }
+    let (_held, thread) = &lock::take(repo, thread, "renamed")?;
     let to = Thread {
         name: new.into(),
         ..thread.clone()
@@ -368,6 +371,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 /// unless there's nothing in them: they stay where they are, for the menu to show among what
 /// deleted threads left, and a new thread of the same name finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+    let (_held, thread) = &lock::take(repo, thread, "deleted")?;
     if !matches!(
         state_of(engine, repo, thread)?,
         State::Missing | State::Paused

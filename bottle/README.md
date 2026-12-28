@@ -109,6 +109,11 @@ bottle serve leaves a stopped thread alone, so no message or idle snapshot
 starts it. `bottle start` (or `resume`) brings a stopped or paused thread back
 without attaching to it, and Claude starts when you next attach.
 
+One thing is done to a thread at a time. A command that would stop, start,
+pause, configure, rename, or delete it while bottle serve is taking its idle
+snapshot, or while another command is at work on it, says so and waits. Ctrl-C
+gives up.
+
 ## Notes
 
 Every thread has notes of its own: a repo its agent keeps at `/notes` in its

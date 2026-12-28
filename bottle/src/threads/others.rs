@@ -9,7 +9,7 @@ use crate::notes;
 use crate::repos::{self, OtherRepo, Repo};
 
 use super::record::{WorkRepo, every};
-use super::{Thread, WORKSPACE, save};
+use super::{Thread, WORKSPACE, lock, save};
 
 /// Where a thread has the repo called `name` from now on, with `taken` the paths it has already:
 /// `<root>/<name>`. A root that's a checkout itself, as WORKSPACE is for a thread from before, can't
@@ -205,6 +205,8 @@ pub fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, Str
         let mut changed = thread.clone();
         moved_to(&mut changed, others);
         if changed != thread {
+            let (_held, mut changed) = lock::take(repo, &thread, "configured")?;
+            moved_to(&mut changed, others);
             save(repo, &changed, Vec::new())?;
             moved.push(thread.name);
         }

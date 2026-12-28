@@ -38,6 +38,7 @@ mod archive;
 mod busy;
 mod checkouts;
 mod lifecycle;
+mod lock;
 mod others;
 mod pause;
 mod record;

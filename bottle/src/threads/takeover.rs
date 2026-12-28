@@ -77,6 +77,7 @@ pub fn takeover(
     to: &str,
     force: bool,
 ) -> Result<Thread, String> {
+    let (_held, thread) = &super::lock::take(repo, thread, "taken over")?;
     let old = engine.abandon(&thread.bottle)?;
     let about = json!({
         "repo": repo.path,
