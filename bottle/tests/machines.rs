@@ -236,6 +236,34 @@ fn its_workspace_starts_with_what_its_remotes_have() {
     f.ok(&["exec", "t", "--", "git", "-C", "/workspace/project", "fsck"]);
 }
 
+/// A bottle can't reach what a repo borrows, so it's refused until it has all its own objects.
+#[test]
+fn a_repo_that_borrows_objects_is_refused_and_told_how_to_have_its_own() {
+    let f = Bottle::new();
+    let lender = f.tmp.join("lender");
+    let (repo, lent) = (f.repo.to_str().unwrap(), lender.to_str().unwrap());
+    git_in(&f.tmp, &["clone", "-q", "--bare", repo, lent]);
+    let alternates = f.repo.join(".git/objects/info/alternates");
+    fs::write(&alternates, format!("{lent}/objects\n")).unwrap();
+    // It has none of its own that the lender has.
+    git_in(&f.repo, &["repack", "-q", "-a", "-d", "-l"]);
+    git_in(&f.repo, &["prune-packed"]);
+    let out = f.bottle(&["new", "t"]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("borrows objects"), "{}", out.stderr);
+    assert!(f.threads().is_empty());
+    // What it says to run does it, without the lender from then on.
+    let told = out.stderr.split('`').find(|c| c.contains("repack"));
+    let ran = std::process::Command::new("sh")
+        .args(["-c", told.unwrap()])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    fs::remove_dir_all(&lender).unwrap();
+    git_in(&f.repo, &["fsck"]);
+    f.ok(&["new", "t"]);
+}
+
 /// What's mounted may not be all of a repo that's shallow.
 #[test]
 fn a_shallow_repos_workspace_fetches() {

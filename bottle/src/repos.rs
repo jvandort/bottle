@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::git::{bottle_git, git};
+use crate::shell::quote as q;
 use crate::specs::Spec;
 use crate::store;
 use crate::threads::Settings;
@@ -508,6 +509,22 @@ pub fn objects_dir(repo: &Repo) -> Result<PathBuf, String> {
     let common = bottle_git(&["rev-parse", "--git-common-dir"], Some(&repo.path))?;
     let dir = repo.path.join(common);
     Ok(dir.canonicalize().unwrap_or(dir).join("objects"))
+}
+
+/// Refuses a repo that borrows objects from another (`git clone --shared` or `--reference`). It names
+/// where they are on this machine, which a bottle, given only the repo's own, can't reach.
+pub fn check_complete(repo: &Repo) -> Result<(), String> {
+    let borrows = objects_dir(repo)?.join("info/alternates");
+    if !borrows.exists() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} borrows objects from another repo, as `git clone --shared` and `--reference` have it do, and \
+         bottle needs a repo that has all its own. Copy them into it with `git -C {} repack -a -d && rm {}`",
+        repo.path.display(),
+        q(&repo.path.to_string_lossy()),
+        q(&borrows.to_string_lossy()),
+    ))
 }
 
 fn has_ref(repo: &Repo, r: &str) -> bool {

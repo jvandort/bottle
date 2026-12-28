@@ -73,6 +73,7 @@ fn added(
         let other = Repo::new(repos::name(&toplevel)?, toplevel);
         // A bottle couldn't check it out without a commit.
         repos::default_start(&other)?;
+        repos::check_complete(&other)?;
         // By where their objects are, as a linked worktree is the same repo.
         let objects = repos::objects_dir(&other)?;
         if objects == repos::objects_dir(repo)? {

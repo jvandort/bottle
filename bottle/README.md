@@ -759,7 +759,9 @@ never gives a thread's bottle permissions.
 Each of its repos is checked out at a path of its own, any absolute path
 (bottle's: the thread's repo at `/workspace/<repo>`, its notes at `/notes`). Its objects are mounted read-only, so nothing is
 cloned and the bottle can't change the repo except by pushing to a remote
-it's served; a small repo's, such as bottle's notes, are fetched instead, since
+it's served. So the repo has to have all its objects: one that borrows some from
+another (`git clone --shared` or `--reference`) is refused, and told how to copy
+them in. A small repo's objects, such as bottle's notes, are fetched instead, since
 each mount is one of the few devices a VM can have on x86_64. If a machine has no
 room for all the mounts asked for, the last of them are fetched as well. The first is its machine's workdir, where `bottle vm shell` and
 `bottle vm exec` start, and where an SSH login goes. What's checked out there is
@@ -776,7 +778,7 @@ sees is one of three views:
   the upstream's latest even if you haven't fetched. A new bottle starts with
   what your repo has, so it doesn't wait for that. If it mounts the repo's
   objects, it's given the refs of all its remotes and fetches nothing, unless
-  the repo is shallow or borrows objects itself.
+  the repo is shallow.
 - `heads`: your repo's own branches: how the agent sees what you've integrated.
 - `ns/NAMESPACE`: the refs in one [git namespace](https://git-scm.com/docs/gitnamespaces)
   of your repo, and nothing else.

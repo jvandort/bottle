@@ -237,6 +237,7 @@ pub(super) fn plan_mounts(requests: &[MountRequest]) -> Result<Vec<(Mount, Repo)
 fn plan_mount(request: &MountRequest) -> Result<(Mount, Repo), String> {
     let toplevel = repos::toplevel(&request.repo)?;
     let repo = Repo::new(repos::name(&toplevel)?, toplevel);
+    repos::check_complete(&repo)?;
     let start = start_at(&repo, request.checkout.as_deref())?;
     let served = request
         .remotes
@@ -539,14 +540,14 @@ pub fn tracks(path: &str, branch: Option<&str>, remote: Option<&str>) -> Option<
 
 /// What fetching each of `mount`'s remotes would give a checkout that borrows its repo's objects,
 /// as its packed-refs: their branches, and the tags. None if it has to fetch them, as the objects
-/// mounted may not be all of them: a shallow repo's, or one's that borrows some itself.
+/// mounted may not be all of them: a shallow repo's.
 ///
 /// A fetch of what's borrowed copies nothing, but git walks the history of every branch the checkout
 /// hasn't to see that it's all there: 2.8 seconds for gradle's origin, and 0.9 for your own.
 fn borrowed_refs(mount: &Mount) -> Result<Option<String>, String> {
     let repo = Repo::new("", &mount.repo);
     let objects = repos::objects_dir(&repo)?;
-    if objects.with_file_name("shallow").exists() || objects.join("info/alternates").exists() {
+    if objects.with_file_name("shallow").exists() {
         return Ok(None);
     }
     // Each remote's branches in the repo, and its tags.

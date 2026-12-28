@@ -269,6 +269,10 @@ fn one_that_cant_be_another_repo_is_refused_and_nothing_is_saved() {
     fs::create_dir(&empty).unwrap();
     git_in(&empty, &["init", "-q"]);
     refused(&["configure", &git_arg(&empty)], "has no commits");
+    let borrower = f.tmp.join("borrower");
+    let (from, to) = (tool.to_str().unwrap(), borrower.to_str().unwrap());
+    git_in(&f.tmp, &["clone", "-q", "--shared", from, to]);
+    refused(&["configure", &git_arg(&borrower)], "borrows objects");
     refused(&["configure", "--no-git", "app"], "(it has: tool)");
     // Nothing else asked for with it is saved either.
     refused(
