@@ -491,15 +491,20 @@ pub(super) fn resume(
             ) {
                 script = format!("{script}\n{tracking}");
             }
-            engine.run(&thread.bottle, &sh(script), None, true)?;
-            // Then what the archive left to the index, from those objects.
-            let rebuilt = step(&format!("Rebuilding {}'s index", mount.path), || {
-                engine.run(
-                    &thread.bottle,
-                    &sh(snapshots::rebuild(&mount.path)),
-                    None,
-                    true,
-                )
+            // Both in one step, shown: either may take a while in a big repo.
+            let rebuilt = step(&format!("Rebuilding {}", mount.path), || {
+                step(&format!("Pointing {} at its objects", mount.path), || {
+                    engine.run(&thread.bottle, &sh(script), None, true)
+                })?;
+                // Then what the archive left to the index, from those objects.
+                step(&format!("Rebuilding {}'s index", mount.path), || {
+                    engine.run(
+                        &thread.bottle,
+                        &sh(snapshots::rebuild(&mount.path)),
+                        None,
+                        true,
+                    )
+                })
             })?;
             crate::timing::inside(&rebuilt.stdout);
         }

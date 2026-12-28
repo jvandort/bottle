@@ -175,8 +175,8 @@ done"#;
 /// gives them. None: its objects were fetched, so they're all in the snapshot's .git.
 ///
 /// One that was fetched and is mounted now has its own copy of what it can borrow, which every
-/// snapshot would keep. So it's repacked without that, once, as it has alternates from then on. What
-/// nothing refers to is kept (-k). It's as good a checkout without, so a failure is let be. One
+/// snapshot would keep. So its packs are made again without that, once, as it has alternates from
+/// then on (slim). It's as good a checkout without, so a failure is let be. One
 /// fetched without its old files' contents has them all now, and is an ordinary checkout again (whole).
 pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String>) -> String {
     let alternates = format!("{}/.git/objects/info/alternates", q(path));
@@ -185,10 +185,10 @@ pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String
         match objects {
             Some(objects) => format!(
                 "owned=; [ -s {alternates} ] || owned=1; echo {} > {alternates}; \
-                 if [ -n \"$owned\" ]; then {whole}; git -C {p} repack -q -a -d -l -k || true; fi",
+                 if [ -n \"$owned\" ]; then {whole}; {slim}; fi",
                 q(objects),
-                p = q(path),
-                whole = whole(path)
+                whole = whole(path),
+                slim = slim(path, objects)
             ),
             // A snapshot of the checkout when it was mounted lacks what it borrowed.
             None => {
@@ -238,6 +238,37 @@ fn whole(path: &str) -> String {
         p = q(path)
     )
 }
+
+/// Makes the packs of the checkout at `path` again with only what `objects`, which it borrows, lacks,
+/// whether or not anything refers to it. Its own packs go only once every step before has worked.
+///
+/// `git repack -a -d -l -k` does it too, but walks the whole history, and looks for each object among
+/// the loose ones of `objects`, a file at a time over the mount: 80s for one with 2.7 million
+/// objects, where asking `objects` for them takes 2s.
+fn slim(path: &str, objects: &str) -> String {
+    format!("p={} o={}\n{SLIM}", q(path), q(objects))
+}
+
+const SLIM: &str = r#"( cd "$p/.git/objects/pack" && t=$(mktemp -d) || exit 0
+  trap 'rm -rf "$t"' EXIT
+  for i in pack-*.idx; do
+    [ -e "$i" ] || continue
+    echo "${i%.idx}" >> "$t/packs"
+    git show-index < "$i" > "$t/index" && cut -d' ' -f2 "$t/index" >> "$t/has" || exit 0
+  done
+  [ -s "$t/has" ] || exit 0
+  GIT_NO_REPLACE_OBJECTS=1 GIT_OBJECT_DIRECTORY=$o \
+    git cat-file --buffer --batch-check='%(objectname)' < "$t/has" > "$t/found" || exit 0
+  [ $(wc -l < "$t/found") = $(wc -l < "$t/has") ] || exit 0
+  sed -n 's/ missing$//p' "$t/found" > "$t/own"
+  made=$(git pack-objects -q --non-empty ./pack < "$t/own") || exit 0
+  [ -n "$made" ] || [ ! -s "$t/own" ] || exit 0
+  rm -f multi-pack-index*
+  while IFS= read -r k; do
+    [ "$k" = "pack-$made" ] || rm -f "$k".*
+  done < "$t/packs"
+  git prune-packed -q
+) || true"#;
 
 pub fn claude_out() -> String {
     let excludes: Vec<String> = CLAUDE_LEFT_OUT
@@ -324,7 +355,9 @@ mod tests {
         )]);
         assert_eq!(
             repoint("/workspace", Some("/mnt/objects/workspace"), &urls),
-            "set -e\nowned=; [ -s /workspace/.git/objects/info/alternates ] || owned=1; echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates; if [ -n \"$owned\" ]; then git -C /workspace config --name-only --get-regexp '^remote[.].*[.](promisor|partialclonefilter)$' | while IFS= read -r k; do git -C /workspace config --unset-all \"$k\" || true; done; rm -f /workspace/.git/objects/pack/*.promisor; git -C /workspace repack -q -a -d -l -k || true; fi\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
+            format!(
+                "set -e\nowned=; [ -s /workspace/.git/objects/info/alternates ] || owned=1; echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates; if [ -n \"$owned\" ]; then git -C /workspace config --name-only --get-regexp '^remote[.].*[.](promisor|partialclonefilter)$' | while IFS= read -r k; do git -C /workspace config --unset-all \"$k\" || true; done; rm -f /workspace/.git/objects/pack/*.promisor; p=/workspace o=/mnt/objects/workspace\n{SLIM}; fi\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
+            )
         );
         // Fetched, its objects are all its own; a snapshot from when it was mounted has them back.
         assert!(repoint("/repo-notes", None, &BTreeMap::new()).starts_with(
@@ -584,6 +617,9 @@ mod tests {
         };
         let theirs = git(&host, &["rev-parse", "main"]);
         let ours = git(&there, &["rev-parse", "main"]);
+        // Its own in a pack as well as loose.
+        git(&there, &["repack", "-q", "-d"]);
+        let late = git(&there, &["commit-tree", "-m", "late", "HEAD^{tree}"]);
         assert!(has(&theirs) && has(&ours));
         let objects = host.join(".git/objects");
         let script = repoint(
@@ -604,10 +640,84 @@ mod tests {
             !config.contains("promisor") && !config.contains("partial"),
             "{config}"
         );
-        assert!(has(&ours) && has(&loose));
+        assert!(has(&ours) && has(&loose) && has(&late));
         assert_eq!(git(&there, &["show", ":staged"]), "staged");
         assert_eq!(git(&there, &["show", "stash@{0}:stashed"]), "stashed");
         git(&there, &["fsck", "--connectivity-only"]);
+    }
+
+    #[test]
+    fn packs_are_kept_if_what_they_borrow_from_cant_be_asked_or_has_nothing_of_theirs() {
+        let tmp = crate::tempdir::Dir::new();
+        let (host, there) = (tmp.path().join("host"), tmp.path().join("there"));
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=a", "-c", "user.email=a@x"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        crate::tempdir::repo(&host);
+        crate::tempdir::repo(&there);
+        std::fs::write(there.join("file"), "its own").unwrap();
+        git(&there, &["add", "file"]);
+        git(&there, &["commit", "-q", "-m", "its own"]);
+        // Packed as slim packs it, so the pack it makes has the name of the one that's there.
+        let run = |script: &str, path: &str| {
+            let ran = std::process::Command::new("sh")
+                .args(["-c", script])
+                .env("PATH", path)
+                .status()
+                .unwrap();
+            assert!(ran.success(), "{script}");
+        };
+        let path = std::env::var("PATH").unwrap();
+        git(&there, &["repack", "-q", "-a", "-d"]);
+        let script = slim(
+            &there.to_string_lossy(),
+            &host.join(".git/objects").to_string_lossy(),
+        );
+        let borrows = there.join(".git/objects/info/alternates");
+        std::fs::write(
+            &borrows,
+            format!("{}\n", host.join(".git/objects").display()),
+        )
+        .unwrap();
+        for _ in 0..3 {
+            run(&script, &path);
+            git(&there, &["fsck", "--strict"]);
+            git(&there, &["cat-file", "-e", "HEAD:file"]);
+        }
+        // A git that fails at one of its steps, having said some of what it had to.
+        let real = String::from_utf8(
+            std::process::Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        for step in ["show-index", "cat-file", "pack-objects"] {
+            let bin = tmp.path().join(step);
+            std::fs::create_dir(&bin).unwrap();
+            let fake = bin.join("git");
+            std::fs::write(
+                &fake,
+                format!(
+                    "#!/bin/sh\n[ \"$1\" != {step} ] || exit 1\nexec {} \"$@\"\n",
+                    real.trim()
+                ),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            run(&script, &format!("{}:{path}", bin.display()));
+            git(&there, &["cat-file", "-e", "HEAD:file"]);
+            git(&there, &["fsck", "--strict"]);
+        }
     }
 
     #[test]
