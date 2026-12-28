@@ -102,12 +102,8 @@ pub(super) fn sidecar_told(repo: &Repo, thread: &Thread) -> Result<String, Strin
 /// fails. Its agent isn't told: ~/BOTTLE.md says so, to whatever reads it next.
 fn bring_sidecar(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     let (repos_, checkouts) = mounts(repo, thread)?;
-    let context = advice(
-        &thread.name,
-        &repo.name,
-        &checkouts,
-        &sidecar_told(repo, thread)?,
-    );
+    let told = sidecar_told(repo, thread)?;
+    let context = advice(&thread.name, &repo.name, &checkouts, &told);
     make_sidecar(engine, repo, thread, &repos_)?;
     engine
         .join(&thread.bottle, &thread.sidecar_bottle(), &context)
@@ -121,7 +117,7 @@ fn bring_sidecar(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), St
 
 /// Whether the thread's bottle has its sidecar, whatever that one's state: neither it going on
 /// without, nor the sidecar gone.
-fn has_it((state, granted): (State, bool)) -> bool {
+pub(super) fn has_it((state, granted): (State, bool)) -> bool {
     state != State::Missing && granted
 }
 

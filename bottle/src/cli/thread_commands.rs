@@ -276,7 +276,7 @@ fn placed(
         runner: Some(runner.into()),
         ..thread.settings.clone()
     };
-    threads::set_settings(engine, repo, &thread, settings, &[])
+    threads::set_settings(engine, repo, &thread, settings, &[]).map(|(thread, _)| thread)
 }
 
 /// `bottle start`: the thread brought to running, paused or stopped, with nothing attached to.

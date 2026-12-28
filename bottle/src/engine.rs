@@ -144,6 +144,18 @@ impl Engine {
         Ok(())
     }
 
+    /// Give a running bottle more repos (bottles::add_mounts).
+    pub fn add_mounts(
+        &self,
+        name: &str,
+        mounts: &[Mount],
+        blobless: impl Fn(&str) -> bool,
+        context: &str,
+    ) -> Result<(), String> {
+        self.known.forget(name);
+        bottles::add_mounts(&self.known, name, mounts, blobless, context)
+    }
+
     /// Start a stopped bottle. On this terminal, as `new` is: starting can need a login.
     pub fn start(&self, name: &str) -> Result<(), String> {
         self.known.forget(name);

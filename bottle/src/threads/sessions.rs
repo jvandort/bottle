@@ -10,6 +10,7 @@ use crate::repos::{Repo, Which};
 
 use super::CLAUDE;
 use super::lifecycle::{bottle_for, workdir};
+use super::others::bring_repos;
 use super::pause::resume;
 use super::sidecar::{refit, start_sidecar, stop_sidecar};
 use super::state::state_of;
@@ -246,6 +247,25 @@ pub(super) fn ensure_running(
             engine.start(&thread.bottle)?
         }
     }
+    // What it was given while it was stopped, before a sidecar is made with its repos.
+    let given;
+    let thread = if was != State::Paused && !thread.coming.is_empty() {
+        match bring_repos(engine, repo, thread) {
+            Ok((now, _)) => given = now,
+            Err(e) => {
+                crate::interrupt::check()?;
+                crate::log::say!(
+                    "threads",
+                    "bottle: thread {} goes on without the other repo it was given ({e}); it comes with its next bottle",
+                    thread.name
+                );
+                given = thread.clone();
+            }
+        }
+        &given
+    } else {
+        thread
+    };
     // A resume has made it already, or said why not.
     let bring = matches!(was, State::Stopped | State::Created);
     start_sidecar(engine, repo, thread, bring)

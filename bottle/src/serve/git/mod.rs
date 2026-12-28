@@ -167,7 +167,7 @@ fn answer(
         }
         if remote.fetch == UPSTREAM {
             match write_view(git_dir, &default_view_dir(git_dir)) {
-                Ok(view) => http_backend(&view, path_info, head, query, body, None, &[], &[]),
+                Ok(view) => http_backend(&view, path_info, head, query, body, None, &FETCH, &[]),
                 Err(e) => {
                     log!(
                         "bottle.egress",
@@ -185,7 +185,7 @@ fn answer(
                 query,
                 body,
                 remote.fetch_namespace(),
-                &[],
+                &FETCH,
                 &[],
             )
         }
@@ -203,6 +203,10 @@ fn answer(
     relay_cgi(&out, writer);
     if push { "pushed".into() } else { "ok".into() }
 }
+
+/// git's config for a fetch: one may leave out what it doesn't need yet, as a repo given to a running
+/// thread does (bottles::Mount::blobless), and ask for it later.
+const FETCH: [(&str, &str); 1] = [("uploadpack.allowFilter", "true")];
 
 /// A push into `remote`'s namespace of the hub at `git_dir`, under bottle's rules, its branches
 /// following.

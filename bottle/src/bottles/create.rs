@@ -465,7 +465,9 @@ pub(super) fn run_machine(
     } else {
         "Checking out its repos"
     };
-    step(checking_out, || init_mounts(&bottle, restored, &refs))?;
+    step(checking_out, || {
+        init_mounts(&bottle, &bottle.mounts, restored, &refs)
+    })?;
     for grant in &bottle.ssh {
         step("Letting it into its sidecar", || {
             let_in(known, &bottle, grant)
@@ -501,6 +503,58 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
         return Err(e);
     }
     crate::log::log!("bottles", "{name}: may ssh to {sidecar}");
+    Ok(())
+}
+
+/// Give the running bottle more repos, fetched without old files' contents if they're worked in
+/// (`blobless`), as a machine's mounts are its for good. `context` is its creator's for ~/BOTTLE.md from
+/// now on. It's as it was if that fails.
+pub fn add_mounts(
+    known: &Known,
+    name: &str,
+    requests: &[MountRequest],
+    blobless: impl Fn(&str) -> bool,
+    context: &str,
+) -> Result<(), String> {
+    let before = super::get(name)?;
+    let mut mounts: Vec<Mount> = plan_mounts(requests)?.into_iter().map(|(m, _)| m).collect();
+    for mount in &mut mounts {
+        mount.objects = None;
+        mount.blobless = blobless(&mount.path);
+    }
+    let paths: Vec<String> = mounts.iter().map(|m| q(&m.path)).collect();
+    let paths = paths.join(" ");
+    // The agent can have put something there itself, which isn't to be written over, or deleted.
+    let taken = in_bottle(
+        &before,
+        &sh(&format!(
+            "for p in {paths}; do [ -z \"$(ls -A \"$p\" 2>/dev/null)\" ] || echo \"$p\"; done"
+        )),
+    )?;
+    if !taken.is_empty() {
+        return Err(format!(
+            "there's something in the bottle already at {}",
+            taken.lines().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let mut bottle = before.clone();
+    bottle.mounts.extend(mounts.iter().cloned());
+    bottle.context = context.into();
+    let added = step("Fetching its repos", || {
+        save(&bottle, None)?;
+        known.serve.bind(binding(&bottle)?)?;
+        init_mounts(&bottle, &mounts, &[], &BTreeMap::new())
+    });
+    if let Err(e) = added {
+        crate::interrupt::shielded(|| {
+            save(&before, None)?;
+            known.serve.bind(binding(&before)?)?;
+            exec_setting_up(&before, &sh(&format!("rm -rf {paths}")), "root").map(|_| ())
+        })
+        .map_err(|undo| format!("{e}; putting {name} back also failed: {undo}"))?;
+        return Err(e);
+    }
+    crate::log::log!("bottles", "{name}: given {paths}");
     Ok(())
 }
 
@@ -638,10 +692,11 @@ fn borrowed_refs(mount: &Mount) -> Result<Option<String>, String> {
 /// others fetch.
 pub(super) fn init_mounts(
     bottle: &Bottle,
+    mounts: &[Mount],
     restored: &[String],
     refs: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let paths: Vec<String> = bottle.mounts.iter().map(|m| q(&m.path)).collect();
+    let paths: Vec<String> = mounts.iter().map(|m| q(&m.path)).collect();
     let paths = paths.join(" ");
     if !paths.is_empty() {
         exec_setting_up(
@@ -655,7 +710,7 @@ pub(super) fn init_mounts(
     let at = |what: &str, path: &str| format!("at {}", q(&format!("{what} {path}")));
     // The script's stdin: the refs of each that needn't fetch, one after another.
     let mut input = String::new();
-    for mount in &bottle.mounts {
+    for mount in mounts {
         script.push(format!(
             "git config --global --add safe.directory {}",
             q(&mount.path)
@@ -663,8 +718,7 @@ pub(super) fn init_mounts(
     }
     // Each that fetches is on its own, at once, the others checked out meanwhile: their stdin is the
     // script's, which what's in the background hasn't.
-    let (fetching, borrowing): (Vec<&Mount>, Vec<&Mount>) = bottle
-        .mounts
+    let (fetching, borrowing): (Vec<&Mount>, Vec<&Mount>) = mounts
         .iter()
         .filter(|m| !restored.contains(&m.path))
         .partition(|m| m.objects.is_none());
@@ -701,7 +755,13 @@ pub(super) fn init_mounts(
             script.extend(checkout.clone());
             script.push(at("checking out", &mount.path));
         }
-        let names: Vec<&str> = mount.remotes.iter().map(|r| r.name.as_str()).collect();
+        // What's left out is asked of the remotes in this order. All have it, and the user's own
+        // branches are served without fetching the upstream first.
+        let mut remotes: Vec<&Remote> = mount.remotes.iter().collect();
+        if mount.blobless {
+            remotes.sort_by_key(|r| r.fetch != HEADS);
+        }
+        let names: Vec<&str> = remotes.iter().map(|r| r.name.as_str()).collect();
         for name in &names {
             script.push(format!(
                 "git -C {path} remote add {name} {}",
@@ -713,7 +773,7 @@ pub(super) fn init_mounts(
                 "git -C {path} config checkout.defaultRemote {ORIGIN}"
             ));
         }
-        let fetched: &[Remote] = match refs.get(&mount.path) {
+        let fetched: &[&Remote] = match refs.get(&mount.path) {
             Some(packed) => {
                 script.push(format!(
                     "head -c {} > {path}/.git/packed-refs",
@@ -723,7 +783,7 @@ pub(super) fn init_mounts(
                 input.push_str(packed);
                 &[]
             }
-            None => &mount.remotes,
+            None => &remotes,
         };
         // One at a time, as --multiple would, so each is timed. Your repo's upstream as your repo has
         // it: any later fetch has your repo fetch first, which a new bottle needn't wait for.
@@ -737,7 +797,12 @@ pub(super) fn init_mounts(
             } else {
                 String::new()
             };
-            script.push(format!("git -C {path}{how} fetch -q {name}"));
+            let filter = if mount.blobless {
+                " --filter=blob:none"
+            } else {
+                ""
+            };
+            script.push(format!("git -C {path}{how} fetch -q{filter} {name}"));
             script.push(at(&format!("fetching {name} in"), &mount.path));
         }
         if mount.objects.is_none() {

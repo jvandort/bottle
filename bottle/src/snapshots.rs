@@ -176,7 +176,8 @@ done"#;
 ///
 /// One that was fetched and is mounted now has its own copy of what it can borrow, which every
 /// snapshot would keep. So it's repacked without that, once, as it has alternates from then on. What
-/// nothing refers to is kept (-k). It's as good a checkout without, so a failure is let be.
+/// nothing refers to is kept (-k). It's as good a checkout without, so a failure is let be. One
+/// fetched without its old files' contents has them all now, and is an ordinary checkout again (whole).
 pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String>) -> String {
     let alternates = format!("{}/.git/objects/info/alternates", q(path));
     let mut lines = vec![
@@ -184,9 +185,10 @@ pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String
         match objects {
             Some(objects) => format!(
                 "owned=; [ -s {alternates} ] || owned=1; echo {} > {alternates}; \
-                 if [ -n \"$owned\" ]; then git -C {} repack -q -a -d -l -k || true; fi",
+                 if [ -n \"$owned\" ]; then {whole}; git -C {p} repack -q -a -d -l -k || true; fi",
                 q(objects),
-                q(path)
+                p = q(path),
+                whole = whole(path)
             ),
             // A snapshot of the checkout when it was mounted lacks what it borrowed.
             None => {
@@ -224,6 +226,17 @@ pub fn repoint(path: &str, objects: Option<&str>, urls: &BTreeMap<String, String
         ));
     }
     lines.join("\n")
+}
+
+/// Has git take the checkout at `path` for a whole one, which has all its objects or borrows them, not
+/// one that leaves some out and asks its remotes for them.
+fn whole(path: &str) -> String {
+    format!(
+        "git -C {p} config --name-only --get-regexp '^remote[.].*[.](promisor|partialclonefilter)$' | \
+         while IFS= read -r k; do git -C {p} config --unset-all \"$k\" || true; done; \
+         rm -f {p}/.git/objects/pack/*.promisor",
+        p = q(path)
+    )
 }
 
 pub fn claude_out() -> String {
@@ -311,7 +324,7 @@ mod tests {
         )]);
         assert_eq!(
             repoint("/workspace", Some("/mnt/objects/workspace"), &urls),
-            "set -e\nowned=; [ -s /workspace/.git/objects/info/alternates ] || owned=1; echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates; if [ -n \"$owned\" ]; then git -C /workspace repack -q -a -d -l -k || true; fi\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
+            "set -e\nowned=; [ -s /workspace/.git/objects/info/alternates ] || owned=1; echo /mnt/objects/workspace > /workspace/.git/objects/info/alternates; if [ -n \"$owned\" ]; then git -C /workspace config --name-only --get-regexp '^remote[.].*[.](promisor|partialclonefilter)$' | while IFS= read -r k; do git -C /workspace config --unset-all \"$k\" || true; done; rm -f /workspace/.git/objects/pack/*.promisor; git -C /workspace repack -q -a -d -l -k || true; fi\ngit -C /workspace remote set-url origin http://git.bottle.internal/workspace/origin 2>/dev/null || git -C /workspace remote add origin http://git.bottle.internal/workspace/origin"
         );
         // Fetched, its objects are all its own; a snapshot from when it was mounted has them back.
         assert!(repoint("/repo-notes", None, &BTreeMap::new()).starts_with(
@@ -498,6 +511,16 @@ mod tests {
     /// The repoint of a mounted checkout, run on one whose snapshot was taken fetched.
     #[test]
     fn a_checkout_that_was_fetched_keeps_only_what_it_cant_borrow_once_mounted() {
+        once_mounted(&[]);
+    }
+
+    #[test]
+    fn so_does_one_fetched_without_its_old_files_contents_and_it_has_them_then() {
+        once_mounted(&["--filter=blob:none"]);
+    }
+
+    /// A checkout fetched `how`, mounted.
+    fn once_mounted(how: &[&str]) {
         let _env = crate::tempdir::isolated();
         let tmp = crate::tempdir::Dir::new();
         let (host, there) = (tmp.path().join("host"), tmp.path().join("there"));
@@ -513,13 +536,26 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         crate::tempdir::repo(&host);
+        std::fs::write(host.join("file"), "old").unwrap();
+        git(&host, &["add", "file"]);
+        git(&host, &["commit", "-q", "-m", "old"]);
+        let old = git(&host, &["rev-parse", "HEAD:file"]);
+        std::fs::write(host.join("file"), "new").unwrap();
+        git(&host, &["commit", "-q", "-a", "-m", "new"]);
+        git(&host, &["config", "uploadpack.allowFilter", "true"]);
         // Loose, what it has isn't dropped from a checkout of it.
         git(&host, &["repack", "-q", "-a", "-d"]);
         std::fs::create_dir(&there).unwrap();
         git(&there, &["init", "-q", "-b", "main"]);
         let url = format!("file://{}", host.display());
-        git(&there, &["fetch", "-q", &url, "main"]);
-        git(&there, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+        git(&there, &["remote", "add", "host", &url]);
+        git(&there, &[&["fetch", "-q"], how, &["host"]].concat());
+        git(&there, &["reset", "-q", "--hard", "host/main"]);
+        let left_out = git(
+            &there,
+            &["rev-list", "--objects", "--all", "--missing=print"],
+        );
+        assert_eq!(left_out.contains(&format!("?{old}")), !how.is_empty());
         git(&there, &["commit", "-q", "--allow-empty", "-m", "its own"]);
         // What only the index and a stash have, and what nothing has.
         std::fs::write(there.join("stashed"), "stashed").unwrap();
@@ -562,6 +598,12 @@ mod tests {
             .unwrap();
         assert!(ran.success(), "{script}");
         assert!(!has(&theirs));
+        assert_eq!(git(&there, &["cat-file", "-p", &old]), "old");
+        let config = std::fs::read_to_string(there.join(".git/config")).unwrap();
+        assert!(
+            !config.contains("promisor") && !config.contains("partial"),
+            "{config}"
+        );
         assert!(has(&ours) && has(&loose));
         assert_eq!(git(&there, &["show", ":staged"]), "staged");
         assert_eq!(git(&there, &["show", "stash@{0}:stashed"]), "stashed");

@@ -86,7 +86,13 @@ It goes one way: the other repo's own threads don't
 get this one.
 
 A new thread has them from the start, and one there already gets them with its
-next bottle, a paused one as it resumes. A thread keeps each repo it's had, even
+next bottle, a paused one as it resumes. One given to a running thread alone, by
+its name, is there at once, and to a stopped one as it's started. It's fetched
+rather than mounted then: all its history, without old files' contents, which
+git fetches as it needs them. Each snapshot has a copy of that until the thread
+is paused and resumed, which mounts it. A feature of the repo's own comes then
+too. The agent isn't told, so tell it if it should know. Its `~/BOTTLE.md` says
+so from then on. A sidecar gets the repo when it's next made. A thread keeps each repo it's had, even
 once that's taken away from the settings, and one can't be taken from a thread,
 so `--no-git` is refused with one. If one has moved, `--git` with where it is
 now tells every thread that has it, or the thread given, as long as its name is

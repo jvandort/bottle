@@ -53,7 +53,7 @@ pub use lifecycle::{
     Plan, YourLane, create, delete, delete_branch, delete_left_notes, drop_review, left_notes,
     rename, set_settings, unmerged,
 };
-pub use others::{others_changed, save_others};
+pub use others::{Given, others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
     Settings, Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_other_repos,

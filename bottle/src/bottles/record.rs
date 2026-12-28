@@ -99,6 +99,10 @@ pub struct Mount {
     /// fetched over its remotes instead, and it costs the machine no mount.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objects: Option<String>,
+    /// Fetched without the contents of its files but for those checked out: git fetches the others as
+    /// they're needed. All its commits and trees are there. For a repo given to a running bottle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blobless: bool,
     /// The remote whose namesake of its branch its branch tracks; None: nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracks: Option<String>,
@@ -123,6 +127,7 @@ impl Mount {
             commit,
             remotes,
             objects: (!fetched).then(|| format!("{OBJECTS_ROOT}{path}")),
+            blobless: false,
             tracks,
             at: path.trim_start_matches('/').into(),
         }

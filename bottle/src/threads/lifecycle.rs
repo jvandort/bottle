@@ -14,7 +14,7 @@ use crate::repos::{Repo, Which, check_repo_spec};
 use crate::{broker, lanes, notes, runners, store};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
-use super::others::{own, place, remember, with_added, with_others};
+use super::others::{Given, bring_repos, own, place, remember, with_added, with_others};
 use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar, sidecar_told};
 use super::state::{state_of, states};
@@ -247,8 +247,9 @@ pub(super) fn bottle_for(
     Ok(thread.bottle.clone())
 }
 
-/// The thread, with `settings`, and the other repos at `add` too, from its next bottle on. Its spec,
-/// over the repo's, and those repos are checked first.
+/// The thread, with `settings` from its next bottle on (or its next start: bottles::refit), and the
+/// other repos at `add` too. Its spec, over the repo's, and those repos are checked first. A running
+/// thread given a repo has it at once, and those of its own it was still to have: what it was given.
 ///
 /// A paused thread resumes on the runner they come to. One with a bottle elsewhere is refused: its
 /// work is in that bottle, and pausing it is what brings it back here, to go on.
@@ -258,7 +259,7 @@ pub fn set_settings(
     thread: &Thread,
     settings: Settings,
     add: &[String],
-) -> Result<Thread, String> {
+) -> Result<(Thread, Vec<Given>), String> {
     if thread.broker {
         return Err(
             "the broker's bottle is bottle's: it runs on this machine, from bottle's spec".into(),
@@ -292,12 +293,30 @@ pub fn set_settings(
         settings,
         ..with_added(repo, thread, add)?
     };
-    if changed == *thread {
-        return Ok(changed);
+    if changed != *thread {
+        remember(&own(&changed))?;
+        save(repo, &changed, Vec::new())?;
     }
-    remember(&own(&changed))?;
-    save(repo, &changed, Vec::new())?;
-    Ok(changed)
+    if add.is_empty() || changed.coming.is_empty() {
+        return Ok((changed, Vec::new()));
+    }
+    engine.forget(&[changed.bottle.clone(), changed.sidecar_bottle()]);
+    if state_of(engine, repo, &changed)? != State::Running {
+        return Ok((changed, Vec::new()));
+    }
+    bring_repos(engine, repo, &changed).map_err(|e| {
+        format!(
+            "thread {name} goes on without {}: {e}. It comes with the thread's next bottle, and giving it again \
+             tries again",
+            changed
+                .coming
+                .iter()
+                .map(|o| o.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            name = changed.name
+        )
+    })
 }
 
 /// What create did, undone, as far as it got.

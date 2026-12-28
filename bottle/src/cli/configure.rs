@@ -278,7 +278,7 @@ fn threads_others(thread: &Thread) -> String {
             thread
                 .coming
                 .iter()
-                .map(|o| format!("{} ({}, in its next bottle)", o.name, o.repo.display())),
+                .map(|o| format!("{} ({}, still to come)", o.name, o.repo.display())),
         )
         .collect();
     each.join(", ")
@@ -360,6 +360,44 @@ fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<Strin
     ))
 }
 
+/// What a running thread has just been given, each repo and what it costs, for you to weigh a pause.
+fn given_text(given: &[threads::Given]) -> String {
+    if given.is_empty() {
+        return String::new();
+    }
+    let each: String = given
+        .iter()
+        .map(|g| {
+            let size = match g.kib {
+                Some(kib) => format!(" ({}M)", kib.div_ceil(1024)),
+                None => String::new(),
+            };
+            format!(
+                ". {} is at {} now. Its history is there without old files' contents, which git fetches as \
+                 they're needed. Every snapshot has a copy of it{size} until the thread's paused and resumed",
+                g.name, g.path
+            )
+        })
+        .collect();
+    format!(
+        "{each}. The agent isn't told, and a feature of the repo's own comes with the thread's next bottle"
+    )
+}
+
+/// When the repos the thread is still to have come.
+fn repos_come(engine: &Engine, named: &Named, thread: &Thread) -> Result<String, String> {
+    let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
+        .status
+        .state;
+    Ok(match state {
+        State::Stopped | State::Created => format!(
+            ". The other repo comes as the thread's started: `bottle start {}`",
+            named.called(&thread.name)
+        ),
+        _ => when(engine, named, thread, Change::REMADE)?,
+    })
+}
+
 /// A thread's settings for `which` of its bottles, shown or changed, or the other repos at `add` given it.
 fn thread_configure(
     engine: &Engine,
@@ -411,11 +449,14 @@ fn thread_configure(
         }
         return give_sidecar(engine, named, thread, settings);
     }
-    let mut change = Change::of(&current, &settings);
-    change.remade |= !add.is_empty();
-    let thread = threads::set_settings(engine, repo, thread, settings, add)?;
+    let change = Change::of(&current, &settings);
+    let (thread, given) = threads::set_settings(engine, repo, thread, settings, add)?;
+    let repos = match add.is_empty() || thread.coming.is_empty() {
+        true => given_text(&given),
+        false => repos_come(engine, named, &thread)?,
+    };
     println!(
-        "Set thread {}: {}{}{}",
+        "Set thread {}: {}{}{}{repos}",
         thread.name,
         settings_text(repo, &thread.settings, which)?,
         others_text(&threads_others(&thread)),

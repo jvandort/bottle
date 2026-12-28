@@ -232,6 +232,33 @@ fn origin_is_the_repos_upstream() {
     );
 }
 
+/// As a repo given to a running thread is fetched: what's left out is had from a remote later.
+#[test]
+fn a_fetch_can_leave_files_contents_out_and_ask_for_them_later() {
+    let r = Remotes::new();
+    for text in ["old", "new"] {
+        fs::write(r.repo.join("big.txt"), text).unwrap();
+        git_in(&r.repo, &["add", "big.txt"]);
+        r.w.f.commit(&r.repo, text);
+    }
+    let old = git_in(&r.repo, &["rev-parse", "HEAD~1:big.txt"]);
+    let left_out = || {
+        let args = ["rev-list", "--objects", "--all", "--missing=print"];
+        git_in(&r.w.dir, &args).contains(&format!("?{old}"))
+    };
+    for remote in ["host", "origin"] {
+        r.w.ok(&["fetch", "-q", "--filter=blob:none", remote]);
+    }
+    assert!(left_out());
+    // Its history is all there.
+    assert_eq!(
+        git_in(&r.w.dir, &["rev-list", "--count", "host/main"]),
+        git_in(&r.repo, &["rev-list", "--count", "main"])
+    );
+    r.w.ok(&["cat-file", "-e", &old]);
+    assert!(!left_out());
+}
+
 #[test]
 fn an_upstream_branch_is_checked_out_by_name() {
     let r = Remotes::new();

@@ -5,10 +5,14 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::advice::advice;
+use crate::engine::Engine;
 use crate::notes;
 use crate::repos::{self, OtherRepo, Repo};
 
+use super::checkouts::{lanes, mounts, register_lanes};
 use super::record::{WorkRepo, every};
+use super::sidecar::{has_it, sidecar_state, sidecar_told};
 use super::{Thread, WORKSPACE, lock, save};
 
 /// Where a thread has the repo called `name` from now on, with `taken` the paths it has already:
@@ -214,17 +218,96 @@ pub fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, Str
     Ok(moved)
 }
 
+/// A repo a running thread has been given.
+#[derive(Debug, PartialEq)]
+pub struct Given {
+    pub name: String,
+    /// Where it is in the bottle.
+    pub path: String,
+    /// How much of it there is, in KiB, its files aside: what each snapshot has of it until the
+    /// thread's paused and resumed, which mounts it. None if that can't be told.
+    pub kib: Option<u64>,
+}
+
+/// Give the running thread, whose lock is held, the repos of its own still to come, and their notes:
+/// the thread with them. It's as it was if that fails, and they come with its next bottle.
+pub(super) fn bring_repos(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<(Thread, Vec<Given>), String> {
+    let has = with_these(repo, thread, Vec::new(), false)?;
+    let new = &has.repos[thread.repos.len()..];
+    if new.is_empty() {
+        return Ok((has, Vec::new()));
+    }
+    // Saved before the bottle has them: having one it lacks is nothing to undo, if this is killed.
+    save(repo, &has, Vec::new())?;
+    let brought = (|| {
+        register_lanes(repo, &has)?;
+        let (mut all, checkouts) = mounts(repo, &has)?;
+        let work = |path: &str| new.iter().any(|r| r.path == path);
+        all.retain(|m| work(&m.path) || new.iter().any(|r| r.notes == m.path));
+        let told = if has_it(sidecar_state(engine, &has)?) {
+            sidecar_told(repo, &has)?
+        } else {
+            String::new()
+        };
+        let context = advice(&has.name, &repo.name, &checkouts, &told);
+        engine.add_mounts(&has.bottle, &all, work, &context)
+    })();
+    if let Err(e) = brought {
+        crate::interrupt::shielded(|| {
+            let had = lanes(repo, thread);
+            for (path, lane) in lanes(repo, &has) {
+                if !had.iter().any(|(had, _)| *had == path) {
+                    let _ = lane.forget(&path);
+                }
+            }
+            save(repo, thread, Vec::new())
+        })
+        .map_err(|undo| format!("{e}; putting {} back also failed: {undo}", thread.name))?;
+        return Err(e);
+    }
+    let given = new
+        .iter()
+        .map(|r| Given {
+            name: r.name().into(),
+            path: r.path.clone(),
+            kib: size(engine, &has, &r.path),
+        })
+        .collect();
+    Ok((has, given))
+}
+
+/// How big the .git of the checkout at `path` is, in KiB.
+fn size(engine: &Engine, thread: &Thread, path: &str) -> Option<u64> {
+    let du = ["du", "-sk", &format!("{path}/.git")].map(String::from);
+    let said = engine.run(&thread.bottle, &du, None, false).ok()?.stdout;
+    said.split_whitespace().next()?.parse().ok()
+}
+
 /// The thread with the repos its next bottle has: those it had, those it was given of its own, and those
 /// of its repo's settings that it hasn't. One of these that isn't there is refused for a `new` thread,
 /// and left out, saying so, for one that has work to go on with.
 pub(super) fn with_others(repo: &Repo, thread: &Thread, new: bool) -> Result<Thread, String> {
-    let mut thread = thread.clone();
     if thread.broker {
-        return Ok(thread);
+        return Ok(thread.clone());
     }
+    with_these(repo, thread, repo.repos()?, new)
+}
+
+/// As with_others, `settings` those of its repo's settings.
+fn with_these(
+    repo: &Repo,
+    thread: &Thread,
+    settings: Vec<OtherRepo>,
+    new: bool,
+) -> Result<Thread, String> {
+    let mut thread = thread.clone();
     let coming = std::mem::take(&mut thread.coming);
     let own = coming.len();
-    for (n, other) in coming.into_iter().chain(repo.repos()?).enumerate() {
+    for (n, other) in coming.into_iter().chain(settings).enumerate() {
         let has = |r: &WorkRepo| r.name() == other.name || r.repo == other.repo;
         if thread.repos.iter().any(has) {
             continue;

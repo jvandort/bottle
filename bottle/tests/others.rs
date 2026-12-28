@@ -90,21 +90,20 @@ fn a_thread_can_be_given_another_repo_of_its_own_and_keeps_it() {
     for t in ["fix-it", "other"] {
         f.ok(&["new", t]);
     }
-    // Its bottle now hasn't got it, and is paused as it is.
+    // Paused, it's to come.
+    f.ok(&["pause", "fix-it"]);
     let said = f.ok(&["configure", "fix-it", &git_arg(&tool), "--memory", "3G"]);
-    let coming = format!("other repos tool ({}, in its next bottle)", tool.display());
+    let coming = format!("other repos tool ({}, still to come)", tool.display());
     assert!(
         said.contains(&coming) && said.contains("memory 3G (overridden)"),
         "{said}"
     );
-    assert!(said.contains("bottle pause fix-it"), "{said}");
     assert!(f.ok(&["configure", "fix-it"]).contains(&coming));
     assert!(f.thread("fix-it").get("repos").is_none());
+    f.ok(&["configure", "fix-it", &git_arg(&lib)]);
     for t in ["fix-it", "other"] {
-        f.ok(&["pause", t]);
-        // Given to one that's paused, it's kept beside one given before.
-        if t == "fix-it" {
-            f.ok(&["configure", t, &git_arg(&lib)]);
+        if t == "other" {
+            f.ok(&["pause", t]);
         }
         f.ok(&["shell", t]);
     }
@@ -131,6 +130,151 @@ fn a_thread_can_be_given_another_repo_of_its_own_and_keeps_it() {
     f.ok(&["configure", "fix-it", &git_arg(&tool)]);
     assert_eq!(f.thread("fix-it")["repos"], has);
     assert!(f.thread("fix-it").get("coming").is_none());
+}
+
+/// The bottle's mount at `path`.
+fn mount(f: &Bottle, t: &str, path: &str) -> Value {
+    let record = f.record(t);
+    let mounts = record["mounts"].as_array().unwrap();
+    let found = mounts.iter().find(|m| m["path"] == path);
+    found.cloned().unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_running_thread_given_one_has_it_at_once_and_mounted_after_a_pause() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["new", "fix-it"]);
+    let id = f.record("fix-it")["id"].clone();
+    let said = f.ok(&["configure", "fix-it", &git_arg(&tool)]);
+    assert!(said.contains("tool is at /workspace/tool now"), "{said}");
+    assert!(
+        said.contains("M) until the thread's paused and resumed"),
+        "{said}"
+    );
+    assert_eq!(f.record("fix-it")["id"], id);
+    assert_eq!(f.calls("create").len(), 1);
+    assert!(f.calls("stop").is_empty());
+    let there = checkout(&f, "fix-it", "tool");
+    assert_eq!(fs::read_to_string(there.join("tool.txt")).unwrap(), "v1\n");
+    // Its repo's notes too, fetched whole, and the work without old files' contents.
+    assert_eq!(mount(&f, "fix-it", "/workspace/tool")["blobless"], true);
+    let notes = mount(&f, "fix-it", "/repo-notes/tool");
+    assert!(notes.is_object() && notes.get("blobless").is_none());
+    for path in ["/workspace/tool", "/repo-notes/tool"] {
+        assert!(mount(&f, "fix-it", path).get("objects").is_none());
+    }
+    assert_eq!(
+        f.thread("fix-it")["repos"],
+        json!([{"path": "/workspace/tool", "repo": tool, "notes": "/repo-notes/tool"}])
+    );
+    assert!(f.thread("fix-it").get("coming").is_none());
+    let remote = format!("bottle/{}/fix-it", f.key());
+    assert_eq!(git_in(&tool, &["remote"]).trim(), remote);
+    // ~/BOTTLE.md says so, to whatever reads it next.
+    let told = fs::read_to_string(f.there("fix-it").join("home/BOTTLE.md")).unwrap();
+    assert!(
+        told.contains("/workspace/tool`") && told.contains("## Your other repos"),
+        "{told}"
+    );
+    // Its own repo is as it was, and given again it isn't fetched again.
+    let execs = |f: &Bottle| {
+        let all = f.execs("fix-it");
+        all.iter().filter(|e| e["step"] == "workspace").count()
+    };
+    let before = execs(&f);
+    f.ok(&["configure", "fix-it", &git_arg(&tool)]);
+    assert_eq!(execs(&f), before);
+
+    // What's done in it is there after a pause, which has it mounted.
+    fs::write(there.join("new.txt"), "draft\n").unwrap();
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["shell", "fix-it"]);
+    assert_eq!(
+        fs::read_to_string(there.join("new.txt")).unwrap(),
+        "draft\n"
+    );
+    let mounted = mount(&f, "fix-it", "/workspace/tool");
+    assert!(mounted["objects"].is_string() && mounted.get("blobless").is_none());
+    let config = fs::read_to_string(there.join(".git/config")).unwrap();
+    assert!(!config.contains("promisor"), "{config}");
+}
+
+#[test]
+fn a_running_thread_that_cant_be_given_one_is_as_it_was_and_keeps_whats_there() {
+    let f = Bottle::new();
+    let tool = repo(&f, "src", "tool");
+    f.ok(&["new", "fix-it"]);
+    let before = f.record("fix-it");
+    let as_it_was = |f: &Bottle| {
+        let now = f.record("fix-it");
+        assert_eq!(now["mounts"], before["mounts"]);
+        assert_eq!(now["context"], before["context"]);
+        assert!(f.thread("fix-it").get("repos").is_none());
+        assert_eq!(
+            f.thread("fix-it")["coming"],
+            json!([{"name": "tool", "repo": tool}])
+        );
+        assert_eq!(git_in(&tool, &["remote"]).trim(), "");
+    };
+    let give = git_arg(&tool);
+    let give = ["configure", "fix-it", &give];
+    let out = f.with(&give, &[("FAKE_CLI_FAIL", "workspace")]);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr.contains("thread fix-it goes on without tool")
+            && out.stderr.contains("giving it again tries again"),
+        "{}",
+        out.stderr
+    );
+    as_it_was(&f);
+    let there = checkout(&f, "fix-it", "tool");
+    assert!(!there.exists());
+
+    // What the agent has put there itself is neither written over nor deleted.
+    fs::create_dir_all(&there).unwrap();
+    fs::write(there.join("mine"), "mine\n").unwrap();
+    let out = f.bottle(&give);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr
+            .contains("there's something in the bottle already at")
+            && out.stderr.contains("/workspace/tool."),
+        "{}",
+        out.stderr
+    );
+    as_it_was(&f);
+    assert_eq!(fs::read_to_string(there.join("mine")).unwrap(), "mine\n");
+
+    // Out of the way, it's there when it's given again.
+    fs::remove_dir_all(&there).unwrap();
+    f.ok(&give);
+    assert!(there.join("tool.txt").exists());
+    assert!(f.thread("fix-it").get("coming").is_none());
+}
+
+#[test]
+fn a_stopped_thread_given_one_has_it_as_its_started_but_not_its_repos_settings() {
+    let f = Bottle::new();
+    let (tool, lib) = (repo(&f, "src", "tool"), repo(&f, "src", "lib"));
+    f.ok(&["new", "fix-it"]);
+    f.ok(&["stop", "fix-it"]);
+    f.ok(&["configure", &git_arg(&lib)]);
+    let said = f.ok(&["configure", "fix-it", &git_arg(&tool)]);
+    assert!(
+        said.contains("The other repo comes as the thread's started: `bottle start fix-it`"),
+        "{said}"
+    );
+    assert_eq!(f.machine("fix-it")["state"], "stopped");
+    f.ok(&["start", "fix-it"]);
+    assert!(
+        checkout(&f, "fix-it", "tool").join("tool.txt").exists(),
+        "given to it"
+    );
+    assert!(!checkout(&f, "fix-it", "lib").exists(), "every thread's");
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["start", "fix-it"]);
+    assert!(checkout(&f, "fix-it", "lib").join("tool.txt").exists());
 }
 
 #[test]
@@ -166,8 +310,8 @@ fn a_threads_own_that_moved_is_found_again_once_the_threads_told_where() {
     let f = Bottle::new();
     let tool = repo(&f, "src", "tool");
     f.ok(&["new", "fix-it"]);
-    f.ok(&["configure", "fix-it", &git_arg(&tool)]);
     f.ok(&["pause", "fix-it"]);
+    f.ok(&["configure", "fix-it", &git_arg(&tool)]);
     let move_to = |from: &Path, under: &str| {
         let to = f.tmp.join(under).join("tool");
         fs::create_dir(f.tmp.join(under)).unwrap();
