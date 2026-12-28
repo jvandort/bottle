@@ -82,11 +82,14 @@ fn one_running_other_code_is_restarted_first() {
     let home = Home::new("r");
     // This program, but for a byte at its end: other code, by its hash.
     let other = home.0.join("bottle-other");
-    let mut copy = fs::read(BOTTLE).unwrap();
-    copy.push(0);
-    let mut file = fs::File::create(&other).unwrap();
-    file.write_all(&copy).unwrap();
-    drop(file);
+    // Written by another process: a child another test forks meanwhile would hold a file open here for
+    // writing, and it couldn't be run.
+    let copied = Command::new("sh")
+        .args(["-c", "cat \"$0\" > \"$1\" && printf x >> \"$1\"", BOTTLE])
+        .arg(&other)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(
         said(&home.run(&other, &["serve", "start"])).0,
