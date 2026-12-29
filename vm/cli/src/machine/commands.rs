@@ -1,22 +1,19 @@
-//! The machine commands: create, start, configure, status, exec, delete, info.
+//! What's done with a machine, by its name: made, started, configured, run in, stopped, and deleted.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, channel};
 use std::{fs, io, thread};
 
 use bottle_agent_client::{Control, Start};
-use bottle_formats::listing;
+use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
 
-use crate::FAILED;
-
 use super::lifecycle::Machine;
-use super::{Config, USAGE, machines, other};
+use super::{Config, machines, other};
 
-/// A machine to make: what `create` is told.
+/// A machine to make.
 pub struct New {
     /// Its disks, by name, each where it's mounted: its root at /.
     pub disks: Vec<(String, String)>,
@@ -60,67 +57,6 @@ impl Default for New {
             network: None,
             nested: false,
         }
-    }
-}
-
-impl New {
-    /// What `create`'s options, `args`, say.
-    pub fn given(args: &[String]) -> io::Result<New> {
-        let mut new = New::default();
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            let mut value = || {
-                args.next()
-                    .cloned()
-                    .ok_or_else(|| other(format!("{arg} needs a value")))
-            };
-            let number = |v: String| {
-                v.parse::<u64>()
-                    .map_err(|_| other(format!("{arg} {v}: not a number")))
-            };
-            let pair = |v: String| match v.split_once('=') {
-                Some((k, v)) => Ok((k.to_string(), v.to_string())),
-                None => Err(other(format!("{arg} {v}: not NAME=VALUE"))),
-            };
-            match arg.as_str() {
-                "--disk" => {
-                    let given = value()?;
-                    match given.split_once(':') {
-                        Some((name, target)) if !name.is_empty() && target.starts_with('/') => {
-                            new.disks.push((name.into(), target.into()));
-                        }
-                        _ => return Err(other(format!("--disk {given}: not DISK:TARGET"))),
-                    }
-                }
-                "--cpus" => new.cpus = number(value()?)?,
-                "--mem" => new.mem_mib = number(value()?)? as u32,
-                "-e" => new.env.push(pair(value()?)?),
-                "--user" => new.user = Some(value()?),
-                "--workdir" => new.workdir = Some(value()?),
-                "--network" => new.network = Some(crate::boot::policy_given(&value()?)?),
-                "--nested" => new.nested = true,
-                "--label" => new.labels.extend([pair(value()?)?]),
-                // Read-only, unless it says :rw.
-                "-v" => {
-                    let given = value()?;
-                    let (spec, writable) = match given.strip_suffix(":rw") {
-                        Some(spec) => (spec, true),
-                        None => (given.strip_suffix(":ro").unwrap_or(&given), false),
-                    };
-                    let (source, target) = spec
-                        .rsplit_once(':')
-                        .ok_or_else(|| other(format!("-v {given}: not SOURCE:TARGET[:ro|:rw]")))?;
-                    new.mounts.push(Mount {
-                        source: source.into(),
-                        target: target.into(),
-                        writable,
-                    });
-                }
-                "--" => new.run = args.by_ref().cloned().collect(),
-                other_arg => return Err(other(format!("unknown option {other_arg}"))),
-            }
-        }
-        Ok(new)
     }
 }
 
@@ -201,11 +137,27 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
 
 /// Starts machine `name`. If it has no network of its own, every connection is allowed if `direct`,
 /// else none.
-pub fn start_now(name: &str, direct: bool) -> io::Result<()> {
+pub fn start(name: &str, direct: bool) -> io::Result<()> {
     Machine::new(name)?.start(match direct {
         true => &crate::boot::Net::Direct,
         false => &crate::boot::Net::None,
     })
+}
+
+/// Starts machine `name` if it's stopped and has a network policy of its own, so needs nothing said
+/// to start. One without stays as it is.
+pub fn up(name: &str) -> io::Result<()> {
+    Machine::new(name)?.up()
+}
+
+/// Stops machine `name`, if it runs. Its disks are kept.
+pub fn stop(name: &str) -> io::Result<()> {
+    Machine::new(name)?.stop()
+}
+
+/// Where machine `name` is. None if there's no such machine.
+pub fn state(name: &str) -> io::Result<Option<State>> {
+    Ok(Machine::new(name)?.state())
 }
 
 /// Runs `start` in machine `name`, which must be running, as the agent's client does (see run
@@ -230,7 +182,9 @@ pub fn run(
 
 /// `argv`, to run in machine `name` as the user, and in the directory, it was made with.
 pub fn as_its_user(name: &str, argv: Vec<String>) -> io::Result<Start> {
-    let config = Machine::new(name)?.config()?;
+    let machine = Machine::new(name)?;
+    machine.must_exist()?;
+    let config = machine.config()?;
     Ok(Start {
         argv,
         user: config.user,
@@ -268,19 +222,6 @@ pub fn unpack_from(
     }
 }
 
-/// `start NAME [--net-direct]`: the network is its policy's, if it has one; else the start's.
-pub(super) fn start(machine: &Machine, args: &[String]) -> io::Result<()> {
-    let mut net = crate::boot::Net::None;
-    let mut given = args.iter();
-    while let Some(arg) = given.next() {
-        match net.take(arg, || given.next().cloned()) {
-            Some(taken) => taken.map_err(other)?,
-            None => return Err(other(format!("unknown option {arg}"))),
-        }
-    }
-    machine.start(&net)
-}
-
 /// Whether machine `name` is there and running.
 pub fn is_running(name: &str) -> bool {
     Machine::new(name).is_ok_and(|m| m.exists() && m.running())
@@ -308,14 +249,6 @@ pub fn mounted_disks() -> io::Result<BTreeMap<String, (String, String)>> {
     Ok(mounted)
 }
 
-pub(super) fn delete(machine: &Machine, args: &[String]) -> io::Result<()> {
-    if let Some(arg) = args.iter().find(|a| *a != "-f") {
-        machine.must_exist()?;
-        return Err(other(format!("unknown option {arg}")));
-    }
-    delete_now(&machine.name, !args.is_empty())
-}
-
 /// Deletes machine `name`, stopped first, or with `kill`, its VM killed. Its disks stay, for whoever
 /// made them to delete.
 pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
@@ -336,116 +269,6 @@ pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
     bottle_net::ca::forget(&machine.name)
 }
 
-/// `configure NAME [--network FILE|-] [--mem MIB] [--nested|--no-nested]`: what a stopped machine
-/// has from its next start: another network policy (its creator's, when what it was made with
-/// changes), other memory, or VMs of its own or not. What isn't given stays as it is.
-pub(super) fn configure(machine: &Machine, args: &[String]) -> io::Result<()> {
-    let (mut network, mut mem_mib, mut nested) = (None, None, None);
-    let mut given = args.iter();
-    while let Some(arg) = given.next() {
-        let mut value = || {
-            given
-                .next()
-                .ok_or_else(|| other(format!("{arg} needs a value")))
-        };
-        match arg.as_str() {
-            "--network" => network = Some(value()?),
-            "--mem" => {
-                let mib = value()?;
-                let parsed = mib.parse::<u32>().ok().filter(|mib| *mib > 0);
-                mem_mib = Some(parsed.ok_or_else(|| other(format!("--mem {mib}: not MiB")))?);
-            }
-            "--nested" => nested = Some(true),
-            "--no-nested" => nested = Some(false),
-            _ => return Err(other(format!("unknown option {arg}"))),
-        }
-    }
-    if args.is_empty() {
-        return Err(other(
-            "configure takes --network FILE|-, --mem MIB, --nested, or --no-nested",
-        ));
-    }
-    machine.must_exist()?;
-    if machine.running() {
-        return Err(other(format!("{} is running: stop it first", machine.name)));
-    }
-    let network = network.map(|n| crate::boot::policy_given(n)).transpose()?;
-    // Each whole or not at all, whatever ends this.
-    let replace = |path: PathBuf, json: Vec<u8>| {
-        let staged = machine.dir.join(".configuring.json");
-        fs::write(&staged, json)?;
-        fs::rename(staged, path)
-    };
-    if mem_mib.is_some() || nested.is_some() {
-        let mut config = machine.config()?;
-        config.mem_mib = mem_mib.unwrap_or(config.mem_mib);
-        config.nested = nested.unwrap_or(config.nested);
-        replace(
-            machine.dir.join("config.json"),
-            serde_json::to_vec_pretty(&config)?,
-        )?;
-    }
-    match network {
-        Some(network) => replace(machine.network(), serde_json::to_vec(&network)?),
-        None => Ok(()),
-    }
-}
-
-pub(super) fn status(machine: &Machine, args: &[String]) -> io::Result<()> {
-    if let Some(arg) = args.iter().find(|a| *a != "--json") {
-        return Err(other(format!("unknown option {arg}")));
-    }
-    let state = machine
-        .state()
-        .ok_or_else(|| other(format!("no machine {}", machine.name)))?;
-    if args.iter().any(|a| a == "--json") {
-        let status = listing::Status {
-            name: machine.name.clone(),
-            state,
-        };
-        println!(
-            "{}",
-            serde_json::to_string(&status).map_err(io::Error::other)?
-        );
-    } else {
-        println!("{state}");
-    }
-    Ok(())
-}
-
-/// `exec NAME`: a command in the machine. -i is taken and ignored, stdin being always
-/// passed on.
-pub(super) fn exec(machine: &Machine, rest: Vec<String>) -> ExitCode {
-    // Its creator's user and directory, unless the command says.
-    let options = &rest[..rest.iter().position(|a| a == "--").unwrap_or(rest.len())];
-    let given = |flag: &str| options.iter().any(|a| a == flag);
-    let mut args = Vec::new();
-    if let Ok(config) = machine.config() {
-        if let Some(user) = config.user.filter(|_| !given("-u")) {
-            args.extend(["-u".to_string(), user]);
-        }
-        if let Some(dir) = config.workdir.filter(|_| !given("-w")) {
-            args.extend(["-w".to_string(), dir]);
-        }
-    }
-    args.extend(rest);
-    exec_as_given(machine, args)
-}
-
-/// `exec --socket` on the machine's socket, if it's running.
-fn exec_as_given(machine: &Machine, args: Vec<String>) -> ExitCode {
-    if machine.state().is_none() {
-        eprintln!("bottle-vm: no machine {}", machine.name);
-        return ExitCode::from(FAILED);
-    }
-    if !machine.running() {
-        eprintln!("bottle-vm: {} isn't running", machine.name);
-        return ExitCode::from(FAILED);
-    }
-    let socket = machine.socket().to_string_lossy().into_owned();
-    crate::exec::main(std::iter::once(socket).chain(args))
-}
-
 /// What machine `name`'s VM's process and its console said, since it was last started.
 pub fn logs_of(name: &str) -> io::Result<Vec<u8>> {
     let machine = Machine::new(name)?;
@@ -462,13 +285,41 @@ pub fn logs_of(name: &str) -> io::Result<Vec<u8>> {
     Ok(all)
 }
 
-/// `info --json`.
-pub fn info(args: impl Iterator<Item = String>) -> ExitCode {
-    if args.collect::<Vec<_>>() != ["--json"] {
-        return crate::usage_error(USAGE);
+/// What a stopped machine is to have from its next start. What's None stays as it is.
+#[derive(Default)]
+pub struct Changes {
+    pub network: Option<Policy>,
+    pub mem_mib: Option<u32>,
+    /// Whether it can run VMs of its own.
+    pub nested: Option<bool>,
+}
+
+/// Makes `changes` to machine `name`, stopped.
+pub fn configure(name: &str, changes: Changes) -> io::Result<()> {
+    let machine = Machine::new(name)?;
+    machine.must_exist()?;
+    if machine.running() {
+        return Err(other(format!("{name} is running: stop it first")));
     }
-    println!("{}", serde_json::to_string(&info_of()).unwrap());
-    ExitCode::SUCCESS
+    // Each whole or not at all, whatever ends this.
+    let replace = |path: PathBuf, json: Vec<u8>| {
+        let staged = machine.dir.join(".configuring.json");
+        fs::write(&staged, json)?;
+        fs::rename(staged, path)
+    };
+    if changes.mem_mib.is_some() || changes.nested.is_some() {
+        let mut config = machine.config()?;
+        config.mem_mib = changes.mem_mib.unwrap_or(config.mem_mib);
+        config.nested = changes.nested.unwrap_or(config.nested);
+        replace(
+            machine.dir.join("config.json"),
+            serde_json::to_vec_pretty(&config)?,
+        )?;
+    }
+    match changes.network {
+        Some(network) => replace(machine.network(), serde_json::to_vec(&network)?),
+        None => Ok(()),
+    }
 }
 
 /// This machine's memory (MiB) and cores, and where bottle-vm's things are on it ($BOTTLE_VM_HOME).

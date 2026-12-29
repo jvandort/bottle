@@ -20,7 +20,6 @@ libkrun.workspace = true
 log.workspace = true
 krun-arch.workspace = true
 rustix.workspace = true
-signal-hook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

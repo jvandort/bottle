@@ -217,7 +217,7 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_runner_does() {
     let failed = f.cli(&["vm", "--runner", "box", "status", "nope"]);
     assert!(!failed.status.success());
     assert!(
-        String::from_utf8_lossy(&failed.stderr).contains("bottle-vm: "),
+        String::from_utf8_lossy(&failed.stderr).contains("bottle-runner: "),
         "bottle-runner's failure, not an unreachable runner"
     );
     // Its disks are asked for over the same way.

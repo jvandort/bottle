@@ -2,7 +2,7 @@
 //!
 //! - bottle runs machines, and builds their images, by running bottle-runner, never by linking it: it
 //!   depends on nothing of it but bottle-formats, the types of what they say to each other.
-//! - bottle-runner has bottle-vm, bottle-disk, bottle-build, and bottle-oci, and nothing of bottle's own.
+//! - bottle-runner has bottle-vm (and its agent's client), bottle-disk, bottle-build, and bottle-oci, and nothing of bottle's own.
 //! - bottle-build makes disks with bottle-vm's machines. bottle-oci knows registries alone.
 //! - bottle-vm, and the rest of vm/, knows machines and disks, and not what they're for: none of it
 //!   depends on builds, registries, or bottle-runner.
@@ -37,6 +37,7 @@ fn bottle_depends_on_none_of_what_its_runner_has_but_their_formats() {
     assert_eq!(ours(&bottle.join("build")), build);
     assert_eq!(ours(&bottle.join("oci")), [""; 0]);
     let runner = [
+        "bottle-agent-client",
         "bottle-formats",
         "bottle-build",
         "bottle-disk",

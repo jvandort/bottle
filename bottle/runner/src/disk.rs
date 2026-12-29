@@ -32,7 +32,7 @@ use bottle_formats::listing;
 use bottle_vm::disks::{self, in_use};
 use bottle_vm::machine;
 
-use crate::other;
+use crate::{other, table};
 
 const USAGE: &str = "disk create NAME --size GIB [--parent DISK] [--label NAME=VALUE]... \
                          | disk label NAME [NAME=VALUE]... [--unset NAME]... \
@@ -179,5 +179,5 @@ fn print_list(listed: Vec<listing::Disk>) {
             mounted,
         ]);
     }
-    machine::print_table(&table);
+    table::print(&table);
 }

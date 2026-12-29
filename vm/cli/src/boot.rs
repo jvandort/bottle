@@ -1,14 +1,14 @@
-//! `bottle-vm boot`: boots a bottle's VM on libkrun, in this process, until the VM ends; the
+//! `boot`: boots a bottle's VM on libkrun, in this process, until the VM ends; the
 //! guest's console is this process's output.
 //!
-//!     bottle-vm boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB]
+//!     bottle-runner boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB]
 //!                     [--hostname NAME] [--console FILE] [--env NAME=VALUE]...
 //!                     [--mount SOURCE:TARGET]... [--mounted FILE:TARGET]...
 //!                     [--network FILE | --net-direct] [--ca NAME] [--nested]
 //!
 //! DISKs are the disks under the bottle's own, bottom first; UPPER is its
 //! own, read-write. SOCKET is where the agent is
-//! reached, for `bottle-vm exec`. Everything run in it gets --env's variables; each --mount is a
+//! reached, for what's run in it. Everything run in it gets --env's variables; each --mount is a
 //! host directory, read-only at TARGET (virtio-fs); each --mounted a disk, read-write, which
 //! the agent mounts at TARGET, with `discard`, so what's deleted in it is given back here. With --network, the bottle has a network,
 //! every connection it makes decided by FILE's policy (see bottle-net's policy): cached
@@ -45,14 +45,16 @@ use ::krun::{
     RngDevice, TermSize, TsiFlags, VmmBuilder, VsockDevice,
 };
 
-use crate::FAILED;
 use crate::libkrun as krun;
 
-pub const USAGE: &str = "boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] \
+const USAGE: &str = "boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] \
                          [--hostname NAME] [--console FILE] [--env NAME=VALUE]... \
                          [--mount SOURCE:TARGET]... [--mounted FILE:TARGET]... \
                          [--network FILE | --net-direct] \
                          [--ca NAME] [--run JSON] [--nested]";
+
+/// What this exits with if the VM couldn't start.
+const FAILED: u8 = 255;
 
 /// How often a bottle's network removes what's gone unused from the HTTP cache, after once at start.
 const CACHE_EXPIRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
@@ -138,7 +140,7 @@ pub enum Net {
 }
 
 impl Net {
-    /// The network options of `boot` and `start`, taken from `arg` and what
+    /// The network options of `boot`, taken from `arg` and what
     /// follows it, if they're one: Some(Ok(())) if taken.
     pub fn take(
         &mut self,
@@ -252,12 +254,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     })
 }
 
-/// Runs `bottle-vm boot` with `args`, those after `boot`. Returns only if the VM couldn't start:
+/// Runs `boot` with `args`, those after `boot`. Returns only if the VM couldn't start:
 /// once it has, its end is this process's, with the guest's exit status.
 pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let args = match parse(args) {
         Ok(args) => args,
-        Err(e) => return crate::own_usage_error(&e, USAGE),
+        Err(e) => {
+            eprintln!("bottle-vm: {e}\nusage: bottle-vm {USAGE}");
+            return ExitCode::from(FAILED);
+        }
     };
     let Err(e) = boot(&args);
     eprintln!("bottle-vm: {e}");
@@ -558,21 +563,6 @@ fn net_socket_beside(socket: &Path) -> PathBuf {
         return beside.into();
     }
     env::temp_dir().join(format!("bottle-net-{}.sock", std::process::id()))
-}
-
-/// What's in the file `arg` names, or stdin for `-`.
-pub fn given(arg: &str) -> io::Result<Vec<u8>> {
-    if arg != "-" {
-        return fs::read(arg).map_err(|e| io::Error::other(format!("{arg}: {e}")));
-    }
-    let mut read = Vec::new();
-    io::Read::read_to_end(&mut io::stdin(), &mut read)?;
-    Ok(read)
-}
-
-/// A machine's network policy as given: a file's, or stdin's for `-`; refused unless it's one.
-pub fn policy_given(arg: &str) -> io::Result<bottle_net::policy::Policy> {
-    serde_json::from_slice(&given(arg)?).map_err(|e| io::Error::other(format!("{arg}: {e}")))
 }
 
 /// A machine's network policy, as a file has it (see bottle-net's policy).

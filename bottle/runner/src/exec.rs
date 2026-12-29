@@ -1,28 +1,20 @@
-//! `bottle-vm exec`: runs one command through a bottle's agent, as `smolvm machine exec -i` does,
-//! and exits with its status (128 and the signal for one a signal killed), or 255 if it couldn't be
-//! run.
+//! A command run in a machine from here: its terminal, if it gets one, and what's sent here passed on.
 //!
-//!     bottle-vm exec --socket SOCKET [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...
-//!
-//! With -t the command gets a terminal, as big as this one; this terminal, if stdin is one, is
-//! raw while it runs, and set back after, with what the command turned on in it (MODES_OFF). SIGINT, SIGTERM and SIGHUP sent here are passed on to
-//! the command.
+//! Given a terminal, it gets one as big as this one. This terminal, if stdin is one, is raw while it
+//! runs, and set back after, with what the command turned on in it (MODES_OFF). SIGINT, SIGTERM, and
+//! SIGHUP sent here are passed on to the command.
 
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
-use bottle_agent_client::{Control, Start, WinSize, run, status};
+use bottle_agent_client::{Control, Start, WinSize};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
-use crate::FAILED;
-
-pub const USAGE: &str =
-    "exec --socket SOCKET [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]...";
+use crate::other;
 
 /// The size of a terminal that can't be asked.
 const DEFAULT_SIZE: WinSize = WinSize { rows: 24, cols: 80 };
@@ -42,14 +34,16 @@ const MODES_OFF: &str = "\x1b[?1047l\x1b[<99u\x1b[>4m\
                          \x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\
                          \x1b[?25h\x1b[m";
 
-struct Args {
-    socket: PathBuf,
-    start: Start,
-    tty: bool,
+/// What a command line asks to be run.
+pub struct Asked {
+    pub start: Start,
+    /// Whether it gets a terminal.
+    pub tty: bool,
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let socket = args.next().ok_or("no SOCKET")?.into();
+/// What `exec`'s options and command, `args`, say.
+pub fn asked(args: &[String]) -> Result<Asked, String> {
+    let mut args = args.iter().cloned();
     let mut start = Start::default();
     let mut tty = false;
     while let Some(arg) = args.next() {
@@ -77,47 +71,29 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     if start.argv.is_empty() {
         return Err("no COMMAND".into());
     }
-    Ok(Args { socket, start, tty })
+    Ok(Asked { start, tty })
 }
 
-/// Runs `bottle-vm exec` with `args`, those after `exec`.
-pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
-    let mut args = match parse(args) {
-        Ok(args) => args,
-        Err(e) => return crate::own_usage_error(&e, USAGE),
-    };
+/// Runs `asked` by `run`, which is given what it's to pass on as it comes, with this process's stdin,
+/// stdout, and stderr. Exits as it did.
+pub fn exec(
+    mut asked: Asked,
+    run: impl FnOnce(Start, Receiver<Control>) -> io::Result<i32>,
+) -> io::Result<ExitCode> {
     // Caught from here on (a handler that only wakes the thread below), and read there.
-    let signals = match Signals::new(FORWARDED.into_iter().chain([SIGWINCH])) {
-        Ok(signals) => signals,
-        Err(e) => {
-            eprintln!("bottle-vm: catching signals: {e}");
-            return ExitCode::from(FAILED);
-        }
-    };
+    let signals = Signals::new(FORWARDED.into_iter().chain([SIGWINCH]))
+        .map_err(|e| other(format!("catching signals: {e}")))?;
     let (controls, received) = channel();
-    if args.tty {
-        args.start.tty = Some(window_size().unwrap_or(DEFAULT_SIZE));
+    let tty = asked.tty;
+    if tty {
+        asked.start.tty = Some(window_size().unwrap_or(DEFAULT_SIZE));
     }
-    let tty = args.tty;
     thread::spawn(move || pass_signals_on(signals, tty, &controls));
 
-    let raw = if args.tty { RawMode::enter() } else { None };
-    let result = run(
-        &args.socket,
-        args.start,
-        io::stdin(),
-        &mut io::stdout(),
-        &mut io::stderr(),
-        received,
-    );
+    let raw = if tty { RawMode::enter() } else { None };
+    let status = run(asked.start, received);
     drop(raw);
-    match result {
-        Ok(exit) => ExitCode::from(status(exit) as u8),
-        Err(e) => {
-            eprintln!("bottle-vm: {e}");
-            ExitCode::from(FAILED)
-        }
-    }
+    Ok(ExitCode::from(status? as u8))
 }
 
 fn pass_signals_on(mut signals: Signals, tty: bool, controls: &Sender<Control>) {
@@ -175,14 +151,14 @@ impl Drop for RawMode {
 mod tests {
     use super::*;
 
-    fn args(line: &str) -> Result<Args, String> {
-        parse(line.split(' ').map(String::from))
+    fn args(line: &str) -> Result<Asked, String> {
+        let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+        asked(&args)
     }
 
     #[test]
     fn parses_options_then_the_command() {
-        let a = args("/s -t -u genie -w /workspace -e A=b=c -e B= -- ls -l").unwrap();
-        assert_eq!(a.socket, PathBuf::from("/s"));
+        let a = args("-t -u genie -w /workspace -e A=b=c -e B= -- ls -l").unwrap();
         assert!(a.tty);
         assert_eq!(a.start.user.as_deref(), Some("genie"));
         assert_eq!(a.start.cwd.as_deref(), Some("/workspace"));
@@ -195,17 +171,17 @@ mod tests {
 
     #[test]
     fn the_command_starts_at_the_first_word_that_isnt_an_option() {
-        let a = args("/s echo -t -- x").unwrap();
+        let a = args("echo -t -- x").unwrap();
         assert!(!a.tty);
         assert_eq!(a.start.argv, vec!["echo", "-t", "--", "x"]);
     }
 
     #[test]
     fn refuses_what_it_cant_run() {
-        assert_eq!(args("/s").err().unwrap(), "no COMMAND");
-        assert_eq!(args("/s -t --").err().unwrap(), "no COMMAND");
-        assert_eq!(args("/s -x ls").err().unwrap(), "unknown option -x");
-        assert_eq!(args("/s -u").err().unwrap(), "-u needs a value");
-        assert_eq!(args("/s -e AB ls").err().unwrap(), "-e AB: not NAME=VALUE");
+        assert_eq!(args("").err().unwrap(), "no COMMAND");
+        assert_eq!(args("-t --").err().unwrap(), "no COMMAND");
+        assert_eq!(args("-x ls").err().unwrap(), "unknown option -x");
+        assert_eq!(args("-u").err().unwrap(), "-u needs a value");
+        assert_eq!(args("-e AB ls").err().unwrap(), "-e AB: not NAME=VALUE");
     }
 }

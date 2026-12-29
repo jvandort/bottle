@@ -1,87 +1,26 @@
-//! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name
-//! (machine.rs), on disks of bottle-disk's (disks.rs). It's a library, whose command line (main)
-//! is the program's that links it: `boot`, a machine's VM, is a process of its own, that program run
-//! again, so it must give main what it's run with.
-//! Another machine's are its bottle-vm's, there: whoever reaches it runs that (bottle does, over
-//! ssh). Its state is in $BOTTLE_VM_HOME, else ~/.bottle/vm (home), where relocate.rs moves what it kept
-//! in ~/.bottle before bottle took that for its own.
-
-use std::process::ExitCode;
+//! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name (machine), on
+//! disks of bottle-disk's (disks), and copied into and out of (copy). It's a library. Its commands
+//! are bottle-runner's. Only `boot` is a command line of its own: a machine's VM is a process, which
+//! starting a machine makes by running this program again, with arguments only this crate writes and
+//! reads. So the program that links it must give boot what it's run with after `boot`.
+//! Another machine's machines are its bottle-runner's, there, and whoever reaches it runs that (bottle
+//! does, over ssh). Its state is in $BOTTLE_VM_HOME, else ~/.bottle/vm (home), where relocate.rs moves
+//! what it kept in ~/.bottle before bottle took that for its own.
 
 mod boot;
-mod copy;
+pub mod copy;
 pub mod disks;
-mod exec;
 mod libkrun;
 pub mod machine;
 mod relocate;
 mod upkeep;
 
+pub use boot::main as boot;
 pub use bottle_agent_client::{Control, Start};
 pub use relocate::relocate;
 
-/// A failure of bottle-vm's own, not a command's: as ssh has it.
-const FAILED: u8 = 255;
-
 /// How long a VM gets to start answering.
 const BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Runs bottle-vm's command `args`, the program's arguments.
-pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
-    let mut args = args.peekable();
-    let command = args.next();
-    // A VM's own processes run from wherever the machine that started them is.
-    let own = command.as_deref() == Some("boot")
-        || (command.as_deref() == Some("exec") && args.peek().is_some_and(|a| a == "--socket"));
-    if !own && let Err(e) = relocate::relocate() {
-        eprintln!("bottle-vm: {e}");
-        return ExitCode::from(FAILED);
-    }
-    match command.as_deref() {
-        Some(
-            command @ ("create" | "start" | "stop" | "status" | "shell" | "configure" | "delete"
-            | "ls"),
-        ) => machine::main(command, args.collect()),
-        Some("exec") => {
-            let args: Vec<String> = args.collect();
-            match args.split_first() {
-                // On an agent's socket: what `exec NAME` comes to.
-                Some((flag, rest)) if flag == "--socket" => exec::main(rest.iter().cloned()),
-                _ => machine::main("exec", args),
-            }
-        }
-        Some("cp") => copy::main(args),
-        Some("info") => machine::info(args),
-        // Its own process: a machine's VM.
-        Some("boot") => boot::main(args),
-        Some(other) => usage_error(&format!("no command {other}")),
-        None => usage_error("no command"),
-    }
-}
-
-/// `vm ARGS`: a machine command (machine.rs), `cp` or `info`, and not `boot`, which nobody types.
-pub fn vm(args: impl Iterator<Item = String>) -> ExitCode {
-    let args: Vec<String> = args.collect();
-    match args.first().map(String::as_str) {
-        Some("boot") => usage_error(&format!("no command {}", args[0])),
-        _ => main(args.into_iter()),
-    }
-}
-
-/// Says what's wrong with the command line of one of its own processes (`boot`, `exec --socket`),
-/// and how that goes.
-fn own_usage_error(problem: &str, usage: &str) -> ExitCode {
-    eprintln!("bottle-vm: {problem}");
-    eprintln!("usage: bottle-vm {usage}");
-    ExitCode::from(FAILED)
-}
-
-/// Says what's wrong with the command line, and how it goes.
-fn usage_error(problem: &str) -> ExitCode {
-    eprintln!("bottle-vm: {problem}");
-    eprintln!("usage: bottle-vm {}", machine::USAGE);
-    ExitCode::from(FAILED)
-}
 
 /// $BOTTLE_VM_HOME, else ~/.bottle/vm.
 pub fn home() -> std::path::PathBuf {

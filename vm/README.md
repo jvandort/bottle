@@ -81,10 +81,10 @@ own (in a checkout, `bin/bottle` does; the first time takes a while).
 
 ## Commands
 
-bottle-vm's commands take this machine's machines, by their names. Bottles -- a machine with a
-repo, served its remotes, its features and credentials -- are [bottle](bottle/README.md)'s, one for
-each thread (and its sidecar), as are credentials, features, `bottle serve`, and runners: other
-machines, where bottle runs their bottle-runner over ssh.
+bottle-runner's `vm` commands take this machine's machines, by their names, and its `disk` commands
+its disks. Bottles -- a machine with a repo, served its remotes, its features and credentials -- are
+[bottle](bottle/README.md)'s, one for each thread (and its sidecar), as are credentials, features,
+`bottle serve`, and runners: other machines, where bottle runs their bottle-runner over ssh.
 
 | Command | |
 | --- | --- |

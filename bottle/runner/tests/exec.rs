@@ -19,9 +19,8 @@ use std::time::{Duration, Instant};
 
 use rustix::termios::LocalModes;
 
-/// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
-/// machine's, under `vm`.
-fn bottle_vm(args: &[&str]) -> Command {
+/// bottle-runner, given `args`, under `vm` unless they're one of its other commands (disk, boot).
+fn bottle_runner(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-runner"));
     if !matches!(args.first(), Some(&"disk" | &"boot")) {
         command.arg("vm");
@@ -93,9 +92,9 @@ impl Agent {
         self.dir.join("exec.sock")
     }
 
-    /// `bottle-vm exec`, for this agent, with `args` after the socket.
+    /// `vm exec`, for this agent, with `args` after the socket.
     fn exec(&self, args: &[&str]) -> Command {
-        let mut command = bottle_vm(&["exec", "--socket"]);
+        let mut command = bottle_runner(&["exec", "--socket"]);
         command.arg(self.socket()).args(args);
         command
     }
@@ -190,20 +189,20 @@ fn exits_255_saying_why_when_the_command_cant_run() {
     let out = agent.output(&["/no/such/program"], b"");
     assert_eq!(out.status.code(), Some(255));
     assert!(
-        text(&out.stderr).starts_with("bottle-vm: /no/such/program: "),
+        text(&out.stderr).starts_with("bottle-runner: /no/such/program: "),
         "{}",
         text(&out.stderr)
     );
 
-    let out = bottle_vm(&["exec", "--socket", "/no/such/socket", "true"])
+    let out = bottle_runner(&["exec", "--socket", "/no/such/socket", "true"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(255));
-    assert!(text(&out.stderr).starts_with("bottle-vm: "));
+    assert!(text(&out.stderr).starts_with("bottle-runner: "));
 
-    let out = bottle_vm(&["exec", "--socket", "/s"]).output().unwrap();
+    let out = bottle_runner(&["exec", "--socket", "/s"]).output().unwrap();
     assert_eq!(out.status.code(), Some(255));
-    assert!(text(&out.stderr).contains("bottle-vm exec --socket SOCKET"));
+    assert!(text(&out.stderr).contains("usage: bottle-runner vm create"));
 }
 
 #[test]
@@ -246,8 +245,8 @@ fn read_until(r: &mut impl Read, seen: &mut Vec<u8>, wanted: &str) {
     }
 }
 
-/// A terminal, as a person would run bottle-vm in: its master side for the test, and the side
-/// bottle-vm gets.
+/// A terminal, as a person would run bottle-runner in: its master side for the test, and the side
+/// bottle-runner gets.
 fn terminal(rows: u16, cols: u16) -> (OwnedFd, OwnedFd) {
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
@@ -291,7 +290,7 @@ fn has_none(fd: &OwnedFd, modes: LocalModes) -> bool {
 }
 
 /// The terminal on stdin made the controlling terminal of a session of its own, as a person's
-/// shell has it: bottle-vm's own.
+/// shell has it: bottle-runner's own.
 fn in_terminal(command: &mut Command) {
     // SAFETY: setsid and TIOCSCTTY between fork and exec, system calls with no allocation.
     unsafe {

@@ -9,18 +9,19 @@ publish.workspace = true
 # registries' images, in one program.
 # bottle links none of it, only the types of what they say to each other (bottle-formats).
 [dependencies]
+bottle-agent-client.workspace = true
 bottle-formats.workspace = true
 bottle-build.workspace = true
 bottle-disk.workspace = true
 bottle-oci.workspace = true
 bottle-vm.workspace = true
 serde_json.workspace = true
+rustix.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
 libc.workspace = true
-rustix.workspace = true
 sha2.workspace = true
 tar.workspace = true
 

@@ -262,6 +262,7 @@ dependencies = [
 name = "bottle-runner"
 version = "0.1.0"
 dependencies = [
+ "bottle-agent-client",
  "bottle-build",
  "bottle-disk",
  "bottle-formats",
@@ -301,7 +302,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "signal-hook 0.4.6",
 ]
 
 [[package]]

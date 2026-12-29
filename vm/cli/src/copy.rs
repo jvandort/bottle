@@ -1,27 +1,21 @@
-//! `bottle-vm cp SRC DST`: a file or a directory copied into, out of, or between machines, as
-//! cp -r would: into DST if it's a directory, else as DST. MACHINE:PATH is a path in that machine
-//! (a relative one from its workdir, as `exec` runs there); `-` is a tar of it on stdin (SRC) or
-//! stdout (DST), as another's cp makes or takes it (another machine's bottle-vm's, over ssh); any
-//! other is a path here. One side at least is in a machine, or `-`, and a machine must be running:
-//! cp starts none. It's a tar, packed by tar on one side and unpacked by it on the other, by way of
-//! this machine.
+//! A file or a directory copied into, out of, or between machines, as cp -r would: into where it's
+//! going if that's a directory, else as it. One side at least is in a machine, or a stream, and a
+//! machine must be running, as this starts none. It's a tar, packed by tar on one side and unpacked by
+//! it on the other, by way of this machine.
 //!
-//! In a machine, it's its tar's, as `exec`'s user there. Here, it's unpacked by this machine's tar,
-//! which keeps it to where it's unpacked. Either way it's unpacked beside DST first, so nothing is
-//! there until all of it is: a copy that fails leaves DST as it was. Says where it went.
+//! In a machine, it's its tar's, as the machine's user there. Here, it's unpacked by this machine's
+//! tar, which keeps it to where it's unpacked. Either way it's unpacked beside where it's going
+//! first, so nothing is there until all of it is: a copy that fails leaves that as it was.
 
+use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
 use std::thread::{self, JoinHandle};
 
-use crate::FAILED;
 use crate::machine;
-
-pub const USAGE: &str =
-    "cp SRC DST    (either MACHINE:PATH, - for a tar on stdin or stdout, or a path here)";
 
 /// In a machine, whatever $1 names, as a tar of it alone: its last name, and what's under it.
 const PACK: &str = r#"p=$(realpath -e -- "$1") && exec tar -C "$(dirname -- "$p")" -cf - -- "$(basename -- "$p")""#;
@@ -51,48 +45,22 @@ printf '%s\n' "$t"
 
 /// One side of a copy.
 #[derive(Debug, PartialEq)]
-enum Side {
+pub enum Side {
+    /// A path here.
     Here(PathBuf),
+    /// A path in a machine, by its name. A relative one is from its workdir.
     In(String, String),
-    /// A tar, on stdin or stdout.
+    /// A tar, as another machine's copy makes or takes it.
     Stream,
 }
 
-impl Side {
-    /// `-`; MACHINE:PATH, if what's before the first colon is a machine there is; else a path here
-    /// (so ./a:b is one).
-    fn parse(arg: &str) -> Side {
-        if arg == "-" {
-            return Side::Stream;
-        }
-        match arg.split_once(':') {
-            Some((name, path)) if machine::is_machine(name) => Side::In(
-                name.to_string(),
-                if path.is_empty() { "." } else { path }.to_string(),
-            ),
-            _ => Side::Here(arg.into()),
-        }
-    }
-}
-
-pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
-    let args: Vec<String> = args.collect();
-    let [src, dst] = &args[..] else {
-        return crate::usage_error(USAGE);
-    };
-    let dst_side = Side::parse(dst);
-    let streamed = dst_side == Side::Stream;
-    match copy(Side::parse(src), dst_side, src, dst) {
-        // Where it went, but for a tar on stdout, which is all that's there.
-        Ok(to) => {
-            if !streamed {
-                println!("{to}");
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("bottle-vm: {e}");
-            ExitCode::from(FAILED)
+/// As `cp` is given it.
+impl fmt::Display for Side {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Side::Here(path) => write!(f, "{}", path.display()),
+            Side::In(machine, path) => write!(f, "{machine}:{path}"),
+            Side::Stream => write!(f, "-"),
         }
     }
 }
@@ -108,15 +76,15 @@ struct Ran {
 }
 
 /// What packs the tar a copy is: this machine's tar, or a machine's, run on a thread that writes it
-/// to a pipe; or whoever sends it on stdin.
+/// to a pipe; or whoever sends the stream.
 enum Packing {
     Here(Child),
     In(JoinHandle<Ran>),
-    Stdin,
+    Stream,
 }
 
 impl Packing {
-    /// Whether it packed what it was asked, and what it said: so, for stdin, whoever's sent it.
+    /// Whether it packed what it was asked, and what it said: for a stream, that's for whoever sends it.
     fn finish(self) -> io::Result<(bool, String)> {
         match self {
             Packing::Here(tar) => {
@@ -128,13 +96,20 @@ impl Packing {
                 let ran = packing.join().unwrap();
                 Ok((ran.done, ran.said))
             }
-            Packing::Stdin => Ok((true, String::new())),
+            Packing::Stream => Ok((true, String::new())),
         }
     }
 }
 
-fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String> {
-    match (&src, &dst) {
+/// Copies `src` to `dst`: where it went, as `cp` is given it, or "" for a stream. A stream is read from
+/// `input`, or written to `output`.
+pub fn copy(
+    src: &Side,
+    dst: &Side,
+    input: impl Read + Send + 'static,
+    output: &mut impl Write,
+) -> io::Result<String> {
+    match (src, dst) {
         (Side::Here(_), Side::Here(_)) => {
             return Err(other(
                 "cp copies into or out of a machine: name one, MACHINE:PATH",
@@ -147,16 +122,16 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
         _ => {}
     }
     // Before anything's packed.
-    for side in [&src, &dst] {
+    for side in [src, dst] {
         if let Side::In(name, _) = side
             && !machine::is_running(name)
         {
             return Err(other(format!("{name} isn't running")));
         }
     }
-    let (mut reader, packing): (Box<dyn Read + Send>, Packing) = match &src {
+    let (mut reader, packing): (Box<dyn Read + Send>, Packing) = match src {
         Side::Here(from) => {
-            let mut tar = pack_here(from, src_arg)?;
+            let mut tar = pack_here(from)?;
             (Box::new(tar.stdout.take().unwrap()), Packing::Here(tar))
         }
         Side::In(machine, from) => {
@@ -167,31 +142,31 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
                 thread::spawn(move || in_machine(&machine, PACK, &from, io::empty(), &mut writer));
             (Box::new(reader), Packing::In(packing))
         }
-        Side::Stream => (Box::new(io::stdin()), Packing::Stdin),
+        Side::Stream => (Box::new(input), Packing::Stream),
     };
     match dst {
         Side::In(machine, to) => {
             let mut out = Vec::new();
-            let unpacked = in_machine(&machine, UNPACK, &to, reader, &mut out);
+            let unpacked = in_machine(machine, UNPACK, to, reader, &mut out);
             let (sent, sent_said) = packing.finish()?;
             // What sent it says why first, but for this machine's tar, which ends when what it
             // sends to does.
             let first = matches!(src, Side::Here(_));
             if !sent && !first {
                 return Err(other(format!(
-                    "couldn't copy {src_arg}: {}",
+                    "couldn't copy {src}: {}",
                     or(&sent_said, "it sent nothing")
                 )));
             }
             if !unpacked.done {
                 return Err(other(format!(
-                    "couldn't copy {src_arg} to {dst_arg}: {}",
+                    "couldn't copy {src} to {dst}: {}",
                     or(&unpacked.said, "it failed")
                 )));
             }
             if !sent {
                 return Err(other(format!(
-                    "couldn't copy {src_arg}: {}",
+                    "couldn't copy {src}: {}",
                     or(&sent_said, "tar failed")
                 )));
             }
@@ -201,25 +176,25 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
             ))
         }
         Side::Here(to) => {
-            let unpacked = unpack_here(&mut reader, &to, src_arg);
+            let unpacked = unpack_here(&mut reader, to, src);
             drop(reader);
             let (sent, said) = packing.finish()?;
             match unpacked {
                 Ok(target) if sent => Ok(target),
                 Err(e) if sent => Err(e),
                 _ => Err(other(format!(
-                    "couldn't copy {src_arg}: {}",
+                    "couldn't copy {src}: {}",
                     or(&said, "it sent nothing")
                 ))),
             }
         }
         Side::Stream => {
-            io::copy(&mut reader, &mut io::stdout())?;
+            io::copy(&mut reader, output)?;
             drop(reader);
             let (sent, said) = packing.finish()?;
             if !sent {
                 return Err(other(format!(
-                    "couldn't copy {src_arg}: {}",
+                    "couldn't copy {src}: {}",
                     or(&said, "it sent nothing")
                 )));
             }
@@ -229,10 +204,11 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
 }
 
 /// This machine's tar of `from`, a file or a directory here: its last name, and what's under it.
-fn pack_here(from: &Path, src_arg: &str) -> io::Result<Child> {
+fn pack_here(from: &Path) -> io::Result<Child> {
     if fs::symlink_metadata(from).is_err() {
         return Err(other(format!(
-            "couldn't copy {src_arg}: there's no such file or directory"
+            "couldn't copy {}: there's no such file or directory",
+            from.display()
         )));
     }
     // Its last name, and where it is: what `..` or `.` name, if it's that.
@@ -263,7 +239,7 @@ fn pack_here(from: &Path, src_arg: &str) -> io::Result<Child> {
 
 /// The tar `reader` reads, of one thing, unpacked here as cp -r would put it: into `to` if it's a
 /// directory, else as `to`; beside it first. Where it went.
-fn unpack_here(reader: &mut dyn Read, to: &Path, src_arg: &str) -> io::Result<String> {
+fn unpack_here(reader: &mut dyn Read, to: &Path, src: &Side) -> io::Result<String> {
     let into = to.is_dir();
     let beside = if into {
         to.to_path_buf()
@@ -296,7 +272,7 @@ fn unpack_here(reader: &mut dyn Read, to: &Path, src_arg: &str) -> io::Result<St
     let unpacked = unpack.wait()?.success();
     let names: Vec<_> = fs::read_dir(&scratch.0)?.collect::<Result<_, _>>()?;
     if !unpacked || names.len() != 1 {
-        return Err(other(format!("couldn't copy {src_arg}: it sent nothing")));
+        return Err(other(format!("couldn't copy {src}: it sent nothing")));
     }
     let copied = names[0].path();
     let target = if into {
@@ -313,7 +289,7 @@ fn unpack_here(reader: &mut dyn Read, to: &Path, src_arg: &str) -> io::Result<St
     }
     if is_dir(&copied) && fs::symlink_metadata(&target).is_ok() {
         return Err(other(format!(
-            "{} exists, and {src_arg} is a directory",
+            "{} exists, and {src} is a directory",
             target.display()
         )));
     }
@@ -365,18 +341,5 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_colon_names_a_machine_only_if_there_is_one() {
-        assert_eq!(Side::parse("./a:b"), Side::Here("./a:b".into()));
-        assert_eq!(Side::parse("nope:x"), Side::Here("nope:x".into()));
-        assert_eq!(Side::parse("-"), Side::Stream);
-        assert_eq!(Side::parse("./-"), Side::Here("./-".into()));
     }
 }

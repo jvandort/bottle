@@ -964,7 +964,7 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | `bottle runner add` / `ls` / `check` / `ssh` / `detach` / `attach` / `rm` | The other machines bottle makes bottles on (see Runners) |
 | `bottle auth set` / `list` / `rm` | Credentials bottles get (see Credentials) |
 | `bottle serve start` / `restart` / `stop` | What bottles' machines route to bottle: their git, credentials, ssh and messages; it stops itself once every thread is paused |
-| `bottle vm ...` | bottle-runner, which runs every bottle's VM, its machine, and builds images: `bottle vm ls`, `bottle vm stop MACHINE`, and the rest (see [bottle-vm's commands](../vm/README.md#commands)) |
+| `bottle vm ...` | bottle-runner, which runs every bottle's VM, its machine, and builds images: `bottle vm ls`, `bottle vm stop MACHINE`, and the rest (see [its commands](../vm/README.md#commands)) |
 
 Each command records what it did in `~/.bottle/logs/bottle.log`. One that takes
 longer than `BOTTLE_SLOW` seconds (a fifth of a second unless set) also records where
@@ -1093,7 +1093,8 @@ their images).
 
 What needs a machine's disks, processes, or network runs where the machines are, in one program,
 `bottle-runner`. Bottle runs it here, and over ssh on a runner, in the same way. It wires together
-libraries that know nothing of bottle, each with a group of commands:
+libraries that know nothing of bottle, and gives each a group of commands. The commands, their
+arguments, and what they print are bottle-runner's, and the libraries have none:
 
 | Command | Library | |
 | --- | --- | --- |

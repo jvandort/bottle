@@ -258,7 +258,7 @@ impl<'a> Machine<'a> {
             name,
             kept: false,
         };
-        machine::start_now(&machine.name, matches!(network, Network::Direct))?;
+        machine::start(&machine.name, matches!(network, Network::Direct))?;
         Ok(machine)
     }
 

@@ -5,9 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
-/// machine's, under `vm`.
-fn bottle_vm(args: &[&str]) -> Command {
+/// bottle-runner, given `args`, under `vm` unless they're one of its other commands (disk, boot).
+fn bottle_runner(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-runner"));
     if !matches!(args.first(), Some(&"disk" | &"boot")) {
         command.arg("vm");
@@ -47,7 +46,7 @@ impl Fixture {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = bottle_vm(args);
+        let mut command = bottle_runner(args);
         command.envs(self.env());
         command
     }

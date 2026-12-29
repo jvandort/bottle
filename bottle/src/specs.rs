@@ -18,7 +18,7 @@
 //!
 //! A spec can also give the bottle permissions, what bottle serve lets it do beyond what every bottle
 //! may (see PERMISSIONS), and labels: its creator's names for it, which bottle-vm doesn't read (bottle's
-//! say which thread it's for), shown with its machine (`bottle-vm ls`) and to bottles with
+//! say which thread it's for), shown with its machine (`bottle vm ls`) and to bottles with
 //! list-bottles:
 //!
 //! ```json

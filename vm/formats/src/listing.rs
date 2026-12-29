@@ -32,14 +32,14 @@ impl fmt::Display for State {
     }
 }
 
-/// `bottle-vm status NAME --json`.
+/// `bottle-runner vm status NAME --json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub name: String,
     pub state: State,
 }
 
-/// A row of `bottle-vm ls --json`: a machine, and how it was made (None for one whose config
+/// A row of `bottle-runner vm ls --json`: a machine, and how it was made (None for one whose config
 /// can't be read).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -82,7 +82,7 @@ pub struct Disk {
     pub target: Option<String>,
 }
 
-/// `bottle-vm info --json`: the machine bottle-vm runs on, as its VMs can have it.
+/// `bottle-runner vm info --json`: the machine it runs on, as its VMs can have it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub memory_mib: u64,

@@ -25,7 +25,7 @@
 //! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-runner would: create,
 //! configure, resize (configure's memory), start, delete, build, or an exec's contract, trust, hosts, mkdir or workspace (create and
 //! delete for one machine alone as create:NAME, delete:NAME); failures
-//! look like bottle-runner's, `bottle-vm: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
+//! look like bottle-runner's, `bottle-runner: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
 //! $FAKE_CLI_SLOW_SECONDS (default 30), to be interrupted. An exec whose command has
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
 //! 3. One with $FAKE_CLI_CHANGED in it fails as tar does on a file that changes as it reads it,
@@ -132,9 +132,9 @@ fn taken<T: DeserializeOwned>(path: &str, text: &str) -> Result<Value, ExitCode>
     }
 }
 
-/// Its own failure, as bottle-vm in it says one.
+/// Its own failure, as bottle-runner says one.
 fn fail(message: &str) -> ExitCode {
-    eprintln!("bottle-vm: {message}");
+    eprintln!("bottle-runner: {message}");
     ExitCode::from(1)
 }
 
@@ -430,7 +430,7 @@ fn files(dir: &Path, under: &str, into: &mut BTreeMap<String, String>) {
     }
 }
 
-/// `disk ...`, as bottle-vm has it.
+/// `disk ...`, as bottle-runner has it.
 fn disk(args: &[&str]) -> ExitCode {
     let mut state = State::open();
     let result = match args {
@@ -1397,7 +1397,7 @@ fn run(
     let mut child = match child.spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("bottle-vm: {}: {e}", argv[0]);
+            eprintln!("bottle-runner: {}: {e}", argv[0]);
             return ExitCode::from(127);
         }
     };

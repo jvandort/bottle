@@ -11,9 +11,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-/// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
-/// machine's, under `vm`.
-fn bottle_vm(args: &[&str]) -> Command {
+/// bottle-runner, given `args`, under `vm` unless they're one of its other commands (disk, boot).
+fn bottle_runner(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-runner"));
     if !matches!(args.first(), Some(&"disk" | &"boot")) {
         command.arg("vm");
@@ -80,7 +79,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = bottle_vm(args);
+        let mut command = bottle_runner(args);
         command
             .env("BOTTLE_VM_HOME", self.dir.join("home"))
             .env("BOTTLE_BOOT", self.dir.join("boot"))
@@ -398,7 +397,7 @@ fn a_mounted_disk_outlives_its_machine_grows_gives_back_what_is_deleted_and_move
 
     f.root("m1");
     f.ok(&["create", "m1", "--disk", "m1:/", "--disk", "v1:/data"]);
-    // What's refused of disks and machines is bottle-vm's disks.rs's, but for what the CLI is given.
+    // What's refused of disks and machines is tested in bottle-vm's tests/disks.rs, but for what the CLI is given.
     let refused = |args: &[&str], said: &str| {
         let out = f.cli(args);
         let stderr = String::from_utf8_lossy(&out.stderr);

@@ -143,7 +143,7 @@ impl Contract {
                 .lines()
                 .last()
                 .unwrap_or_default()
-                .trim_start_matches("bottle-vm: ")
+                .trim_start_matches("bottle-runner: ")
                 .to_string());
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
