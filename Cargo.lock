@@ -170,6 +170,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "signal-hook 0.4.6",
+ "syn 2.0.119",
  "tar",
  "time",
 ]

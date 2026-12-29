@@ -30,6 +30,7 @@ time.workspace = true
 [dev-dependencies]
 libc.workspace = true
 rcgen.workspace = true
+syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit", "printing"] }
 
 # The tests that run another package's program (see `cargo xtask test`, which builds them and
 # turns this on): without it, `cargo test` has none of them.
