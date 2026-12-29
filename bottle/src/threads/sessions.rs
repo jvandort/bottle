@@ -9,7 +9,7 @@ use crate::notes;
 use crate::repos::{Repo, Which};
 
 use super::CLAUDE;
-use super::lifecycle::{bottle_for, workdir};
+use super::lifecycle::{bottle_for, bottle_mounts};
 use super::others::bring_repos;
 use super::pause::resume;
 use super::sidecar::{refit, start_sidecar, stop_sidecar};
@@ -29,7 +29,16 @@ use super::{TERM, Thread, lock};
 ///
 /// Each repo's notes' rules are linked to in ~/.claude/rules then too, since where they are is the
 /// thread's to say, not its image's. `shared` is the notes, with the name of each one's link.
-pub(super) fn session_script(session: &str, shared: &[(String, String)]) -> String {
+///
+/// So is where the checkouts are, and each of `checkouts` is recorded as trusted in ~/.claude.json.
+/// The claude feature's CLAUDE_CODE_SANDBOXED keeps Claude from asking about any, but without the
+/// record Claude still ignores the permissions.allow of a repo's own .claude/settings.json, and says
+/// so.
+pub(super) fn session_script(
+    session: &str,
+    checkouts: &[String],
+    shared: &[(String, String)],
+) -> String {
     if session != CLAUDE {
         return "exec bash -l".into();
     }
@@ -54,8 +63,17 @@ pub(super) fn session_script(session: &str, shared: &[(String, String)]) -> Stri
             paths.join(" ")
         ),
     };
+    let trusted: Vec<String> = checkouts.iter().map(|path| q(path)).collect();
+    let trust = format!(
+        "c=\"$HOME/.claude.json\"; \
+         if jq \"reduce \\$ARGS.positional[] as \\$d (.; .projects[\\$d].hasTrustDialogAccepted = true)\" \
+         \"$c\" --args {} >\"$c.new\" 2>/dev/null; \
+         then mv \"$c.new\" \"$c\"; else rm -f \"$c.new\"; fi; ",
+        trusted.join(" ")
+    );
     refresh
         + &links
+        + &trust
         + concat!(
             "set --; ",
             // Claude keeps a directory's conversations under its path, all but letters and digits
@@ -179,14 +197,15 @@ pub fn attach(
     engine.touch(&thread.bottle)?;
     title(&thread.name);
     // -f detaches anything else on it: closing a terminal doesn't hang up its attach inside the VM.
+    let mounts = bottle_mounts(engine, repo, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
         "sh".into(),
         "-c".into(),
         attach_script(),
         "attach".into(),
         session.into(),
-        session_command(session, &shared_notes(repo, thread)),
-        workdir(engine, repo, thread)?,
+        session_command(session, &mounts, &shared_notes(repo, thread)),
+        mounts[0].clone(),
     ];
     engine.attach(&thread.bottle, &argv, None)
 }
@@ -357,6 +376,7 @@ pub(super) fn ensure_session(
             false,
         )?;
     }
+    let mounts = bottle_mounts(engine, repo, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
         "env".into(),
         format!("TERM={TERM}"),
@@ -364,9 +384,9 @@ pub(super) fn ensure_session(
         "attach".into(),
         "--background".into(),
         "--dir".into(),
-        workdir(engine, repo, thread)?,
+        mounts[0].clone(),
         "--cmd".into(),
-        session_command(session, &shared_notes(repo, thread)),
+        session_command(session, &mounts, &shared_notes(repo, thread)),
         session.into(),
     ];
     let starting = match session {
@@ -388,8 +408,8 @@ fn shared_notes(repo: &Repo, thread: &Thread) -> Vec<(String, String)> {
 }
 
 /// What a session runs, as shpool's --cmd takes it.
-pub fn session_command(session: &str, shared: &[(String, String)]) -> String {
-    ["sh", "-c", &session_script(session, shared)]
+pub fn session_command(session: &str, checkouts: &[String], shared: &[(String, String)]) -> String {
+    ["sh", "-c", &session_script(session, checkouts, shared)]
         .iter()
         .map(|a| crate::shell::quote(a))
         .collect::<Vec<_>>()

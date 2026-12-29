@@ -79,6 +79,8 @@ JSON
 # No folder is trusted here. CLAUDE_CODE_SANDBOXED (containerEnv) tells Claude
 # that the bottle is the sandbox, so it asks about none. Trusting / wouldn't
 # do, since Claude looks for a trusted parent no higher than a git repo's root.
+# The thread's checkouts are, as its session starts (bottle's sessions.rs), as
+# Claude ignores a repo's own permissions.allow without that.
 cat > "$home/.claude.json" <<JSON
 {
   "hasCompletedOnboarding": true,

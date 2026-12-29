@@ -84,6 +84,30 @@ fn a_repos_threads_get_its_other_repos_with_their_next_bottles_and_keep_them() {
 }
 
 #[test]
+fn claude_trusts_every_repo_of_the_thread() {
+    let f = Bottle::new();
+    f.ok(&["configure", &git_arg(&repo(&f, "src", "tool"))]);
+    f.ok(&["new", "fix-it"]);
+    f.ok(&["claude", "fix-it"]);
+    let machine = f.machine("fix-it");
+    let ran = machine["sessions"]["claude"].as_str().unwrap();
+    let (_, rest) = ran.split_once(" --args ").unwrap();
+    let mut trusted: Vec<&str> = rest.split_once(" >").unwrap().0.split(' ').collect();
+    trusted.sort();
+    assert_eq!(
+        trusted,
+        [
+            "/global-notes",
+            "/notes",
+            "/repo-notes/project",
+            "/repo-notes/tool",
+            "/workspace/project",
+            "/workspace/tool"
+        ]
+    );
+}
+
+#[test]
 fn a_thread_can_be_given_another_repo_of_its_own_and_keeps_it() {
     let f = Bottle::new();
     let (tool, lib) = (repo(&f, "src", "tool"), repo(&f, "src", "lib"));
