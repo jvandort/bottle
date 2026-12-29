@@ -34,7 +34,7 @@ use crate::repos::Repo;
 use crate::threads::Thread;
 
 /// Where a thread's bottle has them.
-pub const MOUNT: &str = "/notes";
+pub const MOUNT: &str = crate::specs::NOTES;
 const REMOTE: &str = "bottle";
 pub const OUT: &str = "notes-out";
 pub const IN: &str = "notes-in";
@@ -45,8 +45,8 @@ pub const APPROVED: &str = "host";
 /// What Obsidian writes for whoever has the vault open: theirs, not the notes.
 const GITIGNORE: &str = ".obsidian/\n.trash/\n";
 /// Where the shared stores are mounted: the repos' each in the first.
-pub const REPO_MOUNT: &str = "/repo-notes";
-pub const GLOBAL_MOUNT: &str = "/global-notes";
+pub const REPO_MOUNT: &str = crate::specs::REPO_NOTES;
+pub const GLOBAL_MOUNT: &str = crate::specs::GLOBAL_NOTES;
 /// The repo's store, in the repo's bottle directory: a name no thread can have (threads::create).
 pub const REPO_STORE: &str = "repo-notes";
 /// Each line of an index, one per thread that added it, is kept when two merge: git's own union.

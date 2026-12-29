@@ -73,7 +73,7 @@ pub use wanted::wanted;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than
 /// one, where its own is.
-pub const WORKSPACE: &str = "/workspace";
+pub const WORKSPACE: &str = crate::specs::WORKSPACE;
 pub const CLAUDE: &str = "claude";
 pub const SHELL: &str = "shell";
 /// What a session's programs are told their terminal is. Not the one attached, whose TERM the

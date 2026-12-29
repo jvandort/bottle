@@ -101,6 +101,13 @@ pub fn disks_of(root: Option<String>, disks: BTreeMap<String, String>) -> BTreeM
 /// Where a bottle's root is, as its disks say it.
 pub const ROOT: &str = "/";
 
+/// Where a thread's bottle has its checkouts, so no disk may be: its repos (threads.rs), its notes
+/// and the shared notes (notes.rs).
+pub const WORKSPACE: &str = "/workspace";
+pub const NOTES: &str = "/notes";
+pub const REPO_NOTES: &str = "/repo-notes";
+pub const GLOBAL_NOTES: &str = "/global-notes";
+
 impl Spec {
     /// A spec from its JSON, as a test writes one.
     #[cfg(test)]

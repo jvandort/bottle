@@ -76,12 +76,8 @@ pub fn check_repo_spec(spec: Spec, which: Which) -> Result<Spec, String> {
             given.join(" or ")
         ));
     }
-    let checkouts = [
-        crate::threads::WORKSPACE,
-        crate::notes::MOUNT,
-        crate::notes::REPO_MOUNT,
-        crate::notes::GLOBAL_MOUNT,
-    ];
+    use crate::specs::{GLOBAL_NOTES, NOTES, REPO_NOTES, WORKSPACE};
+    let checkouts = [WORKSPACE, NOTES, REPO_NOTES, GLOBAL_NOTES];
     for (path, _) in spec.mounted() {
         if let Some(dir) = checkouts.iter().find(|dir| crate::specs::within(path, dir)) {
             return Err(format!(
