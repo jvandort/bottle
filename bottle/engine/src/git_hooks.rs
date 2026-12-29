@@ -30,7 +30,7 @@ pub fn hooks_dir() -> io::Result<PathBuf> {
 /// Git's `hooks` in `dir`, each (the hook, this program's `hook` command it is) a script that runs
 /// this program as that command.
 pub fn write(dir: &Path, hooks: &[(&str, &str)]) -> io::Result<PathBuf> {
-    let me = crate::machines::me();
+    let me = crate::me();
     fs::create_dir_all(dir)?;
     for (hook, command) in hooks {
         let script = format!(

@@ -389,7 +389,7 @@ pub fn command(task: &Task, restore: Restore) -> Result<(Command, String), Strin
         .map(|bind| Request::Bind(Box::new(bind)))
         .collect();
     let restore = serde_json::to_string(&restore).unwrap();
-    let mut command = Command::new(crate::machines::me());
+    let mut command = Command::new(crate::me());
     command
         .args(["serve", "--control"])
         .arg(control())

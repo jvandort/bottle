@@ -117,7 +117,7 @@ impl Runner {
         }
         let git_dir = repos::objects_dir(repo)?.parent().unwrap().to_path_buf();
         let ssh = [
-            machines::me(),
+            crate::me(),
             "runner".into(),
             "ssh".into(),
             self.name.clone(),

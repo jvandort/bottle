@@ -65,16 +65,6 @@ pub fn binary() -> String {
         )
 }
 
-/// This program, as a command line names it: $BOTTLE_CLI, if it's set, else the one running.
-pub fn me() -> String {
-    if let Some(given) = std::env::var("BOTTLE_CLI").ok().filter(|c| !c.is_empty()) {
-        return given;
-    }
-    std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "bottle".into())
-}
-
 /// A failure bottle-runner said: no such machine, or anything else.
 #[derive(Debug)]
 pub enum Error {
