@@ -111,7 +111,9 @@ pub fn read_head(reader: &mut impl BufRead) -> Result<Head, Refused> {
     let text: String = head.iter().map(|&b| b as char).collect(); // latin-1
     let mut lines: Vec<String> = text.split("\r\n").map(String::from).collect();
     lines.retain(|l| !l.is_empty());
-    if lines.is_empty() {
+    // A line ends with both. Some servers take either alone as its end too, and would read more
+    // headers in one than are seen here.
+    if lines.is_empty() || lines.iter().any(|l| l.contains(['\r', '\n'])) {
         return Err(Refused::bad_request());
     }
     let request = lines.remove(0);

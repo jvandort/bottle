@@ -431,6 +431,18 @@ fn what_would_send_it_elsewhere_or_echo_it_never_leaves() {
         assert!(answer.starts_with("HTTP/1.1 405 "), "{method}: {answer}");
     }
     assert!(host.nothing_sent());
+    // A header in another, for a host that takes a line feed alone, or a carriage return, as a line's
+    // end.
+    for hidden in ["\n", "\r"] {
+        let answer = host.send(
+            format!(
+                "GET / HTTP/1.1\r\nAuthorization: Bearer {STANDIN}\r\nX: 1{hidden}Host: other.test\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        assert!(answer.starts_with("HTTP/1.1 400 "), "{hidden:?}: {answer}");
+        assert!(host.nothing_sent());
+    }
     // A host at this machine's address, one that isn't anywhere, and one whose certificate isn't
     // its own.
     for (name, status) in [
