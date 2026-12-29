@@ -22,6 +22,9 @@ use bottle_formats::image::Build;
 use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
 
+/// The runner that's this machine, as a runner's name.
+pub const LOCAL: &str = "local";
+
 /// Where bottle-runner runs: on this machine, or a runner's (reached over ssh).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
@@ -65,7 +68,7 @@ pub fn passthrough(command: Option<&str>, mut args: Vec<String>) -> std::process
             ));
         };
         args.drain(..2);
-        runner = Some(named).filter(|r| r != crate::runners::LOCAL);
+        runner = Some(named).filter(|r| r != LOCAL);
     }
     if let Some(command) = command {
         args.insert(0, command.to_string());
@@ -343,10 +346,24 @@ pub struct Mount {
     pub target: String,
 }
 
+/// An image, as a machine is made on it: its top disk, and the environment it gives (builds.rs
+/// finds and builds them).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub disk: String,
+    pub env: BTreeMap<String, String>,
+}
+
+/// Whether `failure` is that a disk wasn't there: found, then deleted by another bottle process's
+/// sweep.
+pub fn is_gone(failure: &str) -> bool {
+    failure.contains("no disk ")
+}
+
 /// What a machine is made with.
 pub struct Create<'a> {
     pub name: &'a str,
-    pub image: &'a crate::builds::Image,
+    pub image: &'a Image,
     pub mounts: Vec<Mount>,
     pub env: BTreeMap<String, String>,
     /// MiB; None: bottle-vm's default. It has all its host's CPUs.
@@ -465,7 +482,7 @@ pub fn delete(machine: &str, cli: &Cli) -> Result<(), String> {
         run(cli, &strings(&["vm", "delete", machine, "-f"]), None)?;
     }
     match remove_disk(machine, cli) {
-        Err(e) if crate::builds::is_gone(&e) => Ok(()),
+        Err(e) if is_gone(&e) => Ok(()),
         done => done,
     }
 }

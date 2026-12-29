@@ -51,19 +51,13 @@ const BUILD_GIB: u64 = 64;
 /// Held shared while a bottle's made on an image, and exclusive by the sweep, in bottle's home.
 const LOCK: &str = "images.lock";
 
-/// An image, as a machine is made on it: its top disk, and the environment it gives.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Image {
-    pub disk: String,
-    pub env: BTreeMap<String, String>,
-}
+pub use crate::machines::{Image, is_gone};
 
-impl Image {
-    fn of(disk: &Disk) -> Image {
-        Image {
-            disk: disk.name.clone(),
-            env: env_of(disk),
-        }
+/// The image a machine on `disk` is made on.
+fn image_of(disk: &Disk) -> Image {
+    Image {
+        disk: disk.name.clone(),
+        env: env_of(disk),
     }
 }
 
@@ -205,12 +199,6 @@ fn convert_old(there: &mut [Disk], cli: &machines::Cli) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `failure` is that a disk wasn't there: found, then deleted by another bottle process's
-/// sweep.
-pub fn is_gone(failure: &str) -> bool {
-    failure.contains("no disk ")
-}
-
 /// Held while a bottle's made on an image, from finding it until its machine is on it: the sweep
 /// waits for none, and is skipped meanwhile.
 pub struct Hold(#[allow(dead_code)] File);
@@ -273,10 +261,10 @@ fn build_missing(
     let Some((packages_in, image_in)) = all.on_base else {
         // Up to date, if it was just built.
         if built {
-            return Ok((Image::of(&base), true));
+            return Ok((image_of(&base), true));
         }
         let (base, updated) = up_to_date(base, &tag, features, &mut there, runner)?;
-        return Ok((Image::of(&base), updated));
+        return Ok((image_of(&base), updated));
     };
 
     let (tag, inputs) = (images::packages_tag(features, &keys), packages_in);
@@ -296,12 +284,12 @@ fn build_missing(
 
     let (tag, inputs) = (images::image_tag(features, &keys), image_in);
     match current(&there, &inputs, Some(&packages.name)) {
-        Some(disk) => Ok((Image::of(disk), built)),
+        Some(disk) => Ok((image_of(disk), built)),
         None => {
             let disk = build_with(&tag, &inputs, repos, &mut there, runner, |repos| {
                 images::image_with(&packages.name, features, repos)
             })?;
-            Ok((Image::of(&disk), true))
+            Ok((image_of(&disk), true))
         }
     }
 }

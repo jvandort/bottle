@@ -26,7 +26,7 @@ use crate::services::Network;
 use crate::shell::quote as shell_quote;
 use crate::{daemon, services};
 
-pub const LOCAL: &str = "local";
+pub use crate::machines::LOCAL;
 /// Where on a runner, under its user's home, bottle keeps bare mirrors of the repos its machines
 /// mount objects from.
 const MIRRORS: &str = ".bottle/git";
