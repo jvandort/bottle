@@ -215,7 +215,7 @@ pub(super) fn command() -> Command {
         .about("Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.")
         .long_about(
             "Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.\n\nWith no \
-             command, a menu of your repos and their threads: what threads propose to the notes they share, \
+             command, a TUI of your repos and their threads: what threads propose to the notes they share, \
              waiting for your review, the notes themselves, each thread's branches, and the notes deleted \
              threads left. In a repo it starts in that repo's view, elsewhere in the global one. Without a \
              terminal, the view it would start in, listed.",
@@ -313,7 +313,7 @@ pub(super) fn command() -> Command {
                 .about("put a paused thread away")
                 .long_about(
                     "Archive a paused thread you think you're done with, keeping all of it: its snapshot, notes, \
-                     and lane. It's left out of everything after: the menu but for its Archived section, and every command that takes a thread. Its bottle/THREAD remote goes, so a fetch \
+                     and lane. It's left out of everything after: the TUI but for its Archived section, and every command that takes a thread. Its bottle/THREAD remote goes, so a fetch \
                      of every remote leaves it alone, and comes back when it's unarchived. Its proposals to the \
                      shared notes stay. A new thread can't take its name. A thread with a bottle is paused \
                      first, if you say so on a terminal, as `bottle pause THREAD` does.",

@@ -1,7 +1,7 @@
 //! Sizes on disk: what only a thread or one of its branches holds in git, and a directory's.
 //!
 //! What a thread holds in git takes a walk of the repo (`git rev-list --disk-usage`), up to half a
-//! second in a big one, so the menu draws without them and fills them in as they come: a Walk says
+//! second in a big one, so the TUI draws without them and fills them in as they come: a Walk says
 //! what to walk, and `run` walks a list of them, a few at a time.
 
 use std::collections::VecDeque;

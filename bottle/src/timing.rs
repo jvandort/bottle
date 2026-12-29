@@ -1,7 +1,7 @@
 //! Where a command's time went, in bottle.log, when it was slow.
 //!
 //! Every process bottle runs through git.rs, the engine, or bottle-runner is timed. A command, or a
-//! menu's view, that took longer than BOTTLE_SLOW seconds (default 0.2) is recorded under "timing"
+//! TUI's view, that took longer than BOTTLE_SLOW seconds (default 0.2) is recorded under "timing"
 //! with how long it took and how much of that was its processes, then each process, with when it
 //! started and how long it took. Processes run at once each count, so theirs can add up to more
 //! than the whole. Steps of bottle's own are listed too, in parentheses, each over the processes

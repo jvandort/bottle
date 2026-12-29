@@ -21,7 +21,7 @@ use crate::{lanes, notes};
 /// Whose commits a proposal's are: every bottle's agent.
 const AGENT: &str = "genie";
 
-/// A store of shared notes, as the menu shows it.
+/// A store of shared notes, as the TUI shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Store {
     /// Short, for a proposal's row: `global`, or the repo's name.

@@ -12,8 +12,8 @@ publish.workspace = true
 bottle-formats.workspace = true
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
 crossterm = { version = "0.29.0", default-features = false, features = ["events"] }
-# The notes menu (cli/menu.rs): drawn from its state, styled, and tested by drawing it to a
-# buffer. Its widgets and layout, for menus that look good, here and in what comes of them.
+# The TUI (cli/tui.rs): drawn from its state, styled, and tested by drawing it to a
+# buffer. Its widgets and layout, for TUIs that look good, here and in what comes of them.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 flate2.workspace = true
 lzma-rust2.workspace = true

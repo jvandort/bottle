@@ -1,4 +1,4 @@
-//! The notes menu: `bottle` alone. It has two views. A repo's, where `bottle`
+//! The TUI: `bottle` alone. It has two views. A repo's, where `bottle`
 //! starts in a repo, has what its threads propose to its shared notes (review.rs), its shared
 //! notes, its threads' own, and the notes its deleted threads left. The global view, where it
 //! starts elsewhere and `-` goes up to, has the global notes and what threads propose to them, then
@@ -8,7 +8,7 @@
 //! Enter only moves between views. A proposal is reviewed one of two ways. Its diff (`d`): git's, paged, then asked
 //! whether to accept it, which is curate's review of it, all of it staged, and integrated. Or
 //! curate (`c`): the review begun, and a shell in the store to carry it on with your own tools,
-//! the menu back when you leave it. Nothing is accepted that wasn't read.
+//! the TUI back when you leave it. Nothing is accepted that wasn't read.
 //!
 //! The notes deleted threads left are listed to read, then delete (`D`), their thread's name typed
 //! first: what's worth keeping of them is copied out by hand. Any notes listed open in Obsidian
@@ -17,7 +17,7 @@
 //! and `D` deletes it. `/` searches, and `n` and `N` find again. Moving is vim's: `j` and `k`, `gg`
 //! and `G`, `{` and `}` by section, as by paragraph, and Ctrl-d, Ctrl-u, Ctrl-f, and Ctrl-b by page.
 //!
-//! What it does with a key, and what it draws, are Menu's, testable without a terminal: drawn to
+//! What it does with a key, and what it draws, are Tui's, testable without a terminal: drawn to
 //! ratatui's TestBackend there, as to the terminal here.
 
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ use crate::{git, obsidian, threads};
 use super::thread_commands::{archive_asking, claude, delete_asking, interactive};
 use super::{Outcome, prompt};
 
-/// `bottle` alone: the menu, in the repo's view in a repo, else the global. Without a terminal, that
+/// `bottle` alone: the TUI, in the repo's view in a repo, else the global. Without a terminal, that
 /// view listed.
 pub(super) fn main(engine: &Engine) -> Outcome {
     let repo = repos::current(None).ok();
@@ -163,7 +163,7 @@ pub fn walk_all(items: &mut [Item]) {
     }
 }
 
-/// A row of the menu.
+/// A row of the TUI.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Heading(String),
@@ -385,7 +385,7 @@ impl Branch {
     }
 }
 
-/// What the menu shows: the global notes and every repo, one repo's notes and threads, or one
+/// What the TUI shows: the global notes and every repo, one repo's notes and threads, or one
 /// thread's branches.
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
@@ -409,7 +409,7 @@ impl View {
         }
     }
 
-    /// The menu's title.
+    /// The TUI's title.
     pub fn title(&self) -> String {
         match self {
             View::Global => "global".into(),
@@ -1274,7 +1274,7 @@ fn remnant_items(repo: &Path, remnants: &crate::remnants::Remnants, left: bool) 
     items
 }
 
-/// The menu as text for a program to read, for when there's no terminal to show it on: a line
+/// The TUI as text for a program to read, for when there's no terminal to show it on: a line
 /// per item, its fields split by tabs, and each table's header line before its rows, with a PATH
 /// column at the end.
 pub fn listing(items: &[Item]) -> String {
@@ -1368,7 +1368,7 @@ fn changes(p: &Proposal) -> String {
     }
 }
 
-pub struct Menu {
+pub struct Tui {
     /// What the title says it shows; nothing for just "Notes".
     pub title: String,
     /// The view above this one, which `-` goes to.
@@ -1402,9 +1402,9 @@ pub struct Menu {
     pub archived: bool,
 }
 
-impl Menu {
-    pub fn new(items: Vec<Item>) -> Menu {
-        let mut menu = Menu {
+impl Tui {
+    pub fn new(items: Vec<Item>) -> Tui {
+        let mut tui = Tui {
             title: String::new(),
             up: None,
             items,
@@ -1423,11 +1423,11 @@ impl Menu {
         };
         // A repo's first thread, the most recently active, since that's where you're usually
         // going. Otherwise the first row that isn't to another view: what's here comes first.
-        let first = menu
+        let first = tui
             .choosable()
             .find(|i| {
                 matches!(
-                    menu.items[*i],
+                    tui.items[*i],
                     Item::Thread {
                         state: ThreadIs::Running | ThreadIs::Down,
                         ..
@@ -1435,15 +1435,15 @@ impl Menu {
                 )
             })
             .or_else(|| {
-                menu.choosable()
-                    .find(|i| !matches!(menu.items[*i], Item::Go { .. }))
+                tui.choosable()
+                    .find(|i| !matches!(tui.items[*i], Item::Go { .. }))
             })
-            .or_else(|| menu.choosable().next());
-        menu.state.select(first);
-        menu
+            .or_else(|| tui.choosable().next());
+        tui.state.select(first);
+        tui
     }
 
-    /// The menu's items afresh, the choice kept where it was, as near as there's one.
+    /// The TUI's items afresh, the choice kept where it was, as near as there's one.
     pub fn reload(&mut self, items: Vec<Item>) {
         let at = self.state.selected().unwrap_or(0);
         self.items = items;
@@ -1662,7 +1662,7 @@ impl Menu {
     }
 
     pub fn press(&mut self, key: KeyEvent) -> Action {
-        // Vim's keys for moving; the menu's own are ones vim doesn't use in a list like this.
+        // Vim's keys for moving; the TUI's own are ones vim doesn't use in a list like this.
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if let Some(typed) = &mut self.typing {
             match key.code {
@@ -1754,7 +1754,7 @@ impl Menu {
         Action::Nothing
     }
 
-    /// The keys to say under the menu, and what each does: the chosen row's own, then those of the
+    /// The keys to say under the TUI, and what each does: the chosen row's own, then those of the
     /// ones any row takes that say something here.
     fn keys(&self) -> Vec<(&'static str, &'static str)> {
         let mut keys: Vec<_> = self.row_keys().iter().map(|k| (k.key, k.what)).collect();
@@ -2161,12 +2161,12 @@ impl Menu {
                 .bold(),
             )
             .border_style(Style::new().dark_gray());
-        let menu = List::new(rows)
+        let tui = List::new(rows)
             .block(block)
             .highlight_symbol("▸ ")
             .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        frame.render_stateful_widget(menu, list, &mut self.state);
+        frame.render_stateful_widget(tui, list, &mut self.state);
         let mut spans: Vec<Vec<Span>> = Vec::new();
         let keys = self.keys();
         for (key, what) in keys {
@@ -2196,7 +2196,7 @@ struct RowKey {
 
 type Screen = Terminal<CrosstermBackend<Stdout>>;
 
-/// The menu's screen, cleared: a new Terminal, which draws all of it, as nothing's there. Not
+/// The TUI's screen, cleared: a new Terminal, which draws all of it, as nothing's there. Not
 /// ratatui's clear, which asks the terminal where its cursor is, and waits on one that won't say.
 fn enter() -> io::Result<Screen> {
     terminal::enable_raw_mode()?;
@@ -2214,7 +2214,7 @@ fn leave() {
     let _ = terminal::disable_raw_mode();
 }
 
-/// Between the keys under the menu.
+/// Between the keys under the TUI.
 const KEY_GAP: &str = "  ·  ";
 
 /// The keys, each `widths` wide, split into rows that fit `width` after the leading space: the
@@ -2238,7 +2238,7 @@ fn key_rows(widths: &[usize], width: usize) -> Vec<Vec<usize>> {
     rows
 }
 
-/// The keys' spans, one group a key, as the lines under the menu: as many as they take.
+/// The keys' spans, one group a key, as the lines under the TUI: as many as they take.
 fn key_lines(keys: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> {
     let widths: Vec<usize> = keys
         .iter()
@@ -2260,7 +2260,7 @@ fn key_lines(keys: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> 
         .collect()
 }
 
-/// Run `f` on the terminal as it is outside the menu, then back to the menu.
+/// Run `f` on the terminal as it is outside the TUI, then back to the TUI.
 fn outside<T>(screen: &mut Screen, f: impl FnOnce() -> T) -> io::Result<T> {
     leave();
     let done = f();
@@ -2280,7 +2280,7 @@ fn yes(question: &str) -> bool {
 /// What failed, kept on the terminal until it's read.
 fn shown(e: String) -> String {
     eprintln!("\nbottle: {e}");
-    print!("Press Enter to go back to the menu. ");
+    print!("Press Enter to go back to the TUI. ");
     let _ = io::stdout().flush();
     let _ = io::stdin().lock().read_line(&mut String::new());
     e
@@ -2539,7 +2539,7 @@ fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
     }
 }
 
-/// Archive the thread if it's paused, as there's nothing to ask then: false if there is. The menu
+/// Archive the thread if it's paused, as there's nothing to ask then: false if there is. The TUI
 /// stays up meanwhile, or what the terminal had before it would flash by. False too if something else
 /// is being done to it, as waiting for that is said.
 fn archive_paused(engine: &Engine, repo: &Repo, thread: &str) -> Result<bool, String> {
@@ -2632,15 +2632,15 @@ struct Walking {
 }
 
 impl Walking {
-    /// Walk what `menu` has still to come, in the background: each sent back on `sent` as it's
+    /// Walk what `tui` has still to come, in the background: each sent back on `sent` as it's
     /// walked.
     fn start(
         &mut self,
-        menu: &Menu,
+        tui: &Tui,
         what: &str,
         sent: &std::sync::mpsc::Sender<(u64, Walk, Option<u64>)>,
     ) {
-        let walks = pending(&menu.items);
+        let walks = pending(&tui.items);
         self.view += 1;
         self.left = walks.len();
         self.walks = walks.len();
@@ -2676,33 +2676,33 @@ impl Walking {
     }
 }
 
-/// Show the menu on this terminal until it's left.
+/// Show the TUI on this terminal until it's left.
 ///
 /// `c` and `!` leave it too, for what they hand you to be carried on in your own shell, not one
-/// under a menu you can't see: moved there, if shell.sh's function is there to (else `!` isn't
+/// under a TUI you can't see: moved there, if shell.sh's function is there to (else `!` isn't
 /// offered).
 pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut view = View::starting(current);
-    let viewing = |view: &View| -> Result<Menu, String> {
-        let mut menu = Menu::new(items(engine, view, current)?);
-        menu.up = view.up();
-        menu.moves = std::env::var_os(CD_FILE).is_some();
-        menu.curate = review::has_curate();
-        menu.is_of(view);
-        Ok(menu)
+    let viewing = |view: &View| -> Result<Tui, String> {
+        let mut tui = Tui::new(items(engine, view, current)?);
+        tui.up = view.up();
+        tui.moves = std::env::var_os(CD_FILE).is_some();
+        tui.curate = review::has_curate();
+        tui.is_of(view);
+        Ok(tui)
     };
-    let mut menu = viewing(&view)?;
+    let mut tui = viewing(&view)?;
     // Timed up to when it's drawn: from bottle's start, then from each key that changed it.
-    let shown_as = |view: &View| format!("menu: {}", view.title());
+    let shown_as = |view: &View| format!("tui: {}", view.title());
     let mut timed = Some(format!("{}, the first view", shown_as(&view)));
     // Its sizes still to come, walked in the background, a few at a time, each sent back with
     // the view it's for: one a key's moved on from is dropped when it comes, its walk let finish.
     let (sent, came) = std::sync::mpsc::channel::<(u64, Walk, Option<u64>)>();
     let mut walking = Walking::default();
-    walking.start(&menu, &shown_as(&view), &sent);
+    walking.start(&tui, &shown_as(&view), &sent);
     let failed = |e: io::Error| format!("the terminal: {e}");
     let mut screen = crate::timing::span("terminal", enter).map_err(failed)?;
-    // What's left to do once the menu's gone, if anything.
+    // What's left to do once the TUI's gone, if anything.
     enum Then {
         Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
         Cd(PathBuf),
@@ -2712,11 +2712,11 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
         loop {
             while let Ok((view_of, walk, size)) = came.try_recv() {
                 if view_of == walking.view {
-                    walked(&mut menu.items, &walk, size);
+                    walked(&mut tui.items, &walk, size);
                     walking.came();
                 }
             }
-            crate::timing::span("draw", || screen.draw(|f| menu.draw(f))).map_err(failed)?;
+            crate::timing::span("draw", || screen.draw(|f| tui.draw(f))).map_err(failed)?;
             if let Some(what) = timed.take() {
                 crate::timing::report(&what);
             }
@@ -2732,14 +2732,14 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             if key.kind == KeyEventKind::Release {
                 continue;
             }
-            let status = match menu.press(key) {
+            let status = match tui.press(key) {
                 Action::Leave => return Ok(None),
                 Action::Nothing => continue,
                 Action::Diff(p) => outside(&mut screen, || diff_then_accept(&p)).map_err(failed)?,
                 Action::Review(p) => {
                     return Ok(Some(Then::Review(Box::new(move || review_proposal(&p)))));
                 }
-                // Outside the menu: opening notes Obsidian doesn't know yet asks whether to
+                // Outside the TUI: opening notes Obsidian doesn't know yet asks whether to
                 // restart it, on the terminal.
                 Action::Open(path) => outside(&mut screen, || {
                     made(&path).map_or_else(|e| e, |()| open(&path))
@@ -2792,22 +2792,22 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 }
                 Action::Go(to) => {
                     let from = std::mem::replace(&mut view, to);
-                    menu = viewing(&view)?;
+                    tui = viewing(&view)?;
                     timed = Some(shown_as(&view));
-                    walking.start(&menu, &shown_as(&view), &sent);
+                    walking.start(&tui, &shown_as(&view), &sent);
                     // Up from a repo or a thread, it's the one chosen.
                     if from.up().as_ref() == Some(&view) {
-                        menu.select_way_to(&from);
+                        tui.select_way_to(&from);
                     }
                     continue;
                 }
             };
-            menu.status = status;
-            // What it did outside the menu is its own to be slow: timed is the reloading.
+            tui.status = status;
+            // What it did outside the TUI is its own to be slow: timed is the reloading.
             crate::timing::restart();
-            menu.reload(items(engine, &view, current)?);
+            tui.reload(items(engine, &view, current)?);
             timed = Some(format!("{}, reloaded", shown_as(&view)));
-            walking.start(&menu, &shown_as(&view), &sent);
+            walking.start(&tui, &shown_as(&view), &sent);
         }
     })();
     leave();
@@ -2864,8 +2864,8 @@ mod tests {
         }
     }
 
-    fn menu() -> Menu {
-        Menu::new(vec![
+    fn tui() -> Tui {
+        Tui::new(vec![
             Item::Heading("To review".into()),
             Item::Proposal(proposal(
                 "global",
@@ -2884,10 +2884,10 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    /// The menu as drawn on a terminal `width` by `height`: its rows, as text.
-    fn drawn(menu: &mut Menu, width: u16, height: u16) -> Vec<String> {
+    /// The TUI as drawn on a terminal `width` by `height`: its rows, as text.
+    fn drawn(tui: &mut Tui, width: u16, height: u16) -> Vec<String> {
         let mut screen = Terminal::new(TestBackend::new(width, height)).unwrap();
-        screen.draw(|f| menu.draw(f)).unwrap();
+        screen.draw(|f| tui.draw(f)).unwrap();
         let buffer = screen.backend().buffer();
         (0..height)
             .map(|y| {
@@ -2935,7 +2935,7 @@ mod tests {
 
     #[test]
     fn it_starts_on_the_first_proposal_and_moves_over_headings() {
-        let mut m = menu();
+        let mut m = tui();
         assert!(matches!(m.selected(), Some(Item::Proposal(p)) if p.branch == "genie/notes-1"));
         for (k, label) in [
             (KeyCode::Char('j'), "genie/notes-2"),
@@ -2960,7 +2960,7 @@ mod tests {
 
     #[test]
     fn a_proposal_is_diffed_reviewed_or_opened_and_notes_are_opened() {
-        let mut m = menu();
+        let mut m = tui();
         let first = proposal(
             "global",
             "bottle/memory",
@@ -3015,7 +3015,7 @@ mod tests {
 
     #[test]
     fn a_part_has_a_blank_line_before_it_as_a_table_does() {
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("Open".into()),
             open("global"),
             Item::Part("Left over".into()),
@@ -3028,7 +3028,7 @@ mod tests {
 
     #[test]
     fn what_a_deleted_thread_left_is_opened_or_deleted() {
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Part("Left by deleted threads".into()),
             Item::Left(left("project", "old-spike", 14)),
             Item::Left(left("other", "try", 1)),
@@ -3071,7 +3071,7 @@ mod tests {
     #[test]
     fn a_repos_view_goes_up_to_the_global_and_the_global_into_a_repo() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Go {
                 view: View::Global,
                 label: "global notes".into(),
@@ -3100,7 +3100,7 @@ mod tests {
         m.press(key(KeyCode::Char('k')));
         assert_eq!(m.press(key(KeyCode::Enter)), Action::Go(View::Global));
         // The global view has no way up, and goes into a repo.
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             open("global notes"),
             Item::Heading("Repos".into()),
             Item::Go {
@@ -3140,12 +3140,12 @@ mod tests {
             Item::Branch(with("genie/b", 1)),
             Item::Branch(with("genie/c", 0)),
         ];
-        let mut m = Menu::new(items.clone());
-        let z = |m: &mut Menu, c: char| {
+        let mut m = Tui::new(items.clone());
+        let z = |m: &mut Tui, c: char| {
             m.press(key(KeyCode::Char('z')));
             m.press(key(KeyCode::Char(c)))
         };
-        let shown = |m: &Menu| -> Vec<String> {
+        let shown = |m: &Tui| -> Vec<String> {
             m.items
                 .iter()
                 .map(|i| match i {
@@ -3208,7 +3208,7 @@ mod tests {
     fn a_thread_goes_into_its_view_and_its_notes_open() {
         let repo = Repo::new("bottle", "/repos/bottle");
         let thread = View::Thread(repo.clone(), "memory".into());
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("Threads".into()),
             Item::Thread {
                 repo: repo.clone(),
@@ -3230,7 +3230,7 @@ mod tests {
             Action::Cd("/notes/memory".into())
         );
         // In it, up is its repo.
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Go {
                 view: View::Repo(repo.clone()),
                 label: "bottle".into(),
@@ -3281,7 +3281,7 @@ mod tests {
             columns: vec![state.into(), active.into()],
             state: ThreadIs::Down,
         };
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Table {
                 title: "Threads".into(),
                 header: vec!["THREAD".into(), "STATE".into(), "ACTIVE".into()],
@@ -3348,7 +3348,7 @@ mod tests {
             ],
             state: ThreadIs::Down,
         };
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Table {
                 title: "Threads".into(),
                 header: ["THREAD", "SNAPSHOT", "GIT", "STATE"]
@@ -3395,7 +3395,7 @@ mod tests {
     #[test]
     fn a_repos_view_starts_on_its_first_thread() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let m = Menu::new(vec![
+        let m = Tui::new(vec![
             Item::Go {
                 view: View::Global,
                 label: "global notes".into(),
@@ -3617,15 +3617,15 @@ mod tests {
             ("theirs", &["theirs".into()][..])
         );
         // Side by side, each is itself: unfolding or deleting one is not the other.
-        let mut menu = Menu::new(vec![Item::Branch(a), Item::Branch(b)]);
-        menu.state.select(Some(1));
-        menu.press(key(KeyCode::Char('z')));
-        menu.press(key(KeyCode::Char('a')));
+        let mut tui = Tui::new(vec![Item::Branch(a), Item::Branch(b)]);
+        tui.state.select(Some(1));
+        tui.press(key(KeyCode::Char('z')));
+        tui.press(key(KeyCode::Char('a')));
         assert!(matches!(
-            menu.items[..],
+            tui.items[..],
             [Item::Branch(_), Item::Branch(_), Item::Version(_)]
         ));
-        let Action::DeleteBranch(place, name) = menu.press(key(KeyCode::Char('D'))) else {
+        let Action::DeleteBranch(place, name) = tui.press(key(KeyCode::Char('D'))) else {
             panic!("D deletes it")
         };
         assert_eq!((&place, &name[..]), (&other, "genie/x"));
@@ -3715,7 +3715,7 @@ mod tests {
 
     #[test]
     fn c_is_said_to_check_out_without_curate() {
-        let mut m = Menu::new(vec![Item::Branch(Branch::named("genie/x", "a change"))]);
+        let mut m = Tui::new(vec![Item::Branch(Branch::named("genie/x", "a change"))]);
         assert!(m.keys().contains(&("c", "review in curate")));
         m.curate = false;
         assert!(m.keys().contains(&("c", "check out")));
@@ -3724,7 +3724,7 @@ mod tests {
     #[test]
     fn another_repos_threads_branch_isnt_gone_into_and_has_its_claude() {
         let app = (Repo::new("app", "/app"), "fix-it".to_string());
-        let mut m = Menu::new(vec![Item::Branch(Branch {
+        let mut m = Tui::new(vec![Item::Branch(Branch {
             from: Some(Theirs {
                 label: "app/fix-it".into(),
                 thread: Some(app.clone()),
@@ -3828,7 +3828,7 @@ mod tests {
     #[test]
     fn braces_move_between_sections() {
         let branch = |name: &str| Item::Branch(Branch::named(name, ""));
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("genie/b".into()),
             branch("genie/b-2"),
             branch("genie/b-1"),
@@ -3837,7 +3837,7 @@ mod tests {
             Item::Heading("No feature".into()),
             branch("scratch"),
         ]);
-        let at = |m: &Menu| match m.selected() {
+        let at = |m: &Tui| match m.selected() {
             Some(Item::Branch(b)) => b.name.clone(),
             other => panic!("{other:?}"),
         };
@@ -3881,14 +3881,14 @@ mod tests {
 
     #[test]
     fn slash_searches_and_n_and_n_find_again_around_the_ends() {
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("Notes".into()),
             open("shared notes"),
             open("memory"),
             open("gpu"),
             open("memory-old"),
         ]);
-        let label = |m: &Menu| match m.selected() {
+        let label = |m: &Tui| match m.selected() {
             Some(Item::Open { label, .. }) => label.clone(),
             other => panic!("{other:?}"),
         };
@@ -3921,7 +3921,7 @@ mod tests {
     #[test]
     fn r_renames_a_thread() {
         let repo = Repo::new("bottle", "/repos/bottle");
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("Threads".into()),
             Item::Thread {
                 repo: repo.clone(),
@@ -3948,7 +3948,7 @@ mod tests {
             state: ThreadIs::Down,
         };
         // On a thread's row, in a repo's view.
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("Threads".into()),
             thread("memory"),
             Item::Heading("Archived".into()),
@@ -3975,7 +3975,7 @@ mod tests {
         m.press(key(KeyCode::Char('G')));
         assert_eq!(m.press(key(KeyCode::Char('a'))), Action::Nothing);
         // Anywhere in a thread's view, its thread, the way up included.
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Go {
                 view: View::Repo(repo.clone()),
                 label: "bottle".into(),
@@ -4011,7 +4011,7 @@ mod tests {
             path: notes.then(|| format!("/notes/{name}").into()),
             columns: vec![Cell::Text("3d ago".into())],
         };
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Go {
                 view: View::Global,
                 label: "global".into(),
@@ -4023,7 +4023,7 @@ mod tests {
             archived("older", false),
         ]);
         // Chosen first: the first thread, past the way up.
-        let on = |m: &mut Menu, k: char| m.press(key(KeyCode::Char(k)));
+        let on = |m: &mut Tui, k: char| m.press(key(KeyCode::Char(k)));
         let (bottle, name) = (|| repo.clone(), |n: &str| n.to_string());
         assert_eq!(
             on(&mut m, 'D'),
@@ -4080,7 +4080,7 @@ mod tests {
         };
         let mut branch = Branch::named("genie/x", "x");
         branch.out = true;
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Go {
                 view: View::Global,
                 label: "global".into(),
@@ -4128,13 +4128,13 @@ mod tests {
     fn q_esc_or_control_c_leave() {
         let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         for k in [key(KeyCode::Char('q')), key(KeyCode::Esc), control_c] {
-            assert_eq!(menu().press(k), Action::Leave);
+            assert_eq!(tui().press(k), Action::Leave);
         }
     }
 
     #[test]
     fn it_draws_proposals_in_columns_marking_a_change_to_rules() {
-        let mut m = menu();
+        let mut m = tui();
         m.status = "Accepted genie/notes-0 from t into global notes".into();
         assert_eq!(
             drawn(&mut m, 84, 13),
@@ -4158,7 +4158,7 @@ mod tests {
 
     #[test]
     fn nothing_to_review_and_nothing_chosen_on_a_note() {
-        let mut m = Menu::new(vec![
+        let mut m = Tui::new(vec![
             Item::Heading("To review".into()),
             Item::Note("No outstanding reviews.".into()),
             Item::Heading("Shared notes".into()),
@@ -4181,7 +4181,7 @@ mod tests {
 
     #[test]
     fn reloading_keeps_the_choice_near_where_it_was() {
-        let mut m = menu();
+        let mut m = tui();
         m.press(key(KeyCode::Char('j')));
         // The first, accepted, gone: the choice is on what's now there.
         m.reload(vec![
@@ -4196,7 +4196,7 @@ mod tests {
     #[test]
     fn without_a_terminal_it_lists() {
         assert_eq!(
-            listing(&menu().items),
+            listing(&tui().items),
             "To review\nglobal\tbottle/memory\tgenie/notes-1\t2 files, rules/\n\
              bottle\tfix-it\tgenie/notes-2\t1 file\nShared notes\nbottle\t/open/bottle\n\
              global\t/open/global\n"

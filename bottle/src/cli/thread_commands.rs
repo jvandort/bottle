@@ -352,7 +352,7 @@ fn offer_new_disks(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), 
     threads::disks::abandon(repo, thread, &stranded)
 }
 
-/// `bottle claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this
+/// `bottle claude THREAD`, from the TUI: thread `name` of `repo` attached to, taken over onto this
 /// machine first if its runner's off and you agree.
 pub(super) fn claude(
     engine: &Engine,

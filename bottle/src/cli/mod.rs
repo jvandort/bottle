@@ -21,12 +21,12 @@ use crate::threads::{self};
 mod admin;
 mod commands;
 mod configure;
-mod menu;
 mod output;
 mod picker;
 mod prompt;
 mod runner;
 mod thread_commands;
+mod tui;
 
 type Outcome = Result<i32, String>;
 
@@ -68,12 +68,12 @@ pub fn main(args: Vec<String>) -> ExitCode {
         eprintln!("bottle: error: {e}");
         return ExitCode::from(crate::FAILED);
     }
-    // No command is the menu.
+    // No command is the TUI.
     let (name, sub) = matches.subcommand().unwrap_or(("", &matches));
     // What this command learns of bottles, kept while it runs.
     let engine = &Engine::default();
     let outcome = match name {
-        "" => menu::main(engine),
+        "" => tui::main(engine),
         "new" => new(engine, sub),
         "claude" => attach(engine, sub, threads::CLAUDE, "claude"),
         "shell" => attach(engine, sub, threads::SHELL, "shell"),
@@ -115,7 +115,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         _ => runner::main(sub),
     };
     let took = began.elapsed().as_secs_f64();
-    // The menu's reported by view, and whatever it left for is its own.
+    // The TUI's reported by view, and whatever it left for is its own.
     if !name.is_empty() {
         crate::timing::report(&asked);
     }

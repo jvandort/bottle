@@ -126,7 +126,7 @@ Every thread has notes of its own: a repo its agent keeps at `/notes` in its
 bottle, for what the work teaches it -- reproducers, research, tools it built,
 leads it can't follow yet -- and Claude's auto memory, at `memory/`. The agent
 commits to `main` and pushes as it goes, and your copy, `~/.bottle/<repo key>/<thread>/notes`, follows it (its `main`
-tracks the agent's), so `x` on its row in the menu opens them in Obsidian, current.
+tracks the agent's), so `x` on its row in the TUI opens them in Obsidian, current.
 They're the thread's for good: a rename takes them along, a delete leaves
 them (unless there's nothing in them), and a new thread of the same name finds
 them. `bottle` alone lists what deleted threads left, in every repo, to read
@@ -154,7 +154,7 @@ under `rules/` changes every agent's context: review it as such. Lines both
 sides added to `rules/index.md` merge with both kept. A rename moves a
 thread's lanes in them, and a delete leaves them.
 
-`bottle`, with no command, is where you review them, in a menu with three kinds
+`bottle`, with no command, is where you review them, in a TUI with three kinds
 of view. In a repo it starts in that repo's view. Its first row is a way up to
 the global view, marked when something waits there. Then come its shared notes
 with what its threads propose to them, marked `rules/` where a proposal changes
@@ -195,14 +195,14 @@ copies of them and your own branches of them at their heads aside: what deleting
 thread, and those, would free once git collects its garbage. NOTES is the
 disk space of its notes' folder, which is only its. Working out a GIT takes a
 walk of the repo, up to half a second in a big one, and the NOTES a few
-milliseconds each, which add up, so the menu is drawn without them, `…` in
+milliseconds each, which add up, so the TUI is drawn without them, `…` in
 their place, and they fill in as they come, up to 8 walks at
 a time, fewer with fewer CPUs (`BOTTLE_WALKS` to set it). A thread's branches' sizes come the same
 way. `/` doesn't search sizes. Enter only moves between views, into a repo or a thread,
 and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
 you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`
 to a section's end and start (as by paragraph), and Ctrl-d, Ctrl-u, Ctrl-f, and
-Ctrl-b by page, and `/` searches, `n` and `N` finding again. The menu's own
+Ctrl-b by page, and `/` searches, `n` and `N` finding again. The TUI's own
 keys are ones vim has no use for in a list, or netrw's, vim's file browser.
 
 On a proposal, `d` shows its diff, then asks whether to accept it. Yes is
@@ -233,8 +233,8 @@ it, as `bottle archive` does, asking first whether to pause one that has a
 bottle. `P` pauses it, asking its agent to get ready as `bottle pause` does, or
 resumes one that's paused or stopped, as `bottle start` does: Claude starts once
 you attach (`a`). `S` stops a running one, as `bottle stop` does, without asking
-its agent. vim's `A`, `P`, and `S` edit text, so they have no use in a list, and netrw's `P` opens a file in another window, which the menu has no
-use for. A row whose keys don't fit on the line under the menu has them on two. `c` on a thread's branch begins (or goes
+its agent. vim's `A`, `P`, and `S` edit text, so they have no use in a list, and netrw's `P` opens a file in another window, which the TUI has no
+use for. A row whose keys don't fit on the line under the TUI has them on two. `c` on a thread's branch begins (or goes
 back to) curate's review of it in your repo, and leaves bottle, as for a
 proposal. curate asks where it starts, from the branch's history, where
 it left main the best guess: for a branch stacked on another, pick where that
@@ -264,7 +264,7 @@ those the index has as they are come back from it, so a snapshot is the size
 of the work, not of the checkout. `bottle claude` or
 `bottle shell` resumes it, in a new bottle made from the repo's spec as it is
 then, so a resume is also how a thread gets features added since. The thread
-keeps the snapshot it resumed from until its next one replaces it: the menu
+keeps the snapshot it resumed from until its next one replaces it: the TUI
 shows each thread's snapshot, how big and how old.
 
 Before the snapshot, bottle asks the thread's agent to get ready: an event from
@@ -336,7 +336,7 @@ bottle mounts each with `discard`, so what's deleted on it is given back to the
 runner as it goes. A thread's are the repo's and its own, merged by path, with
 the thread's size where both give one. A thread's sidecar has its own, never
 the thread's. The bottle's agent is told what each of its own is for. The
-menu's DISK column says how much the thread takes up on runners, of how big its
+TUI's DISK column says how much the thread takes up on runners, of how big its
 disks can grow: its bottle's root and every disk of its own, those its spec no
 longer gives included, which is what deleting it would give back. The SIDECAR
 column says the same of its sidecar's. Each is what the disks take up on their
@@ -371,7 +371,7 @@ and keeps all of it: its snapshot, its notes, and its lane. One with a bottle
 is paused first, if you say so on a terminal, and refused without one. From
 then on it's out of reach. The thread picker and every command that takes a
 thread leave it out, but for `bottle delete THREAD`, which deletes it as it
-would any thread. The menu lists it last, under Archived, in a table
+would any thread. The TUI lists it last, under Archived, in a table
 of the size of the snapshot it keeps, of what only it holds in git, and of its
 notes (as the threads' SNAPSHOT, GIT, and NOTES have them). There enter goes into
 it as into any thread, to look at its branches or delete them with `D`, though not to
@@ -398,7 +398,7 @@ resuming it where it's to go: `bottle pause fix-it`, then `bottle claude fix-it
 there later). Its
 snapshot comes back here and goes out again, so it resumes whatever the
 runner's CPU. A thread with a bottle can't be given another runner: pause it
-first. The menu shows where each thread runs, or will.
+first. The TUI shows where each thread runs, or will.
 
 A drone's Claude gets its credential through this machine, so it can't reach
 Claude while this machine is asleep or can't reach the runner.
@@ -438,7 +438,7 @@ bottle. (Untested on a real runner yet.)
   say, while it's off); stops the rest (sidecars, say); and lets it go, then
   says it's safe to turn off. A thread that isn't paused (Ctrl-C while its
   agent is getting ready) leaves the runner attached. Until it's attached
-  again, nothing asks it anything: the menu shows its bottles as
+  again, nothing asks it anything: the TUI shows its bottles as
   `detached`, at once. Using one of them again (`bottle claude`, `shell`, and
   the like) attaches it again if it answers, and says it's still off if it
   doesn't. `--offline` marks one that's off already, unasked.
@@ -538,7 +538,7 @@ memory and nested virtualization change when it's stopped and started, with
 `bottle sidecar stop` and `start` while the thread runs on, or with the thread.
 Anything else, `bottle sidecar remove` too, comes when the thread's paused and
 resumed. One you stopped stays stopped, whatever attaches to the thread, until you
-start it, run something in it from here, or start the thread again. The menu
+start it, run something in it from here, or start the thread again. The TUI
 shows each thread's sidecar's runner, and its state (`running`, `stopped`, or
 `detached` while its runner is turned off: see `bottle runner detach`).
 
@@ -952,7 +952,7 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | `bottle stop [THREAD]` | Stop a thread's bottle, and its sidecar, keeping their disks |
 | `bottle start [THREAD] [--runner RUNNER] [--force]` (`resume`) | Start a stopped thread, or resume a paused one, without attaching to it |
 | `bottle pause [THREAD] [--force]` | Ask its agent to get ready, snapshot the thread, and delete its bottle (--force: without asking) |
-| `bottle` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
+| `bottle` | A TUI of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
 | `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk PATH:SIZE] [--no-disk PATH] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disks, where it runs, and whether it can run VMs; shown without options |
@@ -971,7 +971,7 @@ longer than `BOTTLE_SLOW` seconds (a fifth of a second unless set) also records 
 the time went, under `timing`: how long it took, how much of that was the
 processes it ran, and each of them, with when it started and how long it took.
 `bottle claude` and `bottle shell` record theirs just before they attach.
-In the menu it's each view, from your key to its being drawn, the first from
+In the TUI it's each view, from your key to its being drawn, the first from
 bottle's start. Time spent waiting for you to answer isn't counted, and a fast
 command records nothing more. So when bottle feels slow, see what it says:
 

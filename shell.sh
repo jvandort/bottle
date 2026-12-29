@@ -3,7 +3,7 @@
 #   source ~/src/bottle/shell.sh
 #
 # It's all there is to installing bottle and curate (bottle-vm is `bottle vm`). It puts their bin/
-# on your PATH, and wraps bottle in a function that lets its menu leave you in the directory you
+# on your PATH, and wraps bottle in a function that lets its TUI leave you in the directory you
 # picked. A process can't change its parent shell's directory, so bottle writes the directory to
 # $BOTTLE_CD_FILE, and the function moves your shell there once bottle has gone. Nothing here runs
 # bottle, so a new shell starts as fast as ever, and `git pull` updates it.

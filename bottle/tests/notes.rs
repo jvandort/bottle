@@ -801,7 +801,7 @@ fn p_pauses_a_thread_and_resumes_it_s_stops_it_a_archives_it_and_back_and_d_dele
     assert_eq!(code, 0, "{out}");
     assert!(f.threads().is_empty());
     // On its archived row, A brings it back, and on its own again, paused, archives it unasked.
-    // The menu stays up for both, left only as it's quit.
+    // The TUI stays up for both, left only as it's quit.
     let (code, out) = f.on_terminal(
         &[],
         &[
@@ -984,7 +984,7 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
 #[test]
 fn bang_leaves_bottle_for_your_shell_to_move_to_the_notes() {
     let f = started();
-    // The repo's shared notes, below the way up (the menu starts on its first thread). shell.sh's function names
+    // The repo's shared notes, below the way up (the TUI starts on its first thread). shell.sh's function names
     // the file to say where in, and moves your shell there once bottle's gone.
     let cd = f.tmp.join("cd");
     let (code, out) = f.on_terminal_in(

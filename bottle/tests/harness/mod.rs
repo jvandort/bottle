@@ -560,7 +560,7 @@ impl Bottle {
             .collect()
     }
 
-    /// The repo's threads, in the menu's order: most recently active first.
+    /// The repo's threads, in the TUI's order: most recently active first.
     pub fn threads(&self) -> Vec<String> {
         self.table("THREAD")
             .into_iter()
