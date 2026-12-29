@@ -36,7 +36,8 @@
 //!              feature's options, so the server a user configures is the server
 //!              the credential is attached to; a host that is only `${option}`
 //!              is each of the option's comma-separated values, for a user with
-//!              several servers; and a host may be a pattern
+//!              several servers, and none if the option's empty, isn't one of
+//!              requiredOptions, and isn't the only host; and a host may be a pattern
 //!              (`*.example.com`). A request matching several patterns gets one
 //!              header, from the first credential that claims it, and two
 //!              credentials claiming the same host is an error.

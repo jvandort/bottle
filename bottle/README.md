@@ -761,7 +761,11 @@ what it needs beyond what it declares):
   `server` (required), the Develocity servers, separated by commas, e.g.
   `https://develocity.example.com`, each with its own key and its own MCP
   server in Claude Code, `develocity-<host>` (`develocity-develocity-example-com`); `keyFile`, where the keys are (default
-  `~/.gradle/develocity/keys.properties`). The key's user needs the "Access build
+  `~/.gradle/develocity/keys.properties`); `testDistributionServer`, a server test distribution goes to instead,
+  such as an edge server, for a build that takes one from the
+  `testDistributionServerUrl` Gradle property, which the bottle's
+  `~/.gradle/gradle.properties` sets. The key goes there too, so the file needs a
+  line for it. The key's user needs the "Access build
   data via the API" permission, and should have no administrative ones. The
   bottle's own `~/.gradle/develocity/keys.properties` has a line for each
   server with the placeholder in place of its key, so Gradle needs nothing set:

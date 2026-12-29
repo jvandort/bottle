@@ -13,6 +13,11 @@
       "default": "",
       "description": "The Develocity servers, separated by commas, e.g. https://develocity.example.com,https://ge.example.com. Required: each is a host its access key is attached to, and one whose MCP server (/mcp) Claude Code gets."
     },
+    "testDistributionServer": {
+      "type": "string",
+      "default": "",
+      "description": "A server test distribution goes to instead, e.g. https://edge.example.com, for a build that takes one from the testDistributionServerUrl Gradle property: the bottle's ~/.gradle/gradle.properties sets it. An access key is attached to it too, so keyFile needs a line for it."
+    },
     "keyFile": {
       "type": "string",
       "default": "~/.gradle/develocity/keys.properties",
@@ -30,7 +35,8 @@
           "properties": "${keyFile}",
           "inject": {
             "hosts": [
-              "${server}"
+              "${server}",
+              "${testDistributionServer}"
             ],
             "header": "Authorization",
             "value": "Bearer ${credential}",

@@ -12,21 +12,28 @@ set -eu
   exit 1
 }
 
-# SERVER is the feature's option: hosts or URLs, separated by commas. Of each,
-# strip the scheme, keep any port, and drop anything after the host.
+# The host of a server, a host or a URL: without its scheme, with any port, and
+# without anything after the host. Fails if it has none.
+host_of() {
+  host=$(echo "$1" | sed 's/^ *//; s/ *$//')
+  host=${host#*://}
+  host=${host%%/*}
+  case "$host" in
+    *[!A-Za-z0-9.:-]* | "" ) return 1 ;;
+  esac
+  echo "$host"
+}
+
+# SERVER is the feature's option: hosts or URLs, separated by commas.
 hosts=""
 set -f  # a server is no glob
 IFS=,
 for server in $SERVER; do
-  server=$(echo "$server" | sed 's/^ *//; s/ *$//')
-  [ -n "$server" ] || continue
-  host=${server#*://}
-  host=${host%%/*}
-  case "$host" in
-    *[!A-Za-z0-9.:-]* | "" )
-      echo "develocity: server must be hosts or URLs, separated by commas, not '$SERVER'" >&2
-      exit 1 ;;
-  esac
+  [ -n "$(echo "$server" | tr -d ' ')" ] || continue
+  host=$(host_of "$server") || {
+    echo "develocity: server must be hosts or URLs, separated by commas, not '$SERVER'" >&2
+    exit 1
+  }
   hosts="$hosts $host"
 done
 unset IFS
@@ -34,6 +41,15 @@ unset IFS
   echo "develocity: server must be hosts or URLs, separated by commas, not '$SERVER'" >&2
   exit 1
 }
+
+# TESTDISTRIBUTIONSERVER is another option: one host or URL, or empty.
+distribution=""
+if [ -n "$TESTDISTRIBUTIONSERVER" ]; then
+  distribution=$(host_of "$TESTDISTRIBUTIONSERVER") || {
+    echo "develocity: testDistributionServer must be a host or URL, not '$TESTDISTRIBUTIONSERVER'" >&2
+    exit 1
+  }
+fi
 
 # jq is its customizations.bottle.apt's, installed before this runs.
 
@@ -68,8 +84,17 @@ chown "$_REMOTE_USER:$_REMOTE_USER" "$config"
 keys="$_REMOTE_USER_HOME/.gradle/develocity/keys.properties"
 mkdir -p "$(dirname "$keys")"
 touch "$keys"
-for host in $hosts; do
+for host in $hosts $distribution; do
   host=${host%%:*}
   cut -d= -f1 "$keys" | grep -qxF "$host" || echo "$host=the-egress-proxy-holds-the-real-one" >> "$keys"
 done
+
+# Where test distribution goes, for a build that takes it from this property, in
+# place of any there.
+if [ -n "$distribution" ]; then
+  properties="$_REMOTE_USER_HOME/.gradle/gradle.properties"
+  touch "$properties"
+  sed -i '/^[[:space:]]*testDistributionServerUrl[[:space:]]*[=:]/d; $a\' "$properties"
+  echo "testDistributionServerUrl=https://$distribution" >> "$properties"
+fi
 chown -R "$_REMOTE_USER:$_REMOTE_USER" "$_REMOTE_USER_HOME/.gradle"

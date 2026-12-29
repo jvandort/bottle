@@ -210,7 +210,11 @@ impl Feature {
         for credential in &self.credentials {
             let mut hosts = Vec::new();
             for host in &credential.inject.hosts {
-                hosts.extend(self.expand(host, credential, &values)?);
+                for host in self.expand(host, credential, &values)? {
+                    if !hosts.contains(&host) {
+                        hosts.push(host);
+                    }
+                }
             }
             let properties = credential
                 .properties
@@ -243,6 +247,13 @@ impl Feature {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .collect();
+        // One left empty, of a host among others, is no host, unless a user has to set it.
+        if given.is_empty()
+            && credential.inject.hosts.len() > 1
+            && !self.required_options.iter().any(|o| o == option)
+        {
+            return Ok(vec![]);
+        }
         if given.is_empty() {
             return Ok(vec![self.substitute_host(host, credential, Some(""))?]);
         }

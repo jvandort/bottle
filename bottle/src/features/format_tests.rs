@@ -503,6 +503,33 @@ fn develocity_attaches_its_key_only_where_its_tools_use_it() {
 }
 
 #[test]
+fn develocitys_key_goes_to_a_test_distribution_server_too_if_theres_one() {
+    let _f = Features::shipped();
+    let attached = |options: &str| {
+        let develocity = one(&format!("develocity:{options}"));
+        resolved_credentials(&develocity).map(|c| hosts(&c[0]).join(" "))
+    };
+    assert_eq!(
+        attached("server=https://ge.example.com").unwrap(),
+        "ge.example.com"
+    );
+    assert_eq!(
+        attached("server=https://ge.example.com,testDistributionServer=https://edge.example.com")
+            .unwrap(),
+        "ge.example.com edge.example.com"
+    );
+    // One that's a server already is attached to once.
+    assert_eq!(
+        attached("server=https://ge.example.com,testDistributionServer=ge.example.com").unwrap(),
+        "ge.example.com"
+    );
+    // The server is still needed.
+    let error =
+        resolve_json(&["develocity:testDistributionServer=https://edge.example.com"]).unwrap_err();
+    assert!(error.contains("needs its server option"), "{error}");
+}
+
+#[test]
 fn github_installs_after_tools_which_owns_etc_gitconfig() {
     let _f = Features::shipped();
     assert_eq!(
