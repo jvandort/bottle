@@ -28,6 +28,18 @@ pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, 
     put_away(engine, repo, thread)
 }
 
+/// Whether a thread in `state` is archived only once it's paused.
+pub fn pauses_first(state: State) -> bool {
+    !matches!(state, State::Paused | State::Missing)
+}
+
+/// Pause the thread, its agent asked to get ready, then archive it.
+pub fn pause_and_archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
+    super::pause(engine, repo, thread, true)?;
+    // As it is now it's paused.
+    archive(engine, repo, &super::load(repo, &thread.name)?)
+}
+
 /// As archive, but None if something else is being done to the thread, rather than wait for it.
 pub fn archive_now(
     engine: &Engine,
@@ -48,7 +60,7 @@ fn put_away(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, Str
     }
     engine.forget(std::slice::from_ref(&thread.bottle));
     let state = state_of(engine, repo, thread)?;
-    if !matches!(state, State::Paused | State::Missing) {
+    if pauses_first(state) {
         return Err(format!(
             "thread {name} is {state}: only a paused thread is archived (`bottle pause {name}` first)"
         ));

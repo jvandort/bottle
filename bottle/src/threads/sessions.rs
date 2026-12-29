@@ -1,5 +1,7 @@
 //! A thread's sessions (shpool's, in its bottle), and commands run in it.
 
+use std::process::Command;
+
 use serde::Deserialize;
 
 use super::checkouts::{register_lanes, say_gone};
@@ -112,17 +114,17 @@ attach \"$1\"
     )
 }
 
-/// Replace bottle with `argv` in the thread's bottle (or its sidecar), at its first mount, as genie:
-/// its stdin, stdout and exit status this process's, and a terminal, if `tty`.
-pub fn exec(
+/// What runs `argv` in the thread's bottle (or its sidecar), at its first mount, as genie, with a
+/// terminal if `tty`.
+pub fn exec_command(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
     argv: &[String],
     sidecar: bool,
     tty: bool,
-) -> Result<std::convert::Infallible, String> {
-    engine.attach(&bottle_for(engine, repo, thread, sidecar)?, argv, Some(tty))
+) -> Result<Command, String> {
+    engine.command(&bottle_for(engine, repo, thread, sidecar)?, argv, tty)
 }
 
 /// Copy as `cp -r` would, between here and threads' bottles (or their sidecars): each side a thread,
@@ -183,19 +185,20 @@ pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, Strin
     Ok(state == State::Running)
 }
 
-/// Attach this terminal to one of the thread's sessions, bringing the thread to running first.
-pub fn attach(
+/// What attaches a terminal to one of the thread's sessions, the thread brought to running first,
+/// with a terminal there if `tty`.
+pub fn attach_command(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
     session: &str,
     force: bool,
-) -> Result<std::convert::Infallible, String> {
+    tty: bool,
+) -> Result<Command, String> {
     register_lanes(repo, thread)?; // brings its remotes up to this bottle's
     ensure_running(engine, repo, thread, force)?;
     ensure_session(engine, repo, thread, session)?;
     engine.touch(&thread.bottle)?;
-    title(&thread.name);
     // -f detaches anything else on it: closing a terminal doesn't hang up its attach inside the VM.
     let mounts = bottle_mounts(engine, repo, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
@@ -207,17 +210,7 @@ pub fn attach(
         session_command(session, &mounts, &shared_notes(repo, thread)),
         mounts[0].clone(),
     ];
-    engine.attach(&thread.bottle, &argv, None)
-}
-
-/// The terminal's title made `name`, as xterm's OSC 0 sets it, if there's a terminal. Claude in the
-/// bottle doesn't set one (the claude feature's managed settings), so it stays while attached.
-fn title(name: &str) {
-    use std::io::{IsTerminal, Write};
-    let mut out = std::io::stdout();
-    if out.is_terminal() {
-        let _ = write!(out, "\x1b]0;{name}\x07");
-    }
+    engine.command(&thread.bottle, &argv, tty)
 }
 
 /// Bring the thread to running: resumed, if it's paused (`force` is resume's), or its bottle started.

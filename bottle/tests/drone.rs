@@ -213,6 +213,29 @@ fn detaching_pauses_its_threads_so_they_resume_anywhere() {
 }
 
 #[test]
+fn detaching_stops_what_no_thread_has_and_attaching_says_so() {
+    let d = Drone::new();
+    d.box_.set_machine("other", json!({"state": "running"}));
+    let other = d.machine.strip_suffix('t').unwrap().to_string() + "other";
+    let (code, out) = d.f.on_terminal(
+        &["runner", "detach", "box"],
+        &[(b"Pause and stop them now? [y/N] ", b"y\r")],
+    );
+    assert_eq!(code, 0, "{out}");
+    let (paused, stopped) = (
+        out.find("Paused thread t").unwrap(),
+        out.find(&format!("Stopped {other}")).unwrap(),
+    );
+    assert!(paused < stopped, "{out}");
+    assert_eq!(d.box_.machine("other")["state"], "stopped");
+    let out = d.f.ok(&["runner", "attach", "box"]);
+    assert!(
+        out.contains(&format!("Running when it was detached: {other}.")),
+        "{out}"
+    );
+}
+
+#[test]
 fn detached_its_bottles_are_detached_and_it_isnt_asked() {
     let d = Drone::new();
     d.box_.set_machine("t", json!({"state": "stopped"}));
@@ -408,6 +431,43 @@ fn whats_left_is_kept_unless_agreed_and_asked_about_again() {
     assert!(d.box_.machine("t").is_null());
     d.f.ok(&["shell", "t", "--runner", "box"]);
     assert!(d.box_.workspace("t").join("draft.txt").exists());
+}
+
+#[test]
+fn whats_left_that_cant_be_deleted_leaves_it_detached() {
+    let d = taken_over();
+    let attach = ["runner", "attach", "box"];
+    let (code, out) = d.f.on_terminal_in(
+        None,
+        &attach,
+        &[(b"[y/N] ", b"y\r")],
+        &[("FAKE_CLI_FAIL", "delete")],
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("couldn't delete what's left on box"), "{out}");
+    assert!(!out.contains("Runner box attached"), "{out}");
+    assert!(d.f.ok(&["runner", "ls"]).contains("detached"));
+    assert!(!d.box_.machine("t").is_null());
+    // And it's asked about again.
+    let (code, out) = d.f.on_terminal(&attach, &[(b"[y/N] ", b"y\r")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(d.box_.machine("t").is_null());
+}
+
+#[test]
+fn whats_left_is_kept_unasked_while_its_thread_has_nothing_newer() {
+    let d = taken_over();
+    d.f.ok(&["vm", "delete", &d.f.bottle_name("t"), "-f"]);
+    let out = d.f.ok(&["runner", "attach", "box"]);
+    assert!(
+        out.contains(&format!(
+            "Kept {} on box: thread t, taken over from it, has nothing newer",
+            d.machine
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("has:"), "{out}");
+    assert!(d.box_.workspace("t").join("since.txt").exists());
 }
 
 #[test]

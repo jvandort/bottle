@@ -1,5 +1,5 @@
 //! The other machines bottle makes bottles on, over ssh. `bottle runner`'s commands are
-//! cli/runner.rs's, on what's here.
+//! cli/runner.rs's, on what's here and in threads/detach.rs.
 //!
 //! A runner is a Linux machine with /dev/kvm, reached as the user's own ssh reaches it: a
 //! DESTINATION from ~/.ssh/config, or user@host, with their keys and agent. ssh runs in batch mode,
@@ -15,7 +15,7 @@
 //! bottle asks bottle-runner there for what it does with a runner's machines as it asks this
 //! machine's, as a command it runs (`command`): ssh there, over the shared connection, the runner's
 //! distribution made current first. `bottle vm --runner NAME ARGS...` is bottle-runner's ARGS there,
-//! its own machines by their own names (`passthrough`): its output, exit status and (for `exec -t`
+//! its own machines by their own names (cli/replaced.rs): its output, exit status and (for `exec -t`
 //! and `shell`) terminal this process's. Paths in its arguments are the runner's. What it reads of
 //! this machine's comes on its stdin. `runner ssh` is the shared connection, for a
 //! command there: what git's GIT_SSH_COMMAND can be, with a URL `NAME:PATH` and
@@ -68,9 +68,9 @@ mod there;
 
 pub use forward::forward_until;
 pub use manage::{
-    add, attach, become_ssh, check, detach, is_detached, list, remove, running, stop,
+    add, attach, check, detach, is_detached, list, remove, running, ssh_command, stop,
 };
-pub use there::{command, passthrough, reached};
+pub use there::{command, reached};
 
 /// ssh's own failures, connecting or authenticating, exit 255.
 const SSH_FAILED: i32 = 255;

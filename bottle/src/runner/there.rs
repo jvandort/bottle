@@ -1,11 +1,7 @@
-//! bottle-runner on a runner: what bottle asks of one (`command`, `reached`), and `bottle vm --runner
-//! NAME ARGS...`, bottle-runner's ARGS there as you'd run it there (`passthrough`).
+//! bottle-runner on a runner: what runs it there (`command`), and whether it was got to (`reached`).
 
-use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitCode, Stdio};
-use std::{io, thread};
-
-use crate::FAILED;
+use std::io;
+use std::process::Command;
 
 use super::ssh::Runner;
 
@@ -33,43 +29,4 @@ pub fn command(
 pub fn reached(name: &str, code: Option<i32>, said: &str) -> io::Result<()> {
     let lines: Vec<&str> = said.lines().collect();
     Runner::new(name, "").reached_by(code, &lines)
-}
-
-/// `bottle vm --runner NAME ARGS...`: bottle-runner's ARGS on runner NAME, its output, exit status
-/// and (for `exec -t` and `shell`) terminal this process's.
-pub fn passthrough(name: &str, args: &[String]) -> ExitCode {
-    let run = || -> io::Result<ExitCode> {
-        // Attached wholly, a terminal and all: this process becomes the ssh.
-        let first = args.iter().find(|a| *a != "vm");
-        let attached = first.is_some_and(|a| a == "shell")
-            || (first.is_some_and(|a| a == "exec") && args.iter().any(|a| a == "-t"));
-        if attached {
-            return Err(command(name, None, args, true)?.exec());
-        }
-        let mut child = command(name, None, args, false)?
-            .stderr(Stdio::piped())
-            .spawn()?;
-        // What it says, said here as it says it; its last lines kept, to tell ssh's failure
-        // from its own.
-        let stderr = child.stderr.take().unwrap();
-        let said = thread::spawn(move || {
-            let mut kept: Vec<String> = Vec::new();
-            for line in io::BufRead::lines(io::BufReader::new(stderr)).map_while(Result::ok) {
-                eprintln!("{line}");
-                kept.push(line);
-                if kept.len() > 20 {
-                    kept.remove(0);
-                }
-            }
-            kept
-        });
-        let status = child.wait()?;
-        let said = said.join().unwrap_or_default().join("\n");
-        reached(name, status.code(), &said)?;
-        Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
-    };
-    run().unwrap_or_else(|e| {
-        eprintln!("bottle: error: {e}");
-        ExitCode::from(FAILED)
-    })
 }

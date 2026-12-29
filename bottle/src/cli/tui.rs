@@ -2364,7 +2364,7 @@ fn delete_branch(place: &Place, branch: &str) -> String {
     };
     // Its review's clean line, if it has commits nothing else does: lost with it.
     let review_loses = match &plan.review {
-        Some(r) => crate::remnants::only_on(&place.repo, &r.clean, &[&r.approvals]).unwrap_or(0),
+        Some(r) => r.loses(&place.repo).unwrap_or(0),
         None => 0,
     };
     let mut with = Vec::new();
@@ -2446,21 +2446,9 @@ fn delete_branch(place: &Place, branch: &str) -> String {
 
 /// Delete a thread's remnant, asked first, its name typed if it has commits nothing else does.
 fn delete_remnant(repo: &Path, what: &Leftover) -> String {
-    let path = Some(repo);
-    let (name, refname, also) = match what {
-        Leftover::Branch(l) | Leftover::Dropped(l) => {
-            (l.name.clone(), format!("refs/heads/{}", l.name), None)
-        }
-        Leftover::Review(r) => (
-            format!("the review of {}", r.working),
-            r.clean.clone(),
-            Some(r.approvals.as_str()),
-        ),
-    };
-    let there = git::succeeds(&["rev-parse", "-q", "--verify", &refname], path);
-    let lost = match there {
-        true => crate::remnants::only_on(repo, &refname, &also.into_iter().collect::<Vec<_>>()),
-        false => Ok(0),
+    let (name, lost) = match what {
+        Leftover::Branch(l) | Leftover::Dropped(l) => (l.name.clone(), l.loses(repo)),
+        Leftover::Review(r) => (format!("the review of {}", r.working), r.loses(repo)),
     };
     let lost = match lost {
         Ok(n) => n,
@@ -2488,9 +2476,7 @@ fn delete_remnant(repo: &Path, what: &Leftover) -> String {
     }
     let done = match what {
         Leftover::Review(r) => threads::drop_review(repo, r),
-        Leftover::Branch(l) | Leftover::Dropped(l) => {
-            git::git(&["branch", "-D", &l.name], path).map(|_| ())
-        }
+        Leftover::Branch(l) | Leftover::Dropped(l) => l.delete(repo),
     };
     match done {
         Ok(()) => format!("Deleted {name}"),
@@ -2829,7 +2815,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             made(&path)?;
             cd_to(&path)
         }
-        Some(Then::Claude(repo, thread)) => match claude(engine, &repo, &thread)? {},
+        Some(Then::Claude(repo, thread)) => claude(engine, &repo, &thread),
     }
 }
 

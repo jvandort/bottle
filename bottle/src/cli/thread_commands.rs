@@ -5,14 +5,13 @@ use std::path::Path;
 
 use clap::ArgMatches;
 
-use crate::bottles::State;
 use crate::engine::Engine;
 use crate::repos::Repo;
 use crate::threads::{self, Settings, Thread};
 use crate::units::ago;
 use crate::{broker, notes, obsidian, repos};
 
-use super::{Named, Outcome, arg, args, current, flag, picker, prompt};
+use super::{Named, Outcome, arg, args, current, flag, picker, prompt, replaced};
 
 /// The thread `given` names, THREAD or REPO/THREAD, which there must be.
 pub(super) fn named_thread(given: &str) -> Result<(Named, Thread), String> {
@@ -32,14 +31,15 @@ pub(super) fn exec(engine: &Engine, matches: &ArgMatches, sidecar: bool, command
         ));
     }
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    match threads::exec(
+    let command = threads::exec_command(
         engine,
         &named.repo,
         &thread,
         &argv,
         sidecar,
         flag(matches, "tty"),
-    )? {}
+    )?;
+    match replaced::by(command, None)? {}
 }
 
 pub(super) fn cp(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: &str) -> Outcome {
@@ -253,7 +253,21 @@ pub(super) fn attach(
     };
     let thread = placed(engine, matches, repo, thread)?;
     // Without another repo it works in, if that isn't there.
-    match threads::attach(engine, repo, &thread, session, flag(matches, "force"))? {}
+    attached(engine, repo, &thread, session, flag(matches, "force"))?;
+    Ok(0)
+}
+
+/// This process replaced by one attached to the thread's `session`, the thread brought to running
+/// first, and the terminal's title its name: returns only why it couldn't be.
+fn attached(
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+    session: &str,
+    force: bool,
+) -> Result<(), String> {
+    let command = threads::attach_command(engine, repo, thread, session, force, interactive())?;
+    match replaced::by(command, Some(&thread.name))? {}
 }
 
 /// `thread`, to be brought to running where the command says, if it does: taken over, if its runner's
@@ -354,17 +368,13 @@ fn offer_new_disks(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), 
 
 /// `bottle claude THREAD`, from the TUI: thread `name` of `repo` attached to, taken over onto this
 /// machine first if its runner's off and you agree.
-pub(super) fn claude(
-    engine: &Engine,
-    repo: &Repo,
-    name: &str,
-) -> Result<std::convert::Infallible, String> {
+pub(super) fn claude(engine: &Engine, repo: &Repo, name: &str) -> Result<(), String> {
     let thread = threads::load(repo, name)?;
     if let Some(taken) = offer_takeover(engine, repo, &thread, crate::runners::LOCAL, false)? {
-        return threads::attach(engine, repo, &taken, threads::CLAUDE, false);
+        return attached(engine, repo, &taken, threads::CLAUDE, false);
     }
     offer_new_disks(engine, repo, &thread)?;
-    threads::attach(engine, repo, &thread, threads::CLAUDE, false)
+    attached(engine, repo, &thread, threads::CLAUDE, false)
 }
 
 pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
@@ -443,36 +453,27 @@ fn offer_takeover(
 
 pub(super) fn broker_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let command = arg(matches, "command").unwrap_or("claude");
-    let identity = broker::repo();
-    let mut thread = if threads::exists(&identity, broker::NAME) {
-        Some(threads::load(&identity, broker::NAME)?)
-    } else {
-        None
-    };
-    let notes_path = broker::notes_path(&identity);
+    let thread = threads::broker()?;
+    let notes_path = broker::notes_path(&broker::repo());
     if command == "notes" {
         return open_notes(&notes::ensure(&notes_path, "The broker's notes")?);
     }
-    if thread.is_none() && command == "pause" {
-        return Err("there's no broker to pause; `bottle broker` starts it".into());
-    }
-    if thread.is_none() {
-        crate::log::say!("threads", "Starting the broker...");
-        thread = Some(threads::create(
-            engine,
-            &identity,
-            broker::NAME,
-            None,
-            true,
-            None,
-        )?);
-        println!("Started the broker. Its notes: {}", notes_path.display());
-        let _ = std::io::stdout().flush();
-    }
-    let thread = thread.unwrap();
+    let thread = match thread {
+        Some(thread) => thread,
+        None if command == "pause" => {
+            return Err("there's no broker to pause; `bottle broker` starts it".into());
+        }
+        None => {
+            crate::log::say!("threads", "Starting the broker...");
+            let thread = threads::start_broker(engine)?;
+            println!("Started the broker. Its notes: {}", notes_path.display());
+            let _ = std::io::stdout().flush();
+            thread
+        }
+    };
     if command == "pause" {
         crate::log::say!("threads", "Pausing the broker...");
-        threads::pause(engine, &identity, &thread, true)?;
+        threads::pause(engine, &broker::repo(), &thread, true)?;
         println!("Paused the broker. Resume it with: bottle broker");
         return Ok(0);
     }
@@ -481,7 +482,8 @@ pub(super) fn broker_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
     } else {
         threads::SHELL
     };
-    match threads::attach(engine, &identity, &thread, session, false)? {}
+    attached(engine, &broker::repo(), &thread, session, false)?;
+    Ok(0)
 }
 
 /// Open the vault in Obsidian, if it's installed; else say where it is.
@@ -538,11 +540,7 @@ pub(super) fn archive_asking(
 ) -> Result<bool, String> {
     let name = &thread.name;
     let state = threads::state_of(engine, repo, thread)?;
-    let mut thread = thread.clone();
-    if !thread.broker
-        && !matches!(state, State::Paused | State::Missing)
-        && std::io::stdin().is_terminal()
-    {
+    if !thread.broker && threads::pauses_first(state) && std::io::stdin().is_terminal() {
         let typed = prompt::input(&format!(
             "Thread {name} is {state}, and only a paused thread is archived. Pause it first, asking its agent \
              to get ready? [y/N] "
@@ -551,10 +549,10 @@ pub(super) fn archive_asking(
             return Ok(false);
         }
         crate::log::say!("threads", "Pausing thread {name}...");
-        threads::pause(engine, repo, &thread, true)?;
-        thread = threads::load(repo, name)?;
+        threads::pause_and_archive(engine, repo, thread)?;
+        return Ok(true);
     }
-    threads::archive(engine, repo, &thread)?;
+    threads::archive(engine, repo, thread)?;
     Ok(true)
 }
 

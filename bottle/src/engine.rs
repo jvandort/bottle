@@ -6,8 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{IsTerminal, Write};
-use std::os::unix::process::CommandExt;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -191,8 +190,9 @@ impl Engine {
         bottles::touch(name)
     }
 
-    /// What runs `argv` in the bottle (which starts it, if it's stopped).
-    fn command(&self, name: &str, argv: &[String], tty: bool) -> Result<Command, String> {
+    /// What runs `argv` in the bottle (which starts it, if it's stopped), with a terminal there if
+    /// `tty`, for whoever asks to run as they like.
+    pub fn command(&self, name: &str, argv: &[String], tty: bool) -> Result<Command, String> {
         let command = bottles::exec_command(&self.known, name, argv, tty)?;
         self.known.started(name);
         Ok(command)
@@ -253,34 +253,6 @@ impl Engine {
             return Err(failed(name, argv, status.code().unwrap_or(-1)));
         }
         Ok(())
-    }
-
-    /// Replace bottle with a command in the bottle, on this terminal: given one (`tty`; None, if this is
-    /// one).
-    pub fn attach(
-        &self,
-        name: &str,
-        argv: &[String],
-        tty: Option<bool>,
-    ) -> Result<std::convert::Infallible, String> {
-        let tty = tty
-            .unwrap_or_else(|| std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
-        // Flushed: what's buffered goes with this process.
-        let _ = std::io::stdout().flush();
-        let mut command = self.command(name, argv, tty)?;
-        let line = crate::machines::argv(&command);
-        crate::interrupt::check()?;
-        crate::timing::becoming();
-        crate::log::log!(
-            "command",
-            "becomes {}",
-            line.iter()
-                .map(|w| crate::shell::quote(w))
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
-        let error = command.exec();
-        Err(format!("{}: {error}", line[0]))
     }
 
     /// Copy a file or a directory, as `cp -r` would, between here and bottles: each side (a bottle's

@@ -24,6 +24,7 @@ mod configure;
 mod output;
 mod picker;
 mod prompt;
+mod replaced;
 mod runner;
 mod thread_commands;
 mod tui;
@@ -44,7 +45,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             .map(|a| a.cloned().collect())
             .unwrap_or_default();
         // `bottle vm` is bottle-runner's `vm`, and `bottle disk` its `disk`.
-        return crate::machines::passthrough(Some(command), args);
+        return replaced::by_bottle_runner(command, args);
     }
     // Not a runner's commands: Ctrl-C ends one where it is.
     if matches.subcommand_name() != Some("runner") {

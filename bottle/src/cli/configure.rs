@@ -12,8 +12,8 @@ use crate::runners;
 use crate::specs::Spec;
 use crate::threads::{self, Reaches, Settings, Thread};
 
-use super::thread_commands::named_thread;
-use super::{Named, Outcome, arg, args, flag, usage_error};
+use super::thread_commands::{interactive, named_thread};
+use super::{Named, Outcome, arg, args, flag, replaced, usage_error};
 
 /// The command that configures `which`.
 fn command_of(which: Which) -> &'static str {
@@ -457,7 +457,8 @@ pub(super) fn sidecar_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    match threads::sidecar_shell(engine, &named.repo, &thread)? {}
+    let shell = threads::sidecar_shell_command(engine, &named.repo, &thread, interactive())?;
+    match replaced::by(shell, None)? {}
 }
 
 /// When a change to it or its sidecar reaches the thread: at once, for one with no bottle.

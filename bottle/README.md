@@ -1089,7 +1089,7 @@ bottle is a Rust program (this directory, in the repo's Cargo workspace; `bin/bo
 checkout). It runs machines, and has images built, only by running bottle-runner, never by linking what's in it
 (`tests/boundary.rs` checks). What a thread is, is `src/threads/`'s; its bottle,
 `src/bottles/`'s, through `src/engine.rs`; the other machines bottles are on, `src/runner/`'s; what
-you type, what's printed, and what you're asked, `src/cli/`'s; bottle
+you type, what's printed, what you're asked, and what bottle's process is replaced by, `src/cli/`'s; bottle
 serve, `src/serve/`'s; features, `src/features/`'s (which says what a feature's
 `devcontainer-feature.json` may hold; `src/features/format_tests.rs` checks it) and `images.rs`'s (what builds
 their images).

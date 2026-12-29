@@ -252,18 +252,19 @@ pub fn sidecar_start(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bo
     Ok(true)
 }
 
-/// Replace bottle with a login shell in the thread's sidecar, at its first mount: only while the
+/// What runs a login shell in the thread's sidecar, at its first mount: only while the
 /// thread is running, which is what the sidecar is for. Nothing keeps it: closing the terminal ends
 /// it.
-pub fn sidecar_shell(
+pub fn sidecar_shell_command(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
-) -> Result<std::convert::Infallible, String> {
-    engine.attach(
+    tty: bool,
+) -> Result<std::process::Command, String> {
+    engine.command(
         &running_sidecar(engine, repo, thread)?,
         &["bash".into(), "-l".into()],
-        None,
+        tty,
     )
 }
 

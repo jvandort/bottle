@@ -36,6 +36,18 @@ pub struct Local {
     pub elsewhere: bool,
 }
 
+impl Local {
+    /// How many commits deleting it from `repo` loses for good: none, if it's gone.
+    pub fn loses(&self, repo: &Path) -> Result<usize, String> {
+        loses(repo, &format!("refs/heads/{}", self.name), &[])
+    }
+
+    /// Deletes it from `repo`, merged or not.
+    pub fn delete(&self, repo: &Path) -> Result<(), String> {
+        git(&["branch", "-D", &self.name], Some(repo)).map(|_| ())
+    }
+}
+
 /// A curate review, as `curate list --porcelain` gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Review {
@@ -51,6 +63,21 @@ pub struct Review {
     pub of: Option<Of>,
     /// Its working line tracks a remote that's no thread's.
     pub elsewhere: bool,
+}
+
+impl Review {
+    /// How many commits its clean line has that nothing else has, which dropping it loses for good.
+    pub fn loses(&self, repo: &Path) -> Result<usize, String> {
+        loses(repo, &self.clean, &[&self.approvals])
+    }
+}
+
+/// As only_on, but none if there's no `refname`.
+fn loses(repo: &Path, refname: &str, also: &[&str]) -> Result<usize, String> {
+    if !crate::git::succeeds(&["rev-parse", "-q", "--verify", refname], Some(repo)) {
+        return Ok(0);
+    }
+    only_on(repo, refname, also)
 }
 
 /// What a repo holds of threads beside their lanes.
@@ -411,5 +438,37 @@ mod tests {
         // Checked out, it's no less only its.
         g(&["-C", p, "switch", "-q", "old"]);
         assert_eq!(only_on(&path, "refs/heads/old", &[]), Ok(1));
+    }
+
+    #[test]
+    fn what_deleting_one_loses() {
+        let (_tmp, path) = repo();
+        let p = path.to_str().unwrap();
+        g(&["-C", p, "switch", "-q", "old"]);
+        g(&["-C", p, "commit", "-q", "--allow-empty", "-m", "only old's"]);
+        g(&["-C", p, "switch", "-q", "main"]);
+        let all = Remnants::read(&path).unwrap();
+        let old = all.locals.iter().find(|l| l.name == "old").unwrap();
+        assert_eq!(old.loses(&path), Ok(1));
+        // Not merged, and deleted all the same. Gone, it has nothing to lose.
+        old.delete(&path).unwrap();
+        let left = Remnants::read(&path).unwrap();
+        assert!(left.locals.iter().all(|l| l.name != "old"));
+        assert_eq!(old.loses(&path), Ok(0));
+        // A review's clean line, but for what its own approvals keep.
+        g(&["-C", p, "switch", "-q", "tracking"]);
+        g(&["-C", p, "commit", "-q", "--allow-empty", "-m", "clean"]);
+        g(&["-C", p, "update-ref", "refs/curate/approvals/1", "HEAD"]);
+        g(&["-C", p, "switch", "-q", "main"]);
+        let review = Review {
+            id: "1".into(),
+            working: "gone".into(),
+            clean: "refs/heads/tracking".into(),
+            approvals: "refs/curate/approvals/1".into(),
+            working_there: false,
+            of: None,
+            elsewhere: false,
+        };
+        assert_eq!(review.loses(&path), Ok(1));
     }
 }

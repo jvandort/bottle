@@ -55,40 +55,6 @@ pub fn binary() -> String {
         )
 }
 
-/// `bottle vm [--runner RUNNER] ARGS...`: bottle-runner with `args`, as if run there yourself, its
-/// output, exit status and terminal this process's. Here unless a runner's named (`local` is here).
-/// `bottle disk [--runner RUNNER] ARGS...` is the same, `command` (`disk`) first.
-pub fn passthrough(command: Option<&str>, mut args: Vec<String>) -> std::process::ExitCode {
-    let mut runner = None;
-    if args.first().is_some_and(|a| a == "--runner") {
-        let Some(named) = args.get(1).cloned() else {
-            return crate::usage_error(&format!(
-                "{} [--runner RUNNER] ARGS...",
-                command.unwrap_or("vm")
-            ));
-        };
-        args.drain(..2);
-        runner = Some(named).filter(|r| r != LOCAL);
-    }
-    if let Some(command) = command {
-        args.insert(0, command.to_string());
-    }
-    match runner {
-        Some(runner) => crate::runner::passthrough(&runner, &args),
-        None => exec_here(args),
-    }
-}
-
-/// bottle-runner here, run with `args` in this process's place, so its terminal, signals and exit
-/// status are its own.
-fn exec_here(args: Vec<String>) -> std::process::ExitCode {
-    use std::os::unix::process::CommandExt;
-    let binary = binary();
-    let error = std::process::Command::new(&binary).args(args).exec();
-    eprintln!("bottle: error: {binary}: {error}");
-    std::process::ExitCode::from(crate::FAILED)
-}
-
 /// This program, as a command line names it: $BOTTLE_CLI, if it's set, else the one running.
 pub fn me() -> String {
     if let Some(given) = std::env::var("BOTTLE_CLI").ok().filter(|c| !c.is_empty()) {

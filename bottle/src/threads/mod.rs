@@ -37,6 +37,7 @@ use crate::repos::{Repo, Which};
 mod archive;
 mod busy;
 mod checkouts;
+mod detach;
 pub mod disks;
 mod lifecycle;
 pub mod listing;
@@ -51,26 +52,27 @@ mod takeover;
 mod wanted;
 
 pub use crate::repos::Settings;
-pub use archive::{archive, archive_now, unarchive};
+pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchive};
 pub use checkouts::{places, unchanged, working};
+pub use detach::{Clearing, Did, attach_runner, detaching};
 pub use lifecycle::{
-    Plan, YourLane, create, delete, delete_branch, delete_left_notes, drop_review, left_notes,
-    rename, set_settings, unmerged,
+    Plan, YourLane, broker, create, delete, delete_branch, delete_left_notes, drop_review,
+    left_notes, rename, set_settings, start_broker, unmerged,
 };
 pub use listing::listed;
 pub use others::{Given, of_other_repos, others_changed, save_others};
-pub use pause::{losses, pause, pause_on, snapshot_idle};
+pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
     Thread, all, archived, exists, is_name, load, load_any, notes_dir, repo_of, snapshot_size,
     snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
-pub use sessions::{attach, copy, exec, start, stop};
+pub use sessions::{attach_command, copy, exec_command, start, stop};
 pub use sidecar::{
-    Reaches, delete_left_sidecars, set_sidecar, sidecar_shell, sidecar_start, sidecar_stop,
+    Reaches, delete_left_sidecars, set_sidecar, sidecar_shell_command, sidecar_start, sidecar_stop,
 };
 pub use state::{last_active, recent, state_of, states};
-pub use takeover::{delete_left_disk, left_disks_on, left_on, takeover, takeover_plan};
+pub use takeover::{Left, takeover, takeover_plan};
 pub use wanted::wanted;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than

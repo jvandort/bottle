@@ -761,6 +761,20 @@ pub fn delete_branch(place: &Place, plan: &Plan, your_lane: bool) -> Result<Dele
     Ok(deleted)
 }
 
+/// The broker's thread, if it's been started.
+pub fn broker() -> Result<Option<Thread>, String> {
+    let identity = broker::repo();
+    if !super::exists(&identity, broker::NAME) {
+        return Ok(None);
+    }
+    super::load(&identity, broker::NAME).map(Some)
+}
+
+/// Start the broker, which there's none of yet.
+pub fn start_broker(engine: &Engine) -> Result<Thread, String> {
+    create(engine, &broker::repo(), broker::NAME, None, true, None)
+}
+
 /// Drop curate's `review` (`curate drop --id`), and its clean line, which curate keeps when it has
 /// commits nothing else does: asked about already.
 pub fn drop_review(repo: &Path, review: &crate::remnants::Review) -> Result<(), String> {

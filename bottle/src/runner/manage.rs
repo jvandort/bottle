@@ -2,8 +2,7 @@
 //! attached again. What's asked of the user on the way, and said, is cli/runner.rs's.
 
 use std::io;
-use std::os::unix::process::CommandExt;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use super::ssh::Runner;
 use super::{Entry, mark, other, registered, registry, write_registry};
@@ -103,14 +102,12 @@ pub fn check(target: &str) -> io::Result<Checked> {
     })
 }
 
-/// This process become ssh to runner `name`, on its shared connection, running `command` there, if
-/// there's any: its stdin, stdout, and terminal are this process's (git's, say). Returns only why it
-/// couldn't.
-pub fn become_ssh(name: &str, command: &[String]) -> io::Error {
-    match Runner::named(name) {
-        Ok(runner) => other(format!("ssh: {}", runner.ssh(None).args(command).exec())),
-        Err(e) => e,
-    }
+/// ssh to runner `name`, on its shared connection, running `command` there, if there's any, with
+/// ssh's own choice of whether it has a terminal.
+pub fn ssh_command(name: &str, command: &[String]) -> io::Result<Command> {
+    let mut ssh = Runner::named(name)?.ssh(None);
+    ssh.args(command);
+    Ok(ssh)
 }
 
 /// Runner `name` as it was added, its being detached left as it is.
