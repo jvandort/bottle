@@ -18,6 +18,7 @@ mod auth;
 mod bottles;
 mod broker;
 mod builds;
+mod changes;
 mod cli;
 mod control;
 mod daemon;

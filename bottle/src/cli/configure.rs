@@ -1,8 +1,11 @@
 //! configure and sidecar: a repo's spec and runner, a thread's settings, its sidecar.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use clap::ArgMatches;
 
 use crate::bottles::State;
+use crate::changes::{Changes, Set, Takes};
 use crate::engine::{self, Engine};
 use crate::repos::{self, OtherRepo, Repo, Which};
 use crate::runners;
@@ -12,68 +15,6 @@ use crate::threads::{self, Reaches, Settings, Thread};
 use super::thread_commands::named_thread;
 use super::{Named, Outcome, arg, args, flag, usage_error};
 
-pub(super) fn changes_spec(matches: &ArgMatches) -> bool {
-    !args(matches, "feature").is_empty()
-        || !args(matches, "no-feature").is_empty()
-        || arg(matches, "memory").is_some()
-        || flag(matches, "no-memory")
-        || nested_given(matches).is_some()
-        || flag(matches, "no-nested-virtualization")
-        || !args(matches, "disk").is_empty()
-        || !args(matches, "no-disk").is_empty()
-}
-
-/// A configure command's disks to add, by path, and paths to take away, refused as a usage error
-/// if one isn't PATH:SIZE, or a path's both, or given twice.
-/// `disks`, as `--disk` and `--no-disk` change them: each taken away, the root to its default, then
-/// each given. Refused, as `absent` says of it and of those there are, if one's taken away that isn't
-/// there.
-fn change_disks(
-    matches: &ArgMatches,
-    command: &str,
-    disks: &mut std::collections::BTreeMap<String, String>,
-    absent: impl Fn(&str, &str) -> String,
-) -> Result<(), String> {
-    let mut given = std::collections::BTreeMap::new();
-    for disk in args(matches, "disk") {
-        let Some((path, size)) = disk.rsplit_once(':') else {
-            // What --disk was before disks were one thing: its root's size.
-            let root = match disk.ends_with(['G', 'g']) {
-                true => format!(", or --disk /:{disk} for its root"),
-                false => String::new(),
-            };
-            usage_error(
-                command,
-                &format!("--disk takes PATH:SIZE, e.g. /data:100G{root}, not {disk}"),
-            );
-        };
-        if given
-            .insert(path.to_string(), size.to_uppercase())
-            .is_some()
-        {
-            usage_error(command, &format!("--disk gives {path} twice"));
-        }
-    }
-    let taken = args(matches, "no-disk");
-    if let Some(both) = taken.iter().find(|p| given.contains_key(*p)) {
-        usage_error(command, &format!("--disk and --no-disk both name {both}"));
-    }
-    let had = listed(&disks.keys().map(String::as_str).collect::<Vec<_>>());
-    for path in &taken {
-        // The root's size, the default again: a bottle always has one.
-        if disks.remove(path).is_none() && path != crate::specs::ROOT {
-            return Err(absent(path, &had));
-        }
-    }
-    disks.extend(given);
-    Ok(())
-}
-
-/// Whether it's to have nested virtualization, if a configure command says.
-fn nested_given(matches: &ArgMatches) -> Option<bool> {
-    matches.get_one::<bool>("nested-virtualization").copied()
-}
-
 /// The command that configures `which`.
 fn command_of(which: Which) -> &'static str {
     match which {
@@ -82,94 +23,72 @@ fn command_of(which: Which) -> &'static str {
     }
 }
 
-/// Whether a configure command was given anything to change: else it shows.
-pub(super) fn changes(matches: &ArgMatches) -> bool {
-    changes_spec(matches) || arg(matches, "runner").is_some() || flag(matches, "no-runner")
-}
-
-/// `spec` as a configure command changes it: features added (one there already gets the options
-/// given) or taken away, memory, disk or nested
-/// virtualization set, or the default again.
-pub(super) fn changed(spec: &Spec, matches: &ArgMatches, command: &str) -> Result<Spec, String> {
-    let mut spec = spec.clone();
-    let (given, taken) = feature_args(matches, command);
-    let features = repos::merge_features(&spec.features, &given);
-    let there: Vec<&str> = features.iter().map(|f| repos::name_of(f)).collect();
-    for name in &taken {
-        if !there.contains(&name.as_str()) {
-            return Err(format!(
-                "there's no feature {name} to take away (features: {})",
-                listed(&there)
+/// What a configure command is given to change. Refused as a usage error if it can't be read, or both
+/// gives a feature or a disk and takes it away.
+fn changes(matches: &ArgMatches, command: &str) -> Changes {
+    let refused = |why: String| -> ! { usage_error(command, &why) };
+    let mut disks = BTreeMap::new();
+    for disk in args(matches, "disk") {
+        let Some((path, size)) = disk.rsplit_once(':') else {
+            // What --disk was before disks were one thing: its root's size.
+            let root = match disk.ends_with(['G', 'g']) {
+                true => format!(", or --disk /:{disk} for its root"),
+                false => String::new(),
+            };
+            refused(format!(
+                "--disk takes PATH:SIZE, e.g. /data:100G{root}, not {disk}"
             ));
+        };
+        if (disks.insert(path.to_string(), size.to_uppercase())).is_some() {
+            refused(format!("--disk gives {path} twice"));
         }
     }
-    let kept: Vec<String> = features
+    let no_disks = args(matches, "no-disk");
+    if let Some(both) = no_disks.iter().find(|p| disks.contains_key(*p)) {
+        refused(format!("--disk and --no-disk both name {both}"));
+    }
+    let (features, no_features) = (args(matches, "feature"), args(matches, "no-feature"));
+    if let Some(name) = no_features.iter().find(|n| n.contains([':', '='])) {
+        refused(format!(
+            "--no-feature takes a feature's name alone, e.g. {}",
+            repos::name_of(name)
+        ));
+    }
+    let both: BTreeSet<&str> = features
         .iter()
-        .filter(|f| !taken.iter().any(|t| t == repos::name_of(f)))
-        .cloned()
+        .map(|f| repos::name_of(f))
+        .filter(|n| no_features.iter().any(|t| t == n))
         .collect();
-    spec.features = kept;
-    if let Some(memory) = arg(matches, "memory") {
-        spec.memory = memory.into();
-    }
-    if flag(matches, "no-memory") {
-        spec.memory = repos::DEFAULT_MEMORY.into();
-    }
-    if let Some(nested) = nested_given(matches) {
-        spec.nested = nested;
-    }
-    if flag(matches, "no-nested-virtualization") {
-        spec.nested = false;
-    }
-    change_disks(matches, command, &mut spec.disks, |path, had| {
-        format!("there's no disk at {path} to take away (disks: {had})")
-    })?;
-    Ok(spec)
-}
-
-/// `names`, as an error lists them.
-pub(super) fn listed(names: &[&str]) -> String {
-    if names.is_empty() {
-        "none".to_string()
-    } else {
-        names.join(", ")
-    }
-}
-
-/// A configure command's features to add, and names to take away, refused as a usage error if one
-/// to take away has options, or one's both.
-pub(super) fn feature_args(matches: &ArgMatches, command: &str) -> (Vec<String>, Vec<String>) {
-    let (given, taken) = (args(matches, "feature"), args(matches, "no-feature"));
-    for name in &taken {
-        if name.contains(':') || name.contains('=') {
-            usage_error(
-                command,
-                &format!(
-                    "--no-feature takes a feature's name alone, e.g. {}",
-                    repos::name_of(name)
-                ),
-            );
-        }
-    }
-    let mut both: Vec<&str> = given
-        .iter()
-        .map(|g| repos::name_of(g))
-        .filter(|n| taken.iter().any(|t| t == n))
-        .collect();
-    both.sort();
-    both.dedup();
     if !both.is_empty() {
-        usage_error(
-            command,
-            &format!("--feature and --no-feature both name {}", both.join(", ")),
-        );
+        let both: Vec<&str> = both.into_iter().collect();
+        refused(format!(
+            "--feature and --no-feature both name {}",
+            both.join(", ")
+        ));
     }
-    (given, taken)
+    let text = |value: &str, none: &str| match arg(matches, value) {
+        Some(v) => Set::To(v.to_string()),
+        None if flag(matches, none) => Set::Unset,
+        None => Set::Kept,
+    };
+    Changes {
+        features,
+        no_features,
+        disks,
+        no_disks,
+        memory: text("memory", "no-memory"),
+        runner: text("runner", "no-runner"),
+        nested: match matches.get_one::<bool>("nested-virtualization") {
+            Some(nested) => Set::To(*nested),
+            None if flag(matches, "no-nested-virtualization") => Set::Unset,
+            None => Set::Kept,
+        },
+    }
 }
 
 /// A configure command's thread, refused unless it comes first, before any option: a word after a
 /// flag that takes none (`--no-disk 50G`) isn't taken for one.
-pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
+fn thread_first(matches: &ArgMatches, command: &str) {
     let Some(at) = matches.index_of("thread") else {
         return;
     };
@@ -184,8 +103,6 @@ pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
         "no-runner",
         "nested-virtualization",
         "no-nested-virtualization",
-        "disk",
-        "no-disk",
     ];
     let first = options
         .iter()
@@ -219,13 +136,14 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
             "--no-git is for the repo's settings alone: a thread keeps every other repo it's been given",
         );
     }
+    let changes = changes(matches, command);
     let named = Named::of(matches)?;
     let repo = &named.repo;
     if let Some(name) = &named.name {
         let thread = threads::load(repo, name)?;
-        return thread_configure(engine, matches, &named, &thread, which, &add);
+        return thread_configure(engine, &changes, &named, &thread, which, &add);
     }
-    if !changes(matches) && !changes_others {
+    if !changes.any() && !changes_others {
         let unset = match which {
             Which::Own if repo.spec()?.is_none() => " (the default; nothing set yet)",
             _ => "",
@@ -243,15 +161,17 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
     }
     let mut spec = Spec::default();
     let others = threads::others_changed(repo, &add, &remove)?;
-    if changes_spec(matches) {
+    if changes.any_of_spec() {
         // Checked before anything's saved, the runner included.
         spec = engine::validate_spec(&repos::check_repo_spec(
-            changed(&repo.spec_for(which)?, matches, command)?,
+            changes.to_spec(&repo.spec_for(which)?)?,
             which,
         )?)?;
     }
-    if arg(matches, "runner").is_some() || flag(matches, "no-runner") {
-        repo.save_runner_for(which, arg(matches, "runner"))?;
+    match &changes.runner {
+        Set::Kept => {}
+        Set::To(runner) => repo.save_runner_for(which, Some(runner))?,
+        Set::Unset => repo.save_runner_for(which, None)?,
     }
     let (whose, hint) = match which {
         Which::Own => (format!("{}'s", repo.name), ""),
@@ -261,14 +181,14 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
              a thread that hasn't",
         ),
     };
-    if changes_spec(matches) {
+    if changes.any_of_spec() {
         repo.save_spec_for(which, &spec)?;
         println!(
             "Set {whose} spec: {}{}{hint}",
             spec_text(&spec),
             runner_text(repo, which)?
         );
-    } else if changes(matches) {
+    } else if changes.any() {
         println!(
             "Set {whose} runner: {}{hint}",
             runner_name(repo.runner_for(which)?, which)
@@ -329,56 +249,6 @@ fn threads_others(thread: &Thread) -> String {
     each.join(", ")
 }
 
-/// `current`, a thread's settings or its sidecar's, as a configure command changes them: features
-/// added or given other options, or ones of its own taken away; its own memory, disk, runner
-/// or nested virtualization given, or taken away.
-pub(super) fn settings_changed(
-    current: &Settings,
-    matches: &ArgMatches,
-    command: &str,
-    whose: &str,
-) -> Result<Settings, String> {
-    let (given, taken) = feature_args(matches, command);
-    let own: Vec<&str> = current.features.iter().map(|f| repos::name_of(f)).collect();
-    for name in &taken {
-        if !own.contains(&name.as_str()) {
-            return Err(format!(
-                "{whose} doesn't override feature {name} (overridden: {}); one the repo gives can't be taken away",
-                listed(&own)
-            ));
-        }
-    }
-    let kept: Vec<String> = current
-        .features
-        .iter()
-        .filter(|f| !taken.iter().any(|t| t == repos::name_of(f)))
-        .cloned()
-        .collect();
-    // The root's size, taken away, is the repo's again.
-    let mut disks = current.disks.clone();
-    change_disks(matches, command, &mut disks, |path, had| {
-        format!(
-            "{whose} doesn't give a disk at {path} (its own: {had}); one the repo gives can't be taken away"
-        )
-    })?;
-    let given_or = |value: &str, none: &str, now: &Option<String>| match arg(matches, value) {
-        Some(v) => Some(v.to_string()),
-        None if flag(matches, none) => None,
-        None => now.clone(),
-    };
-    Ok(Settings {
-        features: repos::merge_features(&kept, &given),
-        memory: given_or("memory", "no-memory", &current.memory),
-        runner: given_or("runner", "no-runner", &current.runner),
-        nested: match nested_given(matches) {
-            Some(nested) => Some(nested),
-            None if flag(matches, "no-nested-virtualization") => None,
-            None => current.nested,
-        },
-        disks,
-    })
-}
-
 /// A thread's settings, or its sidecar's, as configure shows them: the bottle it gets next, and
 /// what of that it overrides of the repo's.
 fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<String, String> {
@@ -434,14 +304,14 @@ fn repos_come(engine: &Engine, named: &Named, thread: &Thread) -> Result<String,
             ". The other repo comes as the thread's started: `bottle start {}`",
             named.called(&thread.name)
         ),
-        _ => when(engine, named, thread, Which::Own, Change::REMADE)?,
+        _ => when(engine, named, thread, Which::Own, Takes::REMAKE)?,
     })
 }
 
 /// A thread's settings for `which` of its bottles, shown or changed, or the other repos at `add` given it.
 fn thread_configure(
     engine: &Engine,
-    matches: &ArgMatches,
+    changes: &Changes,
     named: &Named,
     thread: &Thread,
     which: Which,
@@ -452,7 +322,7 @@ fn thread_configure(
         Which::Own => Some(&thread.settings),
         Which::Sidecar => thread.sidecar.as_ref(),
     };
-    if !changes(matches) && add.is_empty() {
+    if !changes.any() && add.is_empty() {
         let Some(current) = current else {
             println!("Thread {} has no sidecar", thread.name);
             return Ok(0);
@@ -479,9 +349,9 @@ fn thread_configure(
         Which::Sidecar => format!("thread {}'s sidecar", thread.name),
     };
     let current = current.cloned().unwrap_or_default();
-    let settings = settings_changed(&current, matches, command_of(which), &whose)?;
+    let settings = changes.to_settings(&current, &whose)?;
     if which == Which::Sidecar {
-        if flag(matches, "no-runner") && settings.runner(repo, which)?.is_none() {
+        if changes.runner == Set::Unset && settings.runner(repo, which)?.is_none() {
             return Err(format!(
                 "a sidecar is on a runner of its own; `bottle sidecar remove {}` takes it away",
                 named.called(&thread.name)
@@ -489,10 +359,10 @@ fn thread_configure(
         }
         return give_sidecar(engine, named, thread, settings);
     }
-    let change = Change::of(&current, &settings);
+    let takes = Takes::of(&current, &settings);
     let (thread, given) = threads::set_settings(engine, repo, thread, settings, add)?;
     // Given repos and nothing else, only that's said.
-    if given.is_empty() || change != Change::of(&current, &current) {
+    if given.is_empty() || takes != Takes::NOTHING {
         let repos = match add.is_empty() || thread.coming.is_empty() {
             true => String::new(),
             false => repos_come(engine, named, &thread)?,
@@ -502,7 +372,7 @@ fn thread_configure(
             thread.name,
             settings_text(repo, &thread.settings, which)?,
             others_text(&threads_others(&thread)),
-            when(engine, named, &thread, Which::Own, change)?
+            when(engine, named, &thread, Which::Own, takes)?
         );
     }
     for line in given_text(&thread, &given) {
@@ -539,8 +409,8 @@ fn give_sidecar(engine: &Engine, named: &Named, thread: &Thread, sidecar: Settin
             return Ok(0);
         }
         Reaches::AsItsOwn => {
-            let change = Change::of(&before.unwrap_or_default(), now);
-            when(engine, named, &thread, Which::Sidecar, change)?
+            let takes = Takes::of(&before.unwrap_or_default(), now);
+            when(engine, named, &thread, Which::Sidecar, takes)?
         }
     };
     println!("Set thread {}'s sidecar: {text}{when}", thread.name);
@@ -557,7 +427,7 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
     println!(
         "Took thread {}'s sidecar away{}",
         thread.name,
-        when(engine, &named, &thread, Which::Sidecar, Change::REMADE)?
+        when(engine, &named, &thread, Which::Sidecar, Takes::REMAKE)?
     );
     Ok(0)
 }
@@ -590,41 +460,13 @@ pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
     match threads::sidecar_shell(engine, &named.repo, &thread)? {}
 }
 
-/// What of a bottle a change of its settings changes, by when it can have it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Change {
-    /// Its memory, or its nested virtualization: as it's started.
-    restarted: bool,
-    /// Its features, disk, runner, or repos, or that it's there: when it's made again.
-    remade: bool,
-}
-
-impl Change {
-    const REMADE: Change = Change {
-        restarted: false,
-        remade: true,
-    };
-
-    fn of(before: &Settings, after: &Settings) -> Change {
-        let rest = |s: &Settings| Settings {
-            memory: None,
-            nested: None,
-            ..s.clone()
-        };
-        Change {
-            restarted: (&before.memory, before.nested) != (&after.memory, after.nested),
-            remade: rest(before) != rest(after),
-        }
-    }
-}
-
 /// When a change to it or its sidecar reaches the thread: at once, for one with no bottle.
-pub(super) fn when(
+fn when(
     engine: &Engine,
     named: &Named,
     thread: &Thread,
     which: Which,
-    change: Change,
+    takes: Takes,
 ) -> Result<String, String> {
     let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
         .status
@@ -645,7 +487,7 @@ pub(super) fn when(
         Which::Sidecar => "it's",
     };
     let remake = format!("`bottle pause {name}`, then `bottle claude {name}`");
-    Ok(match (change.restarted, change.remade) {
+    Ok(match (takes.restart, takes.remake) {
         (false, false) => String::new(),
         (true, false) => format!(". It comes as {it} next started: {restart}"),
         (false, true) => format!(". It comes with the thread's next bottle: {remake}"),
@@ -674,7 +516,7 @@ fn runner_text(repo: &Repo, which: Which) -> Result<String, String> {
     Ok(format!(", runner {}", runner_name(runner, which)))
 }
 
-pub(super) fn spec_text(spec: &Spec) -> String {
+fn spec_text(spec: &Spec) -> String {
     format!(
         "features [{}], memory {}{}{}",
         spec.features.join(", "),
