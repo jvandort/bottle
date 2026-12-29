@@ -398,7 +398,7 @@ fn a_mounted_disk_outlives_its_machine_grows_gives_back_what_is_deleted_and_move
 
     f.root("m1");
     f.ok(&["create", "m1", "--disk", "m1:/", "--disk", "v1:/data"]);
-    // What's refused of disks and machines is disks.rs's, but for what the CLI is given.
+    // What's refused of disks and machines is bottle-vm's disks.rs's, but for what the CLI is given.
     let refused = |args: &[&str], said: &str| {
         let out = f.cli(args);
         let stderr = String::from_utf8_lossy(&out.stderr);

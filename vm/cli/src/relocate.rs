@@ -7,7 +7,7 @@
 //!
 //! Disks were kept in two places before they were one thing: layers in stages/, and each machine's
 //! root in its directory, krun/machines/NAME/disk.ext4. The first
-//! bottle-vm to find any of them there moves them all to disks/ (see disks.rs), under the same lock,
+//! bottle-vm to find any of them there moves them all to disks/ (see bottle-disk's store.rs), under the same lock,
 //! wherever its home is, and points each machine's config at its layers' new place. A running
 //! machine's disks move too: its VM has them open, and goes on with them where they are.
 //!

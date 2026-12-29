@@ -94,7 +94,7 @@ machines, where bottle runs their bottle-runner over ssh.
 | `bottle vm cp SRC DST` | Copy into, out of, or between machines |
 | `bottle vm start` / `stop MACHINE` | Start or stop a machine |
 | `bottle vm create` / `configure` / `delete MACHINE` | A machine itself, as bottle makes one |
-| `bottle disk ls` / `create` / `cp` / `label` / `grow` / `rm` / `send` / `receive` | Disks, each on its parent if it has one, mounted in machines |
+| `bottle disk ls` / `create` / `label` / `grow` / `rm` / `send` / `receive` | Disks, each on its parent if it has one, mounted in machines |
 
 <details>
 <summary><b>Full reference</b> — every command, its arguments and its rules.</summary>
@@ -220,9 +220,10 @@ every read-write disk with `discard`, so what's deleted is given back as it goes
 it's mounted and as the machine stops. `disk grow` makes a disk bigger, and the guest grows its
 filesystem the next time it mounts it. It never shrinks. `disk send NAME` writes a disk as a stream
 of what has data, and `disk receive NAME` checks that stream whole and makes a disk
-from it. bottle moves a thread's disks between runners that way. A disk isn't sent
-while a running machine has it, and a machine doesn't start while its disk is being copied or sent. `disk ls` says each disk's parent, the machine that has it mounted and where,
-its size, and what it takes up here.
+from it. bottle moves a thread's disks between runners that way. A disk isn't sent while a running
+machine has it, and a machine doesn't start while its disk is being copied or sent. `disk ls` says
+each disk's parent, the machine that has it mounted and where, its size, and what it
+takes up here.
 
 </details>
 

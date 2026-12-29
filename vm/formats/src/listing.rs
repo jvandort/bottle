@@ -1,4 +1,4 @@
-//! What bottle-vm says of its machines, its disks, and the machine it's on, with `--json`: `ls`,
+//! What bottle-runner says of its machines, its disks, and the machine it's on, with `--json`: `ls`,
 //! `status`, `disk ls`, `info`.
 
 use std::collections::BTreeMap;
@@ -61,7 +61,7 @@ pub struct Made {
     pub labels: BTreeMap<String, String>,
 }
 
-/// A row of `bottle-vm disk ls --json`: a disk, the one it's on (its parent), its maker's labels,
+/// A row of `bottle-runner disk ls --json`: a disk, the one it's on (its parent), its maker's labels,
 /// when it was made (milliseconds since 1970), how big it can grow (its size), how much of that it
 /// takes up on this machine's disk (used, in bytes: a sparse file's blocks), and the machine that has
 /// it mounted, and where, if one does.

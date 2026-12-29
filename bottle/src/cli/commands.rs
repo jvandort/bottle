@@ -477,7 +477,7 @@ pub(super) fn command() -> Command {
                 .long_about(
                     "Run bottle-runner's disk command: `bottle disk ls` lists every disk, the disk it's on \
                      (its parent), the machine that has it mounted and where, its size, and what it takes \
-                     up. `bottle disk create|cp|label|grow|rm|send|receive` are the rest. \
+                     up. `bottle disk create|label|grow|rm|send|receive` are the rest. \
                      `bottle disk --runner RUNNER ...` runs runner RUNNER's, as if you ran it there.",
                 )
                 .disable_help_flag(true)

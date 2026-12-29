@@ -5,7 +5,7 @@
 //! ```
 //!
 //! A spec gives the bottle's disks, by the path each is at in it, and how big each can grow (see
-//! bottle-vm's disks.rs). `/` is its root, where all it changes goes, 64G unless it says: every
+//! bottle-runner's disk.rs). `/` is its root, where all it changes goes, 64G unless it says: every
 //! bottle has one. Any other is mounted there, read-write. Whose a disk is, and so how long it's
 //! kept, is the bottle's creator's to say (bottle: a thread's, or its sidecar's):
 //!

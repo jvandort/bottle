@@ -1,5 +1,5 @@
 //! A thread's disks, and its sidecar's: disks of their own, on the runner their bottle is on (see
-//! bottle-vm's disks.rs), that outlive it. The repo's spec gives every thread's bottle a disk at
+//! bottle-runner's disk.rs), that outlive it. The repo's spec gives every thread's bottle a disk at
 //! a path (`bottle configure --disk /data:100G`), and a thread's settings give its own, or a
 //! bigger one at the same path; a sidecar's are its own the same way, never the thread's.
 //!
@@ -210,7 +210,7 @@ pub fn place(
         }
         let disk = &mut disks[at];
         let (has, wanted) = (specs::gib(&disk.size), specs::gib(size));
-        // Shrinking would take resize2fs and e2fsck on the runner (see bottle-vm's disks.rs).
+        // Shrinking would take resize2fs and e2fsck on the runner (see bottle-disk's store.rs).
         if wanted < has {
             return Err(format!(
                 "thread {}'s {} is {}, and a disk only grows: give it {} or more",
