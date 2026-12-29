@@ -9,10 +9,20 @@
 //! What's in use is the caller's to say: the store doesn't know what uses disks. Whatever has a disk
 //! mounted (a machine) names it, and the store refuses what would change it from under that, or
 //! delete it.
+//!
+//! Several processes use a store at once. What changes a disk is a [`Locked`] store's to do, and what
+//! copies or sends one has it as [`Reading`]. Either is held first, then what's in use is asked, then
+//! it's done, so nothing changes in between:
+//!
+//! ```text
+//! let held = store.lock()?;
+//! held.remove(name, &in_use()?)
+//! ```
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
+use std::ops::Deref;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -135,14 +145,6 @@ impl Store {
         }
     }
 
-    /// Writes what's known of disk `name`, whole or not at all.
-    pub fn set_meta(&self, name: &str, meta: &Meta) -> io::Result<()> {
-        let path = self.meta_path(name)?;
-        let staged = partial(&path);
-        fs::write(&staged, serde_json::to_vec_pretty(meta)?)?;
-        fs::rename(&staged, &path)
-    }
-
     /// Every disk's name, but for those half made or half received (dot files).
     pub fn names(&self) -> io::Result<Vec<String>> {
         let entries = match fs::read_dir(&self.dir) {
@@ -222,6 +224,99 @@ impl Store {
         Ok(path)
     }
 
+    /// The store, to change its disks: nothing else changes one, or takes one up (a machine made on
+    /// it), until this is dropped. Waits for whoever has it. What's in use is only sure to stay so
+    /// if it's asked while this is held.
+    pub fn lock(&self) -> io::Result<Locked> {
+        let name = self.dir.file_name().unwrap_or_default();
+        let path = (self.dir).with_file_name(format!(".{}.lock", name.to_string_lossy()));
+        if let Some(beside) = path.parent() {
+            fs::create_dir_all(beside)?;
+        }
+        let held = File::create(path)?;
+        held.lock()?;
+        Ok(Locked {
+            store: Store::new(&self.dir),
+            _held: held,
+        })
+    }
+
+    /// Disk `name`, to copy or send: nothing starts writing it (see writable) until this is dropped.
+    /// Whether something is writing it already is only sure to stay so if it's asked while this is
+    /// held.
+    pub fn reading(&self, name: &str) -> io::Result<Reading> {
+        let file = File::open(self.existing(name)?)?;
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Reading {
+                name: name.into(),
+                file,
+            }),
+            Err(TryLockError::WouldBlock) => Err(other(format!(
+                "disk {name} is about to be written: what has it mounted is starting"
+            ))),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    /// Refuses while disk `name` is being copied or sent. For what's about to write it, once it's
+    /// in_use's to say that it runs: then either this sees who's reading it, or they see that.
+    pub fn writable(&self, name: &str) -> io::Result<()> {
+        match File::open(self.existing(name)?)?.try_lock() {
+            Ok(()) => Ok(()),
+            Err(TryLockError::WouldBlock) => Err(other(format!(
+                "disk {name} is being copied or sent: try again once that's done"
+            ))),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    /// Makes disk `name` from `input`, a stream `send` wrote: there only once it's all there and
+    /// checked. The store is locked only then, as a stream can take minutes.
+    pub fn receive(&self, name: &str, input: impl Read) -> io::Result<()> {
+        let path = self.vacant(name)?;
+        fs::create_dir_all(&self.dir)?;
+        let staged = partial(&path);
+        crate::stream::receive(&staged, input)?;
+        let meta = Meta {
+            created: now(),
+            ..Meta::default()
+        };
+        let kept = (|| {
+            let held = self.lock()?;
+            // Another may have been made since.
+            held.vacant(name)?;
+            held.set_meta(name, &meta)?;
+            fs::rename(&staged, &path)
+        })();
+        kept.inspect_err(|_| {
+            let _ = fs::remove_file(&staged);
+        })
+    }
+}
+
+/// A store nothing else changes while this is held (see Store::lock): what changes disks.
+pub struct Locked {
+    store: Store,
+    _held: File,
+}
+
+impl Deref for Locked {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        &self.store
+    }
+}
+
+impl Locked {
+    /// Writes what's known of disk `name`, whole or not at all.
+    pub fn set_meta(&self, name: &str, meta: &Meta) -> io::Result<()> {
+        let path = self.meta_path(name)?;
+        let staged = partial(&path);
+        fs::write(&staged, serde_json::to_vec_pretty(meta)?)?;
+        fs::rename(&staged, &path)
+    }
+
     /// Whether disk `name` can be a parent: it's clean (see bottle_disk::clean), and nothing
     /// has it mounted, which would write to it under its children.
     fn can_be_parent(&self, name: &str, in_use: &InUse) -> io::Result<()> {
@@ -245,13 +340,13 @@ impl Store {
     /// is then what it's written over. Its root directory is OWNER's.
     pub fn create(
         &self,
-        mke2fs: &Path,
         name: &str,
         gib: u64,
         parent: Option<&str>,
         labels: BTreeMap<String, String>,
         in_use: &InUse,
     ) -> io::Result<()> {
+        let mke2fs = crate::mke2fs::program()?;
         let path = self.vacant(name)?;
         if gib == 0 {
             return Err(other("a disk's size is 1 GiB at least"));
@@ -267,25 +362,24 @@ impl Store {
         };
         // What's known of it first: it's there once its file is.
         self.set_meta(name, &meta)?;
-        crate::mke2fs::owned(mke2fs, &path, gib << 30, OWNER).inspect_err(|_| {
+        crate::mke2fs::owned(&mke2fs, &path, gib << 30, OWNER).inspect_err(|_| {
             let _ = fs::remove_file(self.meta_path(name).unwrap());
         })
     }
 
     /// Makes disk `name` a copy of `from`, on the same parent, with no labels.
-    pub fn copy(&self, from: &str, name: &str, in_use: &InUse) -> io::Result<()> {
-        let source = self.existing(from)?;
-        not_running(from, in_use)?;
+    pub fn copy(&self, from: &Reading, name: &str, in_use: &InUse) -> io::Result<()> {
+        from.not_running(in_use)?;
         let path = self.vacant(name)?;
         let meta = Meta {
-            parent: self.meta(from)?.parent,
+            parent: self.meta(&from.name)?.parent,
             labels: BTreeMap::new(),
             created: now(),
         };
         // Its file under another name till it's all there.
         let staged = partial(&path);
-        crate::copy::disk(&source, &staged)
-            .map_err(|e| other(format!("copying disk {from}: {e}")))?;
+        crate::copy::disk(&from.file, &staged)
+            .map_err(|e| other(format!("copying disk {}: {e}", from.name)))?;
         self.set_meta(name, &meta)?;
         fs::rename(&staged, &path)
     }
@@ -368,37 +462,30 @@ impl Store {
             _ => Ok(()),
         }
     }
-
-    /// Writes disk `name` to `out`, as a stream `receive` takes (stream).
-    pub fn send(&self, name: &str, in_use: &InUse, out: &mut impl Write) -> io::Result<()> {
-        let path = self.existing(name)?;
-        not_running(name, in_use)?;
-        crate::stream::send(&mut File::open(&path)?, out)
-    }
-
-    /// Makes disk `name` from `input`, a stream `send` wrote: there only once it's all there and
-    /// checked.
-    pub fn receive(&self, name: &str, input: impl Read) -> io::Result<()> {
-        let path = self.vacant(name)?;
-        fs::create_dir_all(&self.dir)?;
-        let staged = partial(&path);
-        crate::stream::receive(&staged, input)?;
-        let meta = Meta {
-            created: now(),
-            ..Meta::default()
-        };
-        self.set_meta(name, &meta)?;
-        fs::rename(&staged, &path)
-    }
 }
 
-/// Refuses while what has disk `name` mounted runs: it'd be read half written.
-fn not_running(name: &str, in_use: &InUse) -> io::Result<()> {
-    match in_use.get(name).filter(|u| u.running) {
-        Some(user) => Err(other(format!(
-            "disk {name} is mounted by {}, which is running: stop it first",
-            user.by
-        ))),
-        None => Ok(()),
+/// A disk being read, which nothing starts writing while this is held (see Store::reading).
+pub struct Reading {
+    name: String,
+    file: File,
+}
+
+impl Reading {
+    /// Writes it to `out`, as a stream `receive` takes (stream).
+    pub fn send(mut self, in_use: &InUse, out: &mut impl Write) -> io::Result<()> {
+        self.not_running(in_use)?;
+        crate::stream::send(&mut self.file, out)
+    }
+
+    /// Refuses if what has it mounted runs: it'd be read half written.
+    fn not_running(&self, in_use: &InUse) -> io::Result<()> {
+        let name = &self.name;
+        match in_use.get(name).filter(|u| u.running) {
+            Some(user) => Err(other(format!(
+                "disk {name} is mounted by {}, which is running: stop it first",
+                user.by
+            ))),
+            None => Ok(()),
+        }
     }
 }

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bottle-formats.workspace = true
 bottle-build.workspace = true
+bottle-disk.workspace = true
 bottle-oci.workspace = true
 bottle-vm.workspace = true
 serde_json.workspace = true
@@ -34,6 +35,10 @@ required-features = ["integration"]
 
 [[test]]
 name = "copy"
+required-features = ["integration"]
+
+[[test]]
+name = "disk"
 required-features = ["integration"]
 
 [[test]]

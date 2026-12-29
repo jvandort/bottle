@@ -1,5 +1,5 @@
 //! Empty disks, made with mke2fs (built by `cargo xtask dist`): a machine's own, which
-//! a VM then writes. bottle-vm runs mke2fs, never links it: e2fsprogs' library is GPL-2 in parts.
+//! a VM then writes. It's run, never linked: e2fsprogs' library is GPL-2 in parts.
 
 use std::fs;
 use std::io;
@@ -40,6 +40,21 @@ const CONFIG: &str = "\
 		inode_ratio = 16384
 	}
 ";
+
+/// The mke2fs that's run: $BOTTLE_MKE2FS, else the one beside this program.
+pub fn program() -> io::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("BOTTLE_MKE2FS") {
+        return Ok(path.into());
+    }
+    let beside = std::env::current_exe()?.with_file_name("mke2fs");
+    if beside.exists() {
+        return Ok(beside);
+    }
+    Err(other(format!(
+        "no mke2fs: not at {}, and no $BOTTLE_MKE2FS",
+        beside.display()
+    )))
+}
 
 /// Makes an empty filesystem `bytes` big at `path`, if nothing's there: a bottle's own disk,
 /// written in the VM, so with a journal, a small one. Sparse: what isn't used of it takes

@@ -48,6 +48,29 @@ pub enum On<'a> {
     Nothing,
 }
 
+impl On<'_> {
+    /// Makes disk `name` on it, `gib` big, but for a copy.
+    fn make(&self, name: &str, gib: u64) -> io::Result<()> {
+        let store = disks::store();
+        let held = store.lock()?;
+        let parent = match self {
+            On::Copy(copy) => {
+                let copy = store.reading(copy)?;
+                return held.copy(&copy, name, &disks::in_use()?);
+            }
+            On::Parent(parent) => Some(*parent),
+            On::Nothing => None,
+        };
+        held.create(name, gib, parent, BTreeMap::new(), &disks::in_use()?)
+    }
+}
+
+/// Deletes disk `name`.
+fn remove(name: &str) -> io::Result<()> {
+    let held = disks::store().lock()?;
+    held.remove(name, &disks::in_use()?)
+}
+
 /// What builds disks.
 pub struct Builds<'a> {
     pub say: &'a dyn Say,
@@ -64,7 +87,7 @@ pub fn abandon() {
     let mut building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     for name in building.take().into_iter().flatten() {
         let _ = machine::delete_now(&name, true);
-        let _ = disks::remove(&name);
+        let _ = remove(&name);
     }
 }
 
@@ -174,7 +197,7 @@ pub fn forget_left() {
     }
     for disk in disks::store().names().unwrap_or_default() {
         if left(&disk) {
-            let _ = disks::remove(&disk);
+            let _ = remove(&disk);
         }
     }
 }
@@ -223,13 +246,9 @@ impl<'a> Machine<'a> {
         // Made while no one can abandon it, so there's none that nobody knows of.
         let mut building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
         let known = building.as_mut().ok_or_else(|| other("interrupted"))?;
-        match on {
-            On::Copy(copy) => disks::copy(copy, &name)?,
-            On::Parent(parent) => disks::create(&name, gib, Some(parent), BTreeMap::new())?,
-            On::Nothing => disks::create(&name, gib, None, BTreeMap::new())?,
-        }
+        on.make(&name, gib)?;
         if let Err(e) = machine::make(&name, new) {
-            let _ = disks::remove(&name);
+            let _ = remove(&name);
             return Err(e);
         }
         known.push(name.clone());
@@ -307,7 +326,7 @@ impl<'a> Machine<'a> {
     /// that left the disk clean.
     fn keep(&mut self, disk: &str, labels: BTreeMap<String, String>) -> io::Result<()> {
         machine::delete_now(&self.name, false)?;
-        let store = disks::store();
+        let store = disks::store().lock()?;
         if !bottle_disk::clean(&store.existing(&self.name)?)? {
             return Err(other(format!(
                 "{}'s disk wasn't left clean: its VM was killed, or crashed",
@@ -315,7 +334,7 @@ impl<'a> Machine<'a> {
             )));
         }
         store.label(&self.name, labels, &[])?;
-        disks::rename(&self.name, disk)?;
+        store.rename(&self.name, disk, &disks::in_use()?)?;
         self.kept = true;
         Ok(())
     }
@@ -382,7 +401,7 @@ impl Drop for Machine<'_> {
             // Gone already, if its disk was kept.
             let _ = machine::delete_now(&self.name, true);
             if !self.kept {
-                let _ = disks::remove(&self.name);
+                let _ = remove(&self.name);
             }
         }
     }

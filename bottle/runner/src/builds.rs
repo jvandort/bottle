@@ -7,16 +7,16 @@ use std::{process, thread};
 use bottle_build::{Builds, Context, On};
 use bottle_formats::image::Build;
 use bottle_oci::{Reference, Registry};
-use bottle_vm::disks;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-use crate::FAILED;
+use crate::disk::{self, Options};
+use crate::{FAILED, other};
 
 /// `args`, which may be the options `allowed`.
-fn options(args: &[String], allowed: &[&str]) -> io::Result<disks::Options> {
+fn options(args: &[String], allowed: &[&str]) -> io::Result<Options> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    disks::Options::given(&words, allowed)
+    Options::given(&words, allowed)
 }
 
 /// `build NAME (--parent DISK | --copy DISK) --size GIB [--label NAME=VALUE]...`: disk NAME, on
@@ -99,7 +99,7 @@ fn say(said: &[u8]) {
 
 /// Disk `name`, as `disk ls --json` says one, on stdout.
 fn said(name: &str) -> io::Result<()> {
-    let listed = disks::list()?.into_iter().find(|d| d.name == name);
+    let listed = disk::list()?.into_iter().find(|d| d.name == name);
     let disk = listed.ok_or_else(|| other(format!("{name} was made, and isn't there")))?;
     println!("{}", serde_json::to_string(&disk)?);
     Ok(())
@@ -121,8 +121,4 @@ fn abandon(why: &str) {
     bottle_build::abandon();
     eprintln!("bottle-runner: {why}");
     process::exit(FAILED.into());
-}
-
-fn other(message: impl Into<String>) -> io::Error {
-    io::Error::other(message.into())
 }

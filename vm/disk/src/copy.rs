@@ -7,13 +7,12 @@ use std::path::Path;
 
 use rustix::io::Errno;
 
-/// Copies the disk `from` to `to`, which isn't there yet.
-pub fn disk(from: &Path, to: &Path) -> io::Result<()> {
-    let source = File::open(from)?;
-    if shared(&source, to)? {
+/// Copies the disk `source` to `to`, which isn't there yet.
+pub fn disk(source: &File, to: &Path) -> io::Result<()> {
+    if shared(source, to)? {
         return Ok(());
     }
-    used(&source, &File::create_new(to)?)
+    used(source, &File::create_new(to)?)
 }
 
 /// Makes `to` a copy that shares `source`'s blocks; false, and nothing's there, if it can't be.
@@ -92,7 +91,7 @@ mod tests {
         for (at, text) in written {
             file.write_all_at(text.as_bytes(), at).unwrap();
         }
-        disk(&from, &to).unwrap();
+        disk(&file, &to).unwrap();
         // As where nothing can be shared, whatever this machine's filesystem can.
         used(&file, &File::create_new(&by_hand).unwrap()).unwrap();
         for copy in [&to, &by_hand] {
@@ -114,7 +113,7 @@ mod tests {
         let mut read = [0; 5];
         file.read_exact_at(&mut read, 0).unwrap();
         assert_eq!(&read, b"first");
-        assert!(disk(&from, &to).is_err()); // never over what's there
+        assert!(disk(&file, &to).is_err()); // never over what's there
         fs::remove_dir_all(&dir).unwrap();
     }
 }

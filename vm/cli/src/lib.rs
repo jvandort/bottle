@@ -1,5 +1,5 @@
 //! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name
-//! (machine.rs), and the disks they're on, their own, and mounted in them (disks.rs). It's a library, whose command line (main)
+//! (machine.rs), on disks of bottle-disk's (disks.rs). It's a library, whose command line (main)
 //! is the program's that links it: `boot`, a machine's VM, is a process of its own, that program run
 //! again, so it must give main what it's run with.
 //! Another machine's are its bottle-vm's, there: whoever reaches it runs that (bottle does, over
@@ -51,7 +51,6 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             }
         }
         Some("cp") => copy::main(args),
-        Some("disk") => disks::main(args),
         Some("info") => machine::info(args),
         // Its own process: a machine's VM.
         Some("boot") => boot::main(args),
@@ -60,12 +59,11 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     }
 }
 
-/// `vm ARGS`: a machine command (machine.rs), `cp` or `info`, the way a program that has more than
-/// machines (bottle-runner) gives them.
+/// `vm ARGS`: a machine command (machine.rs), `cp` or `info`, and not `boot`, which nobody types.
 pub fn vm(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<String> = args.collect();
     match args.first().map(String::as_str) {
-        Some("disk" | "boot") => usage_error(&format!("no command {}", args[0])),
+        Some("boot") => usage_error(&format!("no command {}", args[0])),
         _ => main(args.into_iter()),
     }
 }
@@ -104,19 +102,4 @@ fn packing_tar() -> std::process::Command {
             .env("COPYFILE_DISABLE", "1");
     }
     tar
-}
-
-/// The mke2fs bottle-vm runs: $BOTTLE_MKE2FS, else the one beside this program.
-fn mke2fs() -> std::io::Result<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("BOTTLE_MKE2FS") {
-        return Ok(path.into());
-    }
-    let beside = std::env::current_exe()?.with_file_name("mke2fs");
-    if beside.exists() {
-        return Ok(beside);
-    }
-    Err(std::io::Error::other(format!(
-        "no mke2fs: not at {}, and no $BOTTLE_MKE2FS",
-        beside.display()
-    )))
 }

@@ -151,11 +151,10 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
         config.mounts.push((source, mount.target));
     }
     // No other machine is made, or disk deleted, while this one's disks are looked at.
-    let _held = crate::disks::lock()?;
+    let store = crate::disks::store().lock()?;
     if machine.exists() {
         return Err(other(format!("there's a machine {name} already")));
     }
-    let store = crate::disks::store();
     let in_use = crate::disks::in_use()?;
     for (disk, target) in &new.disks {
         let given = format!("--disk {disk}:{target}");
@@ -329,7 +328,7 @@ pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
     }
     let _ = fs::remove_file(machine.socket());
     // Its config first: once that's gone, it's no machine. Its disks stay.
-    let held = crate::disks::lock()?;
+    let held = crate::disks::store().lock()?;
     fs::remove_file(machine.dir.join("config.json"))?;
     drop(held);
     fs::remove_dir_all(&machine.dir)?;

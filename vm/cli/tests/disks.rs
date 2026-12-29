@@ -47,11 +47,22 @@ fn make(name: &str, disks: &[(&str, &str)]) -> Result<(), String> {
 fn create(name: &str, parent: Option<&str>) -> Result<(), String> {
     LazyLock::force(&HOME);
     let labels = BTreeMap::from([("made".to_string(), "by a test".to_string())]);
-    disks::create(name, 1, parent, labels).map_err(|e| e.to_string())
+    let held = disks::store().lock().unwrap();
+    held.create(name, 1, parent, labels, &disks::in_use().unwrap())
+        .map_err(|e| e.to_string())
 }
 
 fn remove(disk: &str) -> Result<(), String> {
-    disks::remove(disk).map_err(|e| e.to_string())
+    let held = disks::store().lock().unwrap();
+    held.remove(disk, &disks::in_use().unwrap())
+        .map_err(|e| e.to_string())
+}
+
+fn copy(from: &str, name: &str) -> Result<(), String> {
+    let store = disks::store();
+    let (held, from) = (store.lock().unwrap(), store.reading(from).unwrap());
+    held.copy(&from, name, &disks::in_use().unwrap())
+        .map_err(|e| e.to_string())
 }
 
 #[test]
@@ -72,7 +83,8 @@ fn a_disk_on_another_is_on_its_chain_and_what_its_on_never_changes() {
         said.contains("disk base is disk feature's parent"),
         "{said}"
     );
-    let said = disks::store().grow("feature", 2).unwrap_err().to_string();
+    let said = store.lock().unwrap().grow("feature", 2);
+    let said = said.unwrap_err().to_string();
     assert!(said.contains("never changes"), "{said}");
     assert!(
         remove("feature")
@@ -127,13 +139,6 @@ fn a_machine_has_a_disk_at_its_root_and_only_that_one_is_on_others() {
     let mounted = machine::mounted_disks().unwrap();
     assert_eq!(mounted["m-data"], ("m".to_string(), "/data".to_string()));
     assert_eq!(mounted["m-root"], ("m".to_string(), "/".to_string()));
-    let listed = disks::list().unwrap();
-    let row = listed.iter().find(|d| d.name == "m-root").unwrap();
-    assert_eq!(row.parent.as_deref(), Some("m-under"));
-    assert_eq!(
-        (row.machine.as_deref(), row.target.as_deref()),
-        (Some("m"), Some("/"))
-    );
     machine::delete_now("m", true).unwrap();
 }
 
@@ -143,13 +148,17 @@ fn a_copy_is_on_the_same_parent_without_labels() {
     create("c-one", Some("c-under")).unwrap();
     let store = disks::store();
     store
+        .lock()
+        .unwrap()
         .label("c-one", BTreeMap::from([("k".into(), "v".into())]), &[])
         .unwrap();
-    disks::copy("c-one", "c-two").unwrap();
+    copy("c-one", "c-two").unwrap();
     let meta = store.meta("c-two").unwrap();
     assert_eq!(meta.parent.as_deref(), Some("c-under"));
     assert_eq!(meta.labels, BTreeMap::new());
     store
+        .lock()
+        .unwrap()
         .label(
             "c-two",
             BTreeMap::from([("k".into(), "v".into()), ("l".into(), "w".into())]),
@@ -161,10 +170,12 @@ fn a_copy_is_on_the_same_parent_without_labels() {
         BTreeMap::from([("l".into(), "w".into())])
     );
     assert_eq!(
-        disks::copy("c-one", "c-two").unwrap_err().to_string(),
+        copy("c-one", "c-two").unwrap_err(),
         "there's a disk c-two already"
     );
-    disks::rename("c-two", "c-three").unwrap();
+    let held = store.lock().unwrap();
+    let in_use = disks::in_use().unwrap();
+    held.rename("c-two", "c-three", &in_use).unwrap();
     assert!(!store.exists("c-two") && store.meta("c-three").unwrap().labels["l"] == "w");
 }
 

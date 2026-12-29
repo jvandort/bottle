@@ -16,7 +16,7 @@
 //!     bottle-vm ls [--json]
 //!     bottle-vm info --json
 //!
-//! Each --disk DISK:TARGET is a disk of the store (see disks.rs), read-write at TARGET, one
+//! Each --disk DISK:TARGET is a disk of bottle-disk's store, read-write at TARGET, one
 //! machine's at a time. The one at / is its root, where everything it changes goes, over the chain
 //! of disks it's on (its parent, and theirs), read-only under it, stacked by overlayfs. Only the
 //! root can be on others, and none with children can be mounted: what's on it would change. A

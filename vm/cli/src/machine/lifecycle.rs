@@ -145,18 +145,6 @@ impl Machine {
         } else {
             net
         };
-        let socket = self.socket();
-        if let Some(dir) = socket.parent() {
-            fs::create_dir_all(dir)?;
-            // Only this user's: whoever can reach the socket can run anything in the machine.
-            fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        }
-        let _ = fs::remove_file(&socket);
-        // The last run's logs kept, for when it ended badly and this is starting it again.
-        for name in ["boot.log", "console.log"] {
-            let _ = fs::rename(self.dir.join(name), self.dir.join(format!("{name}.1")));
-        }
-        let log = fs::File::create(self.dir.join("boot.log"))?;
         // Its lock, taken here and handed to its process (see running).
         let mut pid_file = fs::OpenOptions::new()
             .create(true)
@@ -170,6 +158,25 @@ impl Machine {
             }
             Err(fs::TryLockError::Error(e)) => return Err(e),
         }
+        // Running from here on, to whoever would copy or send its disks: none is.
+        for disk in config.disks.values() {
+            if !store.exists(disk) {
+                return Err(other(format!("no disk {disk}, which {} mounts", self.name)));
+            }
+            store.writable(disk)?;
+        }
+        let socket = self.socket();
+        if let Some(dir) = socket.parent() {
+            fs::create_dir_all(dir)?;
+            // Only this user's: whoever can reach the socket can run anything in the machine.
+            fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        }
+        let _ = fs::remove_file(&socket);
+        // The last run's logs kept, for when it ended badly and this is starting it again.
+        for name in ["boot.log", "console.log"] {
+            let _ = fs::rename(self.dir.join(name), self.dir.join(format!("{name}.1")));
+        }
+        let log = fs::File::create(self.dir.join("boot.log"))?;
         let held = pid_file.as_raw_fd();
         let mut boot = match env::var_os("BOTTLE_BOOT") {
             Some(program) => Command::new(program),
@@ -216,9 +223,7 @@ impl Machine {
                 .arg(format!("{}:{target}{rw}", source.display()));
         }
         for (target, disk) in config.disks.iter().filter(|(t, _)| *t != "/") {
-            let path = store
-                .existing(disk)
-                .map_err(|_| other(format!("no disk {disk}, which {} mounts", self.name)))?;
+            let path = store.existing(disk)?;
             boot.arg("--mounted")
                 .arg(format!("{}:{target}", path.display()));
         }

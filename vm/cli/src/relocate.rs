@@ -70,13 +70,14 @@ fn name_disks(home: &Path) -> Result<(), String> {
     let lock = fs::File::create(home.join(".relocate.lock")).map_err(failed)?;
     lock.lock().map_err(failed)?;
     let store = bottle_disk::store::Store::new(home.join("disks"));
+    let store = store.lock().map_err(failed)?;
     for machine in todo.into_iter().filter(|p| old(p)) {
         name_disks_of(&store, &machine).map_err(failed)?;
     }
     Ok(())
 }
 
-fn name_disks_of(store: &bottle_disk::store::Store, machine: &Path) -> io::Result<()> {
+fn name_disks_of(store: &bottle_disk::store::Locked, machine: &Path) -> io::Result<()> {
     let path = machine.join("config.json");
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     let name = machine
@@ -108,7 +109,11 @@ fn name_disks_of(store: &bottle_disk::store::Store, machine: &Path) -> io::Resul
     }
     if !store.exists(&name) {
         fs::create_dir_all(&store.dir)?;
-        bottle_disk::mke2fs::empty(&crate::mke2fs()?, &store.path(&name)?, gib << 30)?;
+        bottle_disk::mke2fs::empty(
+            &bottle_disk::mke2fs::program()?,
+            &store.path(&name)?,
+            gib << 30,
+        )?;
     }
     let mut meta = store.meta(&name)?;
     meta.parent = layers.last().cloned();

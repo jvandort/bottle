@@ -197,7 +197,9 @@ trusts it for those hosts alone, and it isn't in the image.
 
 **Disks.** A disk is an ext4 filesystem in a sparse file, `~/.bottle/vm/disks/NAME.ext4`, with what's
 known of it beside it in `NAME.json`. The store of disks is bottle-disk's (`vm/disk/src/store.rs`),
-which knows nothing of machines. bottle-vm tells it which disks its machines have mounted.
+which knows nothing of machines. bottle-runner's `disk` commands are its own, told by bottle-vm which
+disks its machines have mounted. What changes a disk locks the store (`Store::lock`) before it asks
+that, as making a machine does, so no disk goes from under one.
 
 - A disk may have a **parent**. Then what's on it was written over its parent's **chain** (the
   parent, its parent, and so on), as overlayfs's upper, and it only means something on top of
@@ -218,8 +220,8 @@ every read-write disk with `discard`, so what's deleted is given back as it goes
 it's mounted and as the machine stops. `disk grow` makes a disk bigger, and the guest grows its
 filesystem the next time it mounts it. It never shrinks. `disk send NAME` writes a disk as a stream
 of what has data, and `disk receive NAME` checks that stream whole and makes a disk
-from it. bottle moves a thread's disks between runners that way. Neither works while a running
-machine has the disk. `disk ls` says each disk's parent, the machine that has it mounted and where,
+from it. bottle moves a thread's disks between runners that way. A disk isn't sent
+while a running machine has it, and a machine doesn't start while its disk is being copied or sent. `disk ls` says each disk's parent, the machine that has it mounted and where,
 its size, and what it takes up here.
 
 </details>
