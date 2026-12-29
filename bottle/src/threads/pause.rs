@@ -139,7 +139,7 @@ pub fn pause_on(name: &str) -> Result<Vec<String>, String> {
 }
 
 /// Snapshot the running thread and keep its bottle, as bottle serve does when the agent's been quiet
-/// a while (serve/idle.rs). Returns whether it was taken. The agent isn't asked, since the bottle
+/// a while (idle.rs). Returns whether it was taken. The agent isn't asked, since the bottle
 /// is kept and what only its context holds isn't lost. With `check`, it's put off while the bottle
 /// is busy (busy.rs), so it doesn't disturb a benchmark, say. Its archives are made at the lowest
 /// CPU and I/O priority, and leave out untracked files over MAX_UNTRACKED (Take::Light). Claude

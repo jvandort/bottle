@@ -16,11 +16,12 @@
 //! the bottle, so bottle serve reads no record of bottle's; and, for one on a runner, what to forward
 //! there), `{"op": "release", "bottle": NAME}` (it's gone: with none left, bottle serve stops),
 //! `{"op": "shutdown"}`, and `{"op": "listen", "bottle": NAME}` (what the bottle says to the snapshot
-//! address, forwarded down the connection, `{"answer": TEXT}` a line, until it's closed). With --restore, before it answers anything, it binds the bottles a JSON
-//! array on stdin says: those whose machines were running when it last stopped.
+//! address, forwarded down the connection, `{"answer": TEXT}` a line, until it's closed). With
+//! --restore, before it answers anything, it binds the bottles a JSON array on stdin says: those whose
+//! machines were running when it last stopped.
 //!
-//! It also snapshots a thread whose agent has been at rest a while (idle.rs), as bottle pause would,
-//! the bottle kept.
+//! It also snapshots a thread whose agent has been at rest a while, as bottle pause would, the bottle
+//! kept: idle.rs says when, and this asks it, by a timer.
 //!
 //! For each runner its bottles are on, it forwards its services' sockets there while it answers
 //! one or more of them (runner.rs's forward, in a thread of its own), each to a socket here of that
@@ -34,13 +35,12 @@ mod bottles;
 pub(crate) mod credentials;
 mod git;
 mod http;
-mod idle;
-pub(crate) mod messages;
+mod messages;
 mod proxy;
 mod service;
 pub(crate) mod ssh;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -53,9 +53,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::control::{Bind, Grant, Reply, Request};
+use crate::control::{Bind, Reply, Request};
+use crate::idle::{self, Idle};
 use crate::log::log;
-use service::{Bound, Caller, Service};
+use crate::machines::LOCAL;
+use crate::peers::Bound;
+use service::{Caller, Service};
 
 use crate::FAILED;
 
@@ -68,71 +71,38 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// The open files bottle serve asks for: two for each flow it carries (the bottle's side and the far
 /// end's), and the processes it runs.
 const OPEN_FILES: u64 = 65536;
-pub const LOCAL: &str = "local";
 
-/// A bottle that bottle serve answers, as bind said it.
+/// A bottle that bottle serve answers: as bind said it, and what's attached to its requests.
 #[derive(Debug)]
 pub struct Bottle {
-    pub name: String,
-    pub machine: String,
-    pub runner: String,
-    pub id: String,
-    pub repos: Vec<crate::control::Served>,
-    pub permissions: Vec<String>,
-    pub labels: BTreeMap<String, String>,
-    /// Its first repo's name, as the list of bottles has it.
-    pub repo: Option<String>,
-    pub ssh: Vec<Grant>,
+    pub bind: Arc<Bind>,
     pub injections: Vec<credentials::Injection>,
-    /// What's forwarded to its runner while it's answered: THERE=HERE.
-    pub forwards: Vec<String>,
 }
 
 impl Bottle {
     fn from_bind(bind: Bind) -> Result<Bottle, String> {
         Ok(Bottle {
             injections: credentials::injections_for(&bind.features, &crate::auth::keychain)?,
-            repos: bind.repos,
-            name: bind.bottle,
-            machine: bind.machine,
-            runner: bind.runner,
-            id: bind.id,
-            permissions: bind.permissions,
-            labels: bind.labels,
-            repo: bind.repo,
-            ssh: bind.ssh,
-            forwards: bind.forwards,
+            bind: Arc::new(bind),
         })
     }
 }
 
-/// What runs `argv` in `bottle`'s machine as `user`, its stdin attached: bottle-runner's exec, here
-/// or on the bottle's runner. Only if it's running: what bottle serve is asked to do in a bottle, by
-/// another one say, is no reason to start it.
-pub fn exec_command(
-    bottle: &Bottle,
-    argv: &[&str],
-    user: &str,
-) -> Result<std::process::Command, String> {
-    let cli = if bottle.runner == LOCAL {
-        crate::machines::Cli::Local
-    } else {
-        crate::machines::Cli::runner(&bottle.runner)
-    };
-    let mut args: Vec<String> = [
-        "vm",
-        "exec",
-        bottle.machine.as_str(),
-        "--if-running",
-        "-u",
-        user,
-        "--",
-    ]
-    .iter()
-    .map(|a| a.to_string())
-    .collect();
-    args.extend(argv.iter().map(|a| a.to_string()));
-    cli.command(&args)
+/// Looks for a thread due a snapshot (idle.rs) every tick, among those of the bottles bound, for as
+/// long as bottle serve runs. Each is taken in a thread of its own.
+fn snapshot_the_idle(server: Arc<Server>) {
+    let idle = Arc::new(Idle::default());
+    thread::spawn(move || {
+        loop {
+            thread::sleep(idle::tick());
+            for bottle in server.all() {
+                if let Some(due) = idle.due(&bottle.bottle) {
+                    let idle = idle.clone();
+                    thread::spawn(move || idle.snapshot(&due));
+                }
+            }
+        }
+    });
 }
 
 /// Copies both ways until the far end is done: the bottle's side (`client`, read, and `back`, its
@@ -262,23 +232,23 @@ impl Server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .find(|b| b.machine == machine && b.runner == runner)
+            .find(|b| b.bind.machine == machine && b.bind.runner == runner)
             .cloned()
     }
 
     fn bind(self: &Arc<Self>, bottle: Bottle) {
-        let runner = bottle.runner.clone();
-        let forwards = bottle.forwards.clone();
+        let runner = bottle.bind.runner.clone();
+        let forwards = bottle.bind.forwards.clone();
         log!(
             "bottle.daemon",
             "{}: bound, machine {} on {runner}",
-            bottle.name,
-            bottle.machine
+            bottle.bind.bottle,
+            bottle.bind.machine
         );
         self.bottles
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(bottle.name.clone(), Arc::new(bottle));
+            .insert(bottle.bind.bottle.clone(), Arc::new(bottle));
         if runner != LOCAL && !forwards.is_empty() {
             self.forward(&runner, forwards);
         }
@@ -307,7 +277,7 @@ impl Server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(name);
-        let Some(released) = released else {
+        let Some(Bind { runner, .. }) = released.as_deref().map(|b| &*b.bind) else {
             return false;
         };
         log!("bottle.daemon", "{name}: released");
@@ -316,9 +286,9 @@ impl Server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .any(|b| b.runner == released.runner);
-        if released.runner != LOCAL && !still {
-            self.end_forward(&released.runner);
+            .any(|b| b.bind.runner == *runner);
+        if runner != LOCAL && !still {
+            self.end_forward(runner);
         }
         self.bottles
             .lock()
@@ -456,7 +426,7 @@ impl Server {
                 },
                 Request::Bind(bind) => match Bottle::from_bind(*bind) {
                     Ok(bottle) => {
-                        let runner = bottle.runner.clone();
+                        let runner = bottle.bind.runner.clone();
                         self.bind(bottle);
                         match self.reached_from(&runner) {
                             Ok(()) => Reply::ok(),
@@ -568,7 +538,7 @@ impl Server {
         log!(
             "bottle.egress",
             "{} {target} -> {} {}{} up={} down={} {:.2}s",
-            bottle.name,
+            bottle.bind.bottle,
             flow.to,
             flow.outcome,
             flow.status.map_or(String::new(), |s| format!(" {s}")),
@@ -580,23 +550,23 @@ impl Server {
 }
 
 impl Bound for Server {
-    fn bound(&self, name: &str) -> Option<Arc<Bottle>> {
+    fn bound(&self, name: &str) -> Option<Arc<Bind>> {
         self.bottles
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
-            .cloned()
+            .map(|b| b.bind.clone())
     }
 
-    fn all(&self) -> Vec<Arc<Bottle>> {
-        let mut all: Vec<Arc<Bottle>> = self
+    fn all(&self) -> Vec<Arc<Bind>> {
+        let mut all: Vec<Arc<Bind>> = self
             .bottles
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .cloned()
+            .map(|b| b.bind.clone())
             .collect();
-        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all.sort_by(|a, b| a.bottle.cmp(&b.bottle));
         all
     }
 
@@ -755,7 +725,7 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
         services: services.clone(),
         code: crate::control::code(),
     });
-    idle::watch(server.clone());
+    snapshot_the_idle(server.clone());
     let mut routed = Vec::new();
     let git = git::Git::default();
     for (name, path) in &services {

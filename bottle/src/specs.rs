@@ -148,7 +148,7 @@ pub const KEYS: [&str; 6] = [
 ];
 /// What a spec from before disks were one thing has, besides KEYS.
 const OLD_KEYS: [&str; 1] = ["disk"];
-/// What a bottle may be allowed beyond answering messages (serve/messages.rs), and what its agent
+/// What a bottle may be allowed beyond answering messages (peers.rs), and what its agent
 /// is told it can do with each (bottles' context).
 pub const PERMISSIONS: [(&str, &str); 2] = [
     (

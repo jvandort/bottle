@@ -517,11 +517,16 @@ pub struct Exec<'a> {
     pub workdir: Option<&'a str>,
     pub env: BTreeMap<String, String>,
     pub tty: bool,
+    /// Not started for it, if it's stopped.
+    pub if_running: bool,
 }
 
 /// bottle-runner's exec arguments.
 pub fn exec_args(machine: &str, argv: &[String], how: &Exec) -> Vec<String> {
     let mut args = strings(&["vm", "exec", machine]);
+    if how.if_running {
+        args.push("--if-running".into());
+    }
     if how.tty {
         args.push("-t".into());
     }
@@ -676,6 +681,7 @@ mod tests {
             workdir: Some("/workspace"),
             env: BTreeMap::from([("A".into(), "1".into())]),
             tty: true,
+            if_running: true,
         };
         assert_eq!(
             exec_args("m", &["git".into(), "push".into()], &how),
@@ -683,6 +689,7 @@ mod tests {
                 "vm",
                 "exec",
                 "m",
+                "--if-running",
                 "-t",
                 "-u",
                 "genie",

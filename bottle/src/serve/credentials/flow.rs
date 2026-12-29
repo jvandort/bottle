@@ -85,7 +85,7 @@ pub fn serve(bottle: &Bottle, injection: &Injection, header: &Header, stream: Un
         log!(
             "bottle.egress",
             "{} {} https://{name}{} {} {}",
-            bottle.name,
+            bottle.bind.bottle,
             request.method,
             request.path,
             if request.injected {
@@ -147,7 +147,7 @@ pub(super) fn inside(
         log!(
             "bottle.egress",
             "{} {} https://{name}{logged} {outcome} 403",
-            bottle.name,
+            bottle.bind.bottle,
             head.method
         );
     };

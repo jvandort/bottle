@@ -70,7 +70,7 @@ impl Git {
         body: &[u8],
         writer: &mut UnixStream,
     ) -> Flow {
-        let Some((repo, remote, path_info)) = route(&caller.bottle.repos, path) else {
+        let Some((repo, remote, path_info)) = route(&caller.bottle.bind.repos, path) else {
             http::respond(writer, 404, "Not Found", b"no such remote\n", "text/plain");
             return Flow::new("git", "not-found");
         };
@@ -231,7 +231,7 @@ fn receive(
         ("core.hooksPath", hooks.as_str()),
         ("receive.fsckObjects", "true"),
         // A push may rewrite or delete a branch: what it was is kept as the branch's next version
-        // (hook.rs), so nothing pushed is lost, and no history is made up without a record of
+        // (pushes.rs), so nothing pushed is lost, and no history is made up without a record of
         // what it replaced. Refs outside refs/heads get no reflog by default.
         ("core.logAllRefUpdates", "always"),
         // A bottle pushing `main` writes its lane's main, but git compares the unnamespaced name

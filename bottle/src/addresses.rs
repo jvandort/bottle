@@ -7,7 +7,7 @@
 //! address at once.
 //!
 //! An address can also be bottle's own, for answering what bottle asks: SNAPSHOT's. What bottles send
-//! to one is serve/messages's to take.
+//! to one is peers.rs's to take.
 
 use std::fs;
 use std::io::{Read, Write};

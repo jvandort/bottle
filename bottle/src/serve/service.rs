@@ -7,17 +7,7 @@ use std::sync::Arc;
 
 use super::Bottle;
 use super::proxy::Header;
-
-/// The bottles that bottle serve answers, as a service may ask after them.
-pub trait Bound {
-    /// The bottle bound as `name`, if it's bound.
-    fn bound(&self, name: &str) -> Option<Arc<Bottle>>;
-    /// Every bottle bound, by name.
-    fn all(&self) -> Vec<Arc<Bottle>>;
-    /// `text`, said to the snapshot address by the bottle `name`, to whoever is listening for it
-    /// (control's Listen); whether anyone was.
-    fn answer(&self, name: &str, text: &str) -> bool;
-}
+use crate::peers::Bound;
 
 /// Who a connection is from (the bottle its machine was bound as), what it was for (its PROXY
 /// header: where it went, and the name it asked for), and the other bottles.

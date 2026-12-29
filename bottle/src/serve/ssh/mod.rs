@@ -1,7 +1,7 @@
-//! The ssh service: ssh to the bottles a bottle may reach: a flow to port 22 of an address it was granted is joined
-//! to `sshd -i` in the bottle granted there, run by bottle-runner's exec as root, wherever that bottle
-//! runs (here, or on a runner, over ssh), until sshd is done. Only ever that: an address
-//! granted to nothing, or to a bottle gone or made again since, reaches nothing.
+//! The ssh service: ssh to the bottles a bottle may reach. A flow to port 22 of an address it was
+//! granted is joined to `sshd -i` in the bottle granted there (peers.rs), wherever that bottle runs
+//! (here, or on a runner, over ssh), until sshd is done. Only ever that: an address granted to
+//! nothing, or to a bottle gone or made again since, reaches nothing.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
@@ -9,11 +9,10 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, ExitCode, Stdio};
 
-use super::service::{Bound, Caller, Flow, Service};
-use super::{Bottle, exec_command, relay};
+use super::service::{Caller, Flow, Service};
+use super::{Bottle, relay};
 use crate::log::log;
-
-const SSHD: &str = "mkdir -p /run/sshd && exec /usr/sbin/sshd -i -e";
+use crate::peers::{self, Bound, NoSsh};
 
 /// The command a connection is relayed by.
 pub const RELAY: &str = "ssh-relay";
@@ -51,30 +50,15 @@ fn join(
     address: &str,
     stream: UnixStream,
 ) -> (String, u64, u64) {
-    let Some(grant) = bottle.ssh.iter().find(|g| g.address == address) else {
-        log!(
-            "bottle.daemon",
-            "{}: no ssh at {address}: {} may ssh to nothing there",
-            bottle.name,
-            bottle.name
-        );
-        return ("no-ssh".into(), 0, 0);
-    };
-    let there = bound.bound(&grant.bottle).filter(|b| b.id == grant.id);
-    let Some(there) = there else {
-        log!(
-            "bottle.daemon",
-            "{}: no ssh at {address}: bottle {}, which it may ssh to as {}, isn't running",
-            bottle.name,
-            grant.bottle,
-            grant.name
-        );
-        return ("no-ssh".into(), 0, 0);
-    };
-    let command = match exec_command(&there, &["sh", "-c", SSHD], "root") {
+    let name = &bottle.bind.bottle;
+    let command = match peers::sshd(bound, &bottle.bind, address) {
         Ok(command) => crate::machines::argv(&command),
-        Err(e) => {
-            log!("bottle.daemon", "{}: sshd at {address}: {e}", bottle.name);
+        Err(NoSsh::Refused(why)) => {
+            log!("bottle.daemon", "{name}: no ssh at {address}: {why}");
+            return ("no-ssh".into(), 0, 0);
+        }
+        Err(NoSsh::Failed(e)) => {
+            log!("bottle.daemon", "{name}: sshd at {address}: {e}");
             return ("error".into(), 0, 0);
         }
     };
@@ -82,7 +66,7 @@ fn join(
     // restarted for a rebuilt bottle takes no one's ssh with it.
     let relayed = Command::new(std::env::current_exe().unwrap_or_else(|_| "bottle".into()))
         .arg(RELAY)
-        .arg(format!("{}: sshd at {address}", bottle.name))
+        .arg(format!("{name}: sshd at {address}"))
         .args(&command)
         .stdin(OwnedFd::from(stream))
         .stderr(Stdio::inherit())
@@ -90,7 +74,7 @@ fn join(
     let said = match relayed {
         Ok(relayed) => String::from_utf8_lossy(&relayed.stdout).into_owned(),
         Err(e) => {
-            log!("bottle.daemon", "{}: sshd at {address}: {e}", bottle.name);
+            log!("bottle.daemon", "{name}: sshd at {address}: {e}");
             return ("error".into(), 0, 0);
         }
     };

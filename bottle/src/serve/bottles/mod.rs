@@ -4,10 +4,7 @@
 //! `POST http://bottle.internal/typing`, someone typing at its Claude, which counts only while a
 //! snapshot is due (activity::typing).
 
-use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
-
-use serde::Serialize;
 
 use super::http;
 use super::service::{Caller, Flow, Service};
@@ -36,7 +33,7 @@ impl Bottles {
         mut writer: &mut UnixStream,
     ) -> Flow {
         if head.method == "POST" && path == "/activity" {
-            return match crate::activity::record(&caller.bottle.name) {
+            return match crate::activity::record(&caller.bottle.bind.bottle) {
                 Ok(()) => {
                     http::respond(&mut writer, 204, "No Content", b"", "text/plain");
                     Flow::new("bottles", "activity")
@@ -54,7 +51,7 @@ impl Bottles {
             };
         }
         if head.method == "POST" && path == "/typing" {
-            return match super::idle::typing(&caller.bottle.name) {
+            return match crate::idle::typing(&caller.bottle.bind.bottle) {
                 Ok(counted) => {
                     http::respond(&mut writer, 204, "No Content", b"", "text/plain");
                     Flow::new("bottles", if counted { "typing" } else { "typing-ignored" })
@@ -81,8 +78,7 @@ impl Bottles {
             );
             return Flow::new("bottles", "bad-request");
         }
-        let bottle = caller.bottle;
-        if !bottle.permissions.iter().any(|p| p == "list-bottles") {
+        let Some(peers) = crate::peers::others(caller.bound, &caller.bottle.bind) else {
             http::respond(
                 &mut writer,
                 403,
@@ -91,24 +87,7 @@ impl Bottles {
                 "text/plain",
             );
             return Flow::new("bottles", "refused");
-        }
-        /// A running bottle, as another with list-bottles sees it.
-        #[derive(Serialize)]
-        struct Peer<'a> {
-            labels: &'a BTreeMap<String, String>,
-            name: &'a str,
-            repo: &'a Option<String>,
-        }
-        let all = caller.bound.all();
-        let peers: Vec<Peer> = all
-            .iter()
-            .filter(|b| b.name != bottle.name)
-            .map(|b| Peer {
-                name: &b.name,
-                repo: &b.repo,
-                labels: &b.labels,
-            })
-            .collect();
+        };
         let peers = serde_json::to_string(&peers).expect("bottles are JSON");
         http::respond(
             &mut writer,
