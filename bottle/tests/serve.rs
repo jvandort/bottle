@@ -90,6 +90,12 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         answer.starts_with("HTTP/1.1 403") && answer.contains("read-only; push to agent instead"),
         "{answer}"
     );
+    // Nor is it served one by another spelling, which git reads as the same.
+    let push = b"GET /workspace/origin/info/refs?service=git%2Dreceive-pack HTTP/1.1\r\n\r\n";
+    let answer =
+        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "m1", push))
+            .into_owned();
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     let push = b"GET /workspace/agent/info/refs?service=git-receive-pack HTTP/1.1\r\n\r\n";
     let answer =
         String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "m1", push))

@@ -83,9 +83,14 @@ impl Remotes {
         Ok(Access {
             root,
             namespace: remote.fetch_namespace().map(String::from),
-            // A fetch may leave out what it doesn't need yet, as a repo given to a running thread does
-            // (bottles::Mount::blobless), and ask for it later.
-            config: vec![("uploadpack.allowFilter", "true".into())],
+            config: vec![
+                // A fetch may leave out what it doesn't need yet, as a repo given to a running thread
+                // does (bottles::Mount::blobless), and ask for it later.
+                ("uploadpack.allowFilter", "true".into()),
+                // Whatever the request turns out to be to git, it's no push: git http-backend takes one
+                // from a user it's told of (REMOTE_USER), unless it's told not to.
+                ("http.receivepack", "false".into()),
+            ],
             env: vec![],
         })
     }
