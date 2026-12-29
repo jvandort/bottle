@@ -2901,7 +2901,6 @@ mod tests {
     }
 
     /// The thread's own size, reading the refs for it alone.
-    #[cfg(feature = "integration")]
     fn own_size(repo: &Path, thread: &str) -> Option<u64> {
         let refs = bottle_engine::lanes::Refs::read(repo).ok()?;
         refs.walk(repo, &Lane::of(thread)).size()
