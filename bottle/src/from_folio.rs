@@ -244,7 +244,7 @@ fn rewrite_hooks(dir: &Path) -> Result<(), String> {
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        crate::hook::write(dir, &[(&name, command)])
+        crate::git_hooks::write(dir, &[(&name, command)])
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())

@@ -564,7 +564,7 @@ mod tests {
         let main = lane.git(&["rev-parse", "main"]);
         let first = lane.proposes(&main, "Groovy.md", "genie/notes-1");
         lane.proposes(&main, "Voice.md", "genie/notes-2");
-        // What it was before a rewrite, as hook.rs keeps it, and a fetch of the lane.
+        // What it was before a rewrite, as pushes.rs keeps it, and a fetch of the lane.
         lane.git(&[
             "update-ref",
             "refs/namespaces/t-out/refs/versions/genie/notes-1/1",

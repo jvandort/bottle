@@ -5,11 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::addresses;
 use crate::bottles::State;
 use crate::engine::Engine;
 use crate::progress::step;
 use crate::repos::Repo;
-use crate::serve::messages;
 use crate::snapshots;
 use crate::store::{self, Content};
 
@@ -388,23 +388,16 @@ fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
 fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     // Listening before it's asked: an answer can't come too soon.
     let mut listening = engine.listen(&thread.bottle)?;
-    let from = messages::address(messages::SNAPSHOT, &thread.bottle)
+    let from = addresses::address(addresses::SNAPSHOT, &thread.bottle)
         .map_err(|e| format!("couldn't ask: {e}"))?;
     let sent = engine.run(
         &thread.bottle,
-        &[
-            messages::BOTTLE_EVENT.to_string(),
-            "send".into(),
-            "-t".into(),
-            "10".into(),
-            "-f".into(),
-            from,
-        ],
+        &addresses::send(&from, 10),
         Some(&interrupt_text(repo, thread)),
         false,
     )?;
     if sent.code != 0 {
-        let because = if sent.code == 75 {
+        let because = if sent.code == addresses::NOT_TAKEN {
             "no Claude session took the message".to_string()
         } else {
             format!("its channel didn't take the message: exit {}", sent.code)

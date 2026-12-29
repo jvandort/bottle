@@ -6,13 +6,15 @@
 //!
 //!     bottle serve --control PATH --service NAME=PATH... [--restore]   (bottle serve itself)
 //!     bottle ssh-relay WHAT COMMAND...   (an ssh connection bottle serve took)
-//!     bottle hook pre-receive|post-receive   (git's, for a push bottle serve takes)
+//!     bottle hook pre-receive|post-receive   (git's, for a bottle's push)
+//!     bottle hook lane-pre-receive   (git's, for the user's push to a thread's lane)
 //!
 //! It runs the VM side's code (vm/) only by running bottle-runner: here ($BOTTLE_RUNNER, else bottle-runner on PATH),
 //! for the distributions beside it, and on a runner, over ssh. Its state is in bottle's home,
 //! $BOTTLE_HOME, else ~/.bottle. Its own failures say why on stderr, a line starting `bottle: error: `.
 
 mod activity;
+mod addresses;
 mod advice;
 mod auth;
 mod bottles;
@@ -26,6 +28,7 @@ mod engine;
 mod features;
 mod from_folio;
 mod git;
+mod git_hooks;
 mod hook;
 mod images;
 mod interrupt;
@@ -36,6 +39,7 @@ mod migrate;
 mod notes;
 mod obsidian;
 mod progress;
+mod pushes;
 mod remnants;
 mod repos;
 mod review;

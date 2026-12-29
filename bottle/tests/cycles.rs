@@ -24,7 +24,6 @@ const KNOWN: &[(&str, &[&str])] = &[
         "bottle",
         &["features::load", "features::repo", "features::resolve"],
     ),
-    ("bottle", &["hook", "lanes", "notes", "review"]),
     (
         "bottle",
         &["threads::lifecycle", "threads::pause", "threads::sessions"],

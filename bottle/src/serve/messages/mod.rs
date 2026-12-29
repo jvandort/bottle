@@ -1,13 +1,10 @@
 //! The messages service: messages between bottles, a POST to http://messages.bottle.internal/ of
-//! {"to": ..., "text": ...}, and the addresses that say who may write to whom, without a table.
+//! {"to": ..., "text": ...}, sent to whom its address, or its permission, lets it.
 //!
-//! A bottle sends a message to `to`: a bottle's name, or an address, `<name>~<signature>` (names
-//! can't hold a `~`). An address is issued to one bottle, the holder, for reaching another, the
-//! target: its signature is an HMAC, under a key that never leaves the controller (messages.key in
-//! bottle's home), of both their names. bottle serve hands one out as the `from` of every message it
-//! delivers (the sender's address, issued to the recipient), so a bottle can answer whoever wrote
-//! to it, and no one else. A bare name is for bottles with the message-any permission, which start
-//! conversations. Deleting the key revokes every address at once.
+//! A bottle sends a message to `to`: a bottle's name, or an address (addresses.rs). bottle serve hands
+//! one out as the `from` of every message it delivers (the sender's address, issued to the
+//! recipient), so a bottle can answer whoever wrote to it, and no one else. A bare name is for bottles
+//! with the message-any permission, which start conversations.
 //!
 //! A message is delivered by `bottle-event send` in the recipient (the claude feature's channel),
 //! which queues it and waits until its session takes it, or says none did in time (exit 75).
@@ -17,35 +14,23 @@
 //! delivered, but goes to whoever is listening for the bottle's answer (control's Listen): with no
 //! one, it's refused.
 
-use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-
-use sha2::{Digest, Sha256};
 
 use serde_json::Value;
 
 use super::http;
 use super::service::{Bound, Caller, Flow, Service};
 use super::{Bottle, exec_command};
+use crate::addresses;
 use crate::log::log;
 
-const MARK: char = '~';
-const KEY_BYTES: usize = 32;
-/// 26 base32 characters: 130 bits of the HMAC, well past guessing.
-const SIGNATURE_CHARS: usize = 26;
 /// How long a message waits for its bottle's session to take it, and how much longer the exec that
 /// waits is given.
 const DELIVERY_TIMEOUT: u64 = 10;
 const DELIVERY_GRACE: u64 = 15;
-pub const BOTTLE_EVENT: &str = "/usr/local/bin/bottle-event";
-/// The address a bottle is asked to get ready for a snapshot from, and answers.
-pub const SNAPSHOT: &str = "snapshot";
-/// What bottle-event exits when no session took the event in time (EX_TEMPFAIL).
-const NOT_TAKEN: i32 = 75;
 
 /// The most of a message.
 const MAX_MESSAGE: usize = 1024 * 1024;
@@ -159,101 +144,6 @@ fn parse_message(body: &[u8]) -> Result<Message, String> {
 /// Why a message wasn't delivered: an HTTP status, its reason, and what the sender is told.
 pub type Undelivered = (u16, &'static str, String);
 
-/// The key, made the first time it's needed; only its owner can read it.
-fn key() -> std::io::Result<Vec<u8>> {
-    key_at(&crate::home().join("messages.key"))
-}
-
-fn key_at(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    if let Ok(key) = fs::read(path) {
-        return Ok(key);
-    }
-    fs::create_dir_all(path.parent().unwrap())?;
-    let mut fresh = [0u8; KEY_BYTES];
-    fs::File::open("/dev/urandom")?.read_exact(&mut fresh)?;
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(mut file) => file.write_all(&fresh)?,
-        // Made by someone else since.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    fs::read(path)
-}
-
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut block = [0u8; 64];
-    if key.len() > 64 {
-        block[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let pad = |byte: u8| block.map(|b| b ^ byte);
-    let inner = Sha256::new()
-        .chain_update(pad(0x36))
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(pad(0x5c))
-        .chain_update(inner)
-        .finalize()
-        .into()
-}
-
-/// RFC 4648 base32, lowercase, unpadded.
-fn base32(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let (mut out, mut buffer, mut bits) = (String::new(), 0u32, 0);
-    for &b in bytes {
-        buffer = (buffer << 8) | u32::from(b);
-        bits += 8;
-        while bits >= 5 {
-            out.push(ALPHABET[((buffer >> (bits - 5)) & 31) as usize] as char);
-            bits -= 5;
-        }
-    }
-    if bits > 0 {
-        out.push(ALPHABET[((buffer << (5 - bits)) & 31) as usize] as char);
-    }
-    out
-}
-
-fn signature(key: &[u8], target: &str, holder: &str) -> String {
-    let digest = hmac_sha256(key, format!("{target}\0{holder}").as_bytes());
-    base32(&digest)[..SIGNATURE_CHARS].to_string()
-}
-
-/// The address by which `holder` reaches `target`.
-pub fn address(target: &str, holder: &str) -> std::io::Result<String> {
-    Ok(format!(
-        "{target}{MARK}{}",
-        signature(&key()?, target, holder)
-    ))
-}
-
-/// The bottle `to` reaches, when `holder` sends to it; None if it isn't an address issued to
-/// `holder`.
-fn target(to: &str, holder: &str) -> Option<String> {
-    target_by(&key().ok()?, to, holder)
-}
-
-fn target_by(key: &[u8], to: &str, holder: &str) -> Option<String> {
-    let (name, given) = to.rsplit_once(MARK)?;
-    let expected = signature(key, name, holder);
-    // In constant time: a signature's prefix right says nothing.
-    let same = given.len() == expected.len()
-        && given
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0, |d, (a, b)| d | (a ^ b))
-            == 0;
-    (!name.is_empty() && same).then(|| name.to_string())
-}
-
 /// Hands `text` from `sender` to the bottle `to` reaches, as an event from `sender` (its address,
 /// issued to the recipient, so it can answer): returns once the recipient's session has taken it.
 pub fn deliver(
@@ -262,8 +152,8 @@ pub fn deliver(
     to: &str,
     text: &str,
 ) -> Result<(), Undelivered> {
-    let named = if to.contains(MARK) {
-        target(to, &sender.name)
+    let named = if addresses::is_one(to) {
+        addresses::target(to, &sender.name)
     } else {
         sender
             .permissions
@@ -271,7 +161,7 @@ pub fn deliver(
             .any(|p| p == "message-any")
             .then(|| to.to_string())
     };
-    if to.contains(MARK) && named.as_deref() == Some(SNAPSHOT) {
+    if addresses::is_one(to) && named.as_deref() == Some(addresses::SNAPSHOT) {
         if !bound.answer(&sender.name, text) {
             return Err((
                 409,
@@ -302,15 +192,12 @@ pub fn deliver(
             format!("no running bottle you can reach as {to}"),
         ));
     };
-    let reply_to = address(&sender.name, &recipient.name)
+    let reply_to = addresses::address(&sender.name, &recipient.name)
         .map_err(|e| (502, "Bad Gateway", format!("couldn't deliver to {to}: {e}")))?;
-    let timeout = DELIVERY_TIMEOUT.to_string();
-    let mut command = exec_command(
-        &recipient,
-        &[BOTTLE_EVENT, "send", "-t", &timeout, "-f", &reply_to],
-        "genie",
-    )
-    .map_err(|e| (502, "Bad Gateway", format!("couldn't deliver to {to}: {e}")))?;
+    let send = addresses::send(&reply_to, DELIVERY_TIMEOUT);
+    let send: Vec<&str> = send.iter().map(String::as_str).collect();
+    let mut command = exec_command(&recipient, &send, "genie")
+        .map_err(|e| (502, "Bad Gateway", format!("couldn't deliver to {to}: {e}")))?;
     let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -345,7 +232,7 @@ pub fn deliver(
             Err(e) => return Err((502, "Bad Gateway", format!("couldn't deliver to {to}: {e}"))),
         }
     };
-    if status.code() == Some(NOT_TAKEN) {
+    if status.code() == Some(addresses::NOT_TAKEN) {
         return Err((
             504,
             "Gateway Timeout",
@@ -377,38 +264,6 @@ pub fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hmac_and_base32_as_their_rfcs_have_them() {
-        // RFC 4231's test case 2.
-        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
-        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            hex,
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-        assert_eq!(base32(b"foobar"), "mzxw6ytboi");
-    }
-
-    #[test]
-    fn an_address_reaches_its_target_from_its_holder_alone() {
-        let key = b"k";
-        let address = format!("broker{MARK}{}", signature(key, "broker", "foo"));
-        assert_eq!(target_by(key, &address, "foo").as_deref(), Some("broker"));
-        assert_eq!(target_by(key, &address, "bar"), None);
-        assert_eq!(target_by(b"another key", &address, "foo"), None);
-        let signature = address.rsplit_once(MARK).unwrap().1;
-        assert_eq!(
-            target_by(key, &format!("other{MARK}{signature}"), "foo"),
-            None
-        );
-        assert_eq!(target_by(key, &format!("{MARK}{signature}"), "foo"), None);
-        let mut changed = address.clone();
-        let last = changed.pop().unwrap();
-        changed.push(if last == 'a' { 'b' } else { 'a' });
-        assert_eq!(target_by(key, &changed, "foo"), None);
-        assert_eq!(target_by(key, "broker", "foo"), None);
-    }
 
     /// Bottles bound: none; and who's listening for the snapshot address, the answers it's heard.
     struct Nobody(Option<std::cell::RefCell<Vec<(String, String)>>>);
@@ -449,7 +304,7 @@ mod tests {
     fn the_snapshot_address_goes_to_whoever_listens_from_its_holder_alone() {
         let _home = crate::tempdir::isolated();
         let (foo, bar) = (bottle("app-foo"), bottle("app-bar"));
-        let to_foo = address(SNAPSHOT, "app-foo").unwrap();
+        let to_foo = addresses::address(addresses::SNAPSHOT, "app-foo").unwrap();
         // No one listening: refused.
         let refused = deliver(&Nobody(None), &foo, &to_foo, "snapshot").unwrap_err();
         assert_eq!(refused.0, 409);
@@ -462,18 +317,5 @@ mod tests {
             *listening.0.unwrap().borrow(),
             [("app-foo".to_string(), "snapshot".to_string())]
         );
-    }
-
-    #[test]
-    fn the_key_is_made_once_and_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("msgkey-{}", std::process::id()));
-        let path = dir.join("messages.key");
-        let key = key_at(&path).unwrap();
-        assert_eq!(key.len(), KEY_BYTES);
-        assert_eq!(key_at(&path).unwrap(), key);
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        fs::remove_dir_all(dir).unwrap();
     }
 }

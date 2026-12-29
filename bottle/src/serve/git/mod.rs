@@ -6,7 +6,7 @@
 //!
 //! A remote that takes pushes writes one namespace, which confines the push: every ref
 //! receive-pack resolves is inside it, and the hub's own refs aren't advertised. A push may
-//! force-push or delete; bottle's hooks run (hook.rs: pre-receive refuses a push with no
+//! force-push or delete; bottle's hooks run (pushes.rs: pre-receive refuses a push with no
 //! namespace; post-receive keeps what a push rewrote or deleted as the branch's next version, and
 //! has the hub's checked-out branches follow it), and the repo's own hooks never do.
 
@@ -218,7 +218,7 @@ fn receive(
     query: &str,
     body: &[u8],
 ) -> Option<Vec<u8>> {
-    let hooks = match crate::hook::hooks_dir() {
+    let hooks = match crate::git_hooks::hooks_dir() {
         Ok(dir) => dir.display().to_string(),
         Err(e) => {
             log!("bottle.egress", "can't write bottle's hooks: {e}");

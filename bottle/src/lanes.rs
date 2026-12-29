@@ -12,7 +12,7 @@
 //!
 //! A branch the user deletes from the remote (`git push bottle/<thread> :refs/heads/<branch>`, as
 //! `curate integrate` does, `remote.<name>.curateDelete` saying to) is deleted from the agent's lane
-//! too, by the remote's receive-pack hook (this program's `hook lane-pre-receive`, serve/hook.rs):
+//! too, by the remote's receive-pack hook (this program's `hook lane-pre-receive`, by pushes.rs):
 //! if it's still what the user last fetched of it, and the push is refused if not.
 //! Nothing else deletes from the out lane.
 
@@ -31,7 +31,7 @@ pub fn namespace(thread: &str, direction: &str) -> String {
 }
 
 /// Where a lane's branch's versions are, each `<prefix><n>` from 1: what it was before each push
-/// that rewrote or deleted it (hook.rs keeps them), outside refs/heads, so no fetch of the lane
+/// that rewrote or deleted it (pushes.rs keeps them), outside refs/heads, so no fetch of the lane
 /// sees them. They go when the branch is deleted for good: by you (D), or by curate's integrate.
 pub fn versions_prefix(namespace: &str, branch: &str) -> String {
     format!("refs/namespaces/{namespace}/refs/versions/{branch}/")
@@ -334,7 +334,7 @@ fn hooks() -> Result<PathBuf, String> {
     if written.as_ref() == Some(&dir) && dir.join("pre-receive").exists() {
         return Ok(dir);
     }
-    crate::hook::write(&dir, &[("pre-receive", "lane-pre-receive")])
+    crate::git_hooks::write(&dir, &[("pre-receive", "lane-pre-receive")])
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     *written = Some(dir.clone());
     Ok(dir)
