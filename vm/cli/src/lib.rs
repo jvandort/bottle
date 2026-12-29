@@ -1,8 +1,7 @@
 //! bottle-vm: this machine's machines, libkrun VMs, kept, started and stopped by name
-//! (machine.rs), and the disks kept for them (disks.rs). It's a library, whose command line (main)
+//! (machine.rs), and the disks they're on, their own, and mounted in them (disks.rs). It's a library, whose command line (main)
 //! is the program's that links it: `boot`, a machine's VM, is a process of its own, that program run
-//! again, so it must give main what it's run with. Disks have no commands: they're for what links
-//! this and keeps them.
+//! again, so it must give main what it's run with.
 //! Another machine's are its bottle-vm's, there: whoever reaches it runs that (bottle does, over
 //! ssh). Its state is in $BOTTLE_VM_HOME, else ~/.bottle/vm (home), where relocate.rs moves what it kept
 //! in ~/.bottle before bottle took that for its own.
@@ -52,11 +51,22 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
             }
         }
         Some("cp") => copy::main(args),
+        Some("disk") => disks::main(args),
         Some("info") => machine::info(args),
         // Its own process: a machine's VM.
         Some("boot") => boot::main(args),
         Some(other) => usage_error(&format!("no command {other}")),
         None => usage_error("no command"),
+    }
+}
+
+/// `vm ARGS`: a machine command (machine.rs), `cp` or `info`, the way a program that has more than
+/// machines (bottle-runner) gives them.
+pub fn vm(args: impl Iterator<Item = String>) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    match args.first().map(String::as_str) {
+        Some("disk" | "boot") => usage_error(&format!("no command {}", args[0])),
+        _ => main(args.into_iter()),
     }
 }
 

@@ -14,6 +14,7 @@ use crate::repos::{Repo, Which, check_repo_spec};
 use crate::{broker, lanes, notes, runners, store};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
+use super::disks;
 use super::others::{Given, bring_repos, own, place, remember, with_added, with_others};
 use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar, sidecar_told};
@@ -140,6 +141,7 @@ pub(super) fn make_bottle(
             context: &(broker::CONTEXT.to_string() + &durable(&checkouts)),
             runner: None,
             sidecar: None,
+            disks: &[],
         });
     }
     // Checked again each time: a feature can have changed since the spec was saved. The repo's is
@@ -191,6 +193,22 @@ pub(super) fn make_bottle(
     let mut labelled = spec.clone();
     labelled.labels = BTreeMap::from([("thread".into(), thread.name.clone())]);
     let runner = runner_of(repo, thread)?;
+    let placed = disks::place(
+        repo,
+        thread,
+        &spec,
+        false,
+        runner.as_deref().unwrap_or(runners::LOCAL),
+    );
+    let placed = match placed {
+        Ok(placed) => placed,
+        Err(e) => {
+            if thread.sidecar.is_some() {
+                let _ = crate::interrupt::shielded(|| delete_sidecar(engine, thread));
+            }
+            return Err(e);
+        }
+    };
     let made = engine
         .create(&Order {
             owner: &directory(repo, &thread.name),
@@ -198,9 +216,11 @@ pub(super) fn make_bottle(
             spec: &labelled,
             mounts: &repos_,
             restored,
-            context: &advice(&thread.name, &repo.name, &checkouts, &told),
+            context: &(advice(&thread.name, &repo.name, &checkouts, &told)
+                + &crate::advice::disks(&spec)),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
+            disks: &placed,
         })
         .map_err(|e| elsewhere(thread, runner.as_deref(), e));
     if let Err(e) = made {
@@ -386,6 +406,16 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 /// deleted threads left, and a new thread of the same name finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     let (_held, thread) = &lock::take(repo, thread, "deleted")?;
+    // Where its images were. Deleting its bottle sweeps there while it's still a thread that wants
+    // them: they go once it's gone.
+    let mut swept: Vec<String> = [
+        runner_of(repo, thread).ok().flatten(),
+        (thread.sidecar.as_ref()).and_then(|s| s.runner(repo, Which::Sidecar).ok().flatten()),
+    ]
+    .into_iter()
+    .map(|r| r.unwrap_or_else(|| runners::LOCAL.into()))
+    .collect();
+    swept.dedup();
     if !matches!(
         state_of(engine, repo, thread)?,
         State::Missing | State::Paused
@@ -394,6 +424,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     if !thread.broker {
         delete_sidecar(engine, thread)?;
+        disks::delete_all(repo, thread)?;
         for (path, lane) in lanes(repo, thread) {
             lane.forget(&path)?;
         }
@@ -424,6 +455,9 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: deleted", thread.name);
+    for runner in swept.iter().filter_map(|r| crate::runners::get(r).ok()) {
+        crate::builds::sweep(&runner);
+    }
     Ok(())
 }
 

@@ -179,7 +179,7 @@ pub(super) fn mark(name: &str, detached: Option<&[String]>) -> io::Result<()> {
 /// The machines running on `runner`, by their names there.
 pub(super) fn running(runner: &Runner) -> io::Result<Vec<String>> {
     let output = runner
-        .cli(&["ls".into(), "--json".into()], Some(false))
+        .cli(&["vm".into(), "ls".into(), "--json".into()], Some(false))
         .stdin(Stdio::null())
         .output()?;
     runner.reached(&output)?;
@@ -241,7 +241,7 @@ pub(super) fn detach(
             let up = running(&runner).map_err(off)?;
             for machine in &up {
                 let out = runner
-                    .cli(&["stop".into(), machine.clone()], Some(false))
+                    .cli(&["vm".into(), "stop".into(), machine.clone()], Some(false))
                     .stdin(Stdio::null())
                     .output()?;
                 runner.reached(&out)?;
@@ -302,10 +302,8 @@ pub(super) fn attach(
     mark(name, None)?;
     // What's left there, asked about before anything else is asked of it: one kept stays fenced
     // off (bottle serve answers it nothing), and the next attach asks again. One that couldn't be
-    // deleted leaves it detached, and it's tried again.
-    if !left(name)?.is_empty()
-        && let Err(e) = clear_left(name)
-    {
+    // deleted leaves it detached, and it's tried again. Then what nothing wants there goes.
+    if let Err(e) = clear_left(name) {
         mark(name, Some(&stopped))?;
         return Err(other(e));
     }

@@ -182,6 +182,10 @@ pub struct Bottle {
     /// message or an idle snapshot runs a command in it, which would start it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// Its disks but its root, by name, each at its path (its spec says how big each is): its
+    /// creator's, and kept beyond it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disks: Vec<(String, String)>,
 }
 
 impl Bottle {

@@ -8,26 +8,27 @@
 //! stdout and stderr streamed, and exit status kept; read-only mounts, the image's environment and
 //! -e reaching every exec, and a disk kept across stops.
 //!
-//! Each function takes the bottle-runner it runs (`Cli`): this machine's, or a runner's (which this
-//! program reaches over ssh, `on RUNNER`), a machine named as that bottle-runner names it. This
-//! machine's is $BOTTLE_RUNNER's, else `bottle-runner` on PATH.
+//! Each function takes the bottle-runner it runs (`Cli`): this machine's, or a runner's (reached over
+//! ssh, runner::command), a machine named as that bottle-runner names it. This machine's is
+//! $BOTTLE_RUNNER's, else `bottle-runner` on PATH. Which it is, is Cli's alone: what's asked of
+//! either is the same.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use bottle_formats::image::{Build, Image};
+use bottle_formats::image::Build;
 use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
 
-/// Where bottle-runner runs: on this machine, or a runner's (reached through this program's `on`).
+/// Where bottle-runner runs: on this machine, or a runner's (reached over ssh).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
     Local,
     Runner {
         name: String,
-        /// Seconds; None: `on`'s own.
+        /// Seconds; None: the usual.
         connect_timeout: Option<u32>,
     },
 }
@@ -51,9 +52,33 @@ pub fn binary() -> String {
         )
 }
 
-/// `bottle vm ARGS...`: bottle-runner here, run with `args` in this process's place, so its terminal,
-/// signals and exit status are its own.
-pub fn exec_here(args: Vec<String>) -> std::process::ExitCode {
+/// `bottle vm [--runner RUNNER] ARGS...`: bottle-runner with `args`, as if run there yourself, its
+/// output, exit status and terminal this process's. Here unless a runner's named (`local` is here).
+/// `bottle disk [--runner RUNNER] ARGS...` is the same, `command` (`disk`) first.
+pub fn passthrough(command: Option<&str>, mut args: Vec<String>) -> std::process::ExitCode {
+    let mut runner = None;
+    if args.first().is_some_and(|a| a == "--runner") {
+        let Some(named) = args.get(1).cloned() else {
+            return crate::usage_error(&format!(
+                "{} [--runner RUNNER] ARGS...",
+                command.unwrap_or("vm")
+            ));
+        };
+        args.drain(..2);
+        runner = Some(named).filter(|r| r != crate::runners::LOCAL);
+    }
+    if let Some(command) = command {
+        args.insert(0, command.to_string());
+    }
+    match runner {
+        Some(runner) => crate::runner::passthrough(&runner, &args),
+        None => exec_here(args),
+    }
+}
+
+/// bottle-runner here, run with `args` in this process's place, so its terminal, signals and exit
+/// status are its own.
+fn exec_here(args: Vec<String>) -> std::process::ExitCode {
     use std::os::unix::process::CommandExt;
     let binary = binary();
     let error = std::process::Command::new(&binary).args(args).exec();
@@ -94,24 +119,39 @@ impl Cli {
         }
     }
 
-    /// The command line that runs bottle-runner with `args` there.
-    pub fn command(&self, args: &[String]) -> Vec<String> {
-        let mut command = match self {
-            Cli::Local => vec![binary()],
+    /// bottle-runner with `args` there, ready to run, with no terminal.
+    pub fn command(&self, args: &[String]) -> Result<Command, String> {
+        self.command_with(args, false)
+    }
+
+    /// bottle-runner with `args` there, ready to run: with a terminal there if `tty`, for a
+    /// runner's (this machine's has whatever this process has).
+    pub fn command_with(&self, args: &[String], tty: bool) -> Result<Command, String> {
+        match self {
+            Cli::Local => {
+                let mut command = Command::new(binary());
+                command.args(args);
+                Ok(command)
+            }
             Cli::Runner {
                 name,
                 connect_timeout,
             } => {
-                let mut command = vec![me(), "on".into()];
-                if let Some(seconds) = connect_timeout {
-                    command.extend(["--connect-timeout".into(), seconds.to_string()]);
-                }
-                command.push(name.clone());
-                command
+                crate::runner::command(name, *connect_timeout, args, tty).map_err(|e| e.to_string())
             }
-        };
-        command.extend(args.iter().cloned());
-        command
+        }
+    }
+
+    /// Refused as unreachable if what ran there (as `command` made it) exited `code` because ssh
+    /// couldn't get there, having said `stderr`.
+    pub fn reached(&self, code: Option<i32>, stderr: &[u8]) -> Result<(), String> {
+        match self {
+            Cli::Local => Ok(()),
+            Cli::Runner { name, .. } => {
+                crate::runner::reached(name, code, &String::from_utf8_lossy(stderr))
+                    .map_err(|e| e.to_string())
+            }
+        }
     }
 
     /// What's said when the program this runs isn't there.
@@ -121,17 +161,17 @@ impl Cli {
                 "no bottle-runner at {}: install it, or set BOTTLE_RUNNER (bin/bottle does, from a checkout)",
                 binary()
             ),
-            Cli::Runner { .. } => format!("no bottle at {}: install it, or set BOTTLE_CLI", me()),
+            Cli::Runner { .. } => "no ssh here: install it, or set BOTTLE_SSH".into(),
         }
     }
 
-    /// bottle-runner with `args` there, its output read, `input` its stdin (else nothing).
+    /// bottle-runner with `args` there, its output read, `input` its stdin (else nothing). Refused
+    /// if the runner's unreachable.
     pub fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<Output, String> {
-        let command = self.command(args);
-        let mut cli = Command::new(&command[0]);
+        let mut cli = self.command(args)?;
         crate::interrupt::guard(&mut cli)?;
+        let line = crate::timing::line(argv(&cli).iter().map(std::ffi::OsStr::new));
         let mut child = cli
-            .args(&command[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -143,12 +183,21 @@ impl Cli {
         let writer = std::thread::spawn(move || {
             let _ = stdin.write_all(&input);
         });
-        let line = crate::timing::line(command.iter().map(std::ffi::OsStr::new));
         let output = crate::timing::timed(|| line, || child.wait_with_output())
             .map_err(|e| e.to_string())?;
         let _ = writer.join();
+        self.reached(output.status.code(), &output.stderr)?;
         Ok(output)
     }
+}
+
+/// `command`'s command line: its program, then its arguments (for a process of another's to run, or
+/// to say what ran).
+pub fn argv(command: &Command) -> Vec<String> {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// What bottle-runner's own messages start with: what it says of machines and disks is bottle-vm's,
@@ -194,26 +243,20 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
-/// The images there, oldest first.
-pub fn images(cli: &Cli) -> Result<Vec<Image>, String> {
-    let listed = run(cli, &strings(&["images", "--json"]), None)?;
-    serde_json::from_str(&listed).map_err(|e| format!("bottle-runner images: {e}"))
-}
-
-/// Has bottle-runner make `build`'s image, or find it made, `tar` being its context, and what's said
-/// of it given to `say` as it comes. Its stdin stays open till it's done: closed, as it is if this
-/// process is interrupted, or dies, the build ends, and leaves nothing.
+/// Has bottle-runner make a disk by `build` (`args`, its `build NAME ...`), `tar` being its context,
+/// and what's said of it given to `say` as it comes: the disk. Its stdin stays open till it's done:
+/// closed, as it is if this process is interrupted, or dies, the build ends, and leaves nothing.
 pub fn build(
+    args: &[String],
     build: &Build,
     tar: &[u8],
     cli: &Cli,
     say: &mut dyn FnMut(&[u8]),
-) -> Result<Image, String> {
-    let command = cli.command(&strings(&["image", "build"]));
-    let mut building = Command::new(&command[0]);
+) -> Result<listing::Disk, String> {
+    let mut building = cli.command(args)?;
+    let command = argv(&building);
     crate::interrupt::guard(&mut building)?;
     let mut child = building
-        .args(&command[1..])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -256,17 +299,41 @@ pub fn build(
     .map_err(|e| e.to_string())?;
     let made = made.join().unwrap_or_default();
     if status.success() {
-        return serde_json::from_str(&made).map_err(|e| format!("bottle-runner image build: {e}"));
+        return serde_json::from_str(&made).map_err(|e| format!("bottle-runner build: {e}"));
     }
     crate::interrupt::check()?;
+    cli.reached(status.code(), &said)?;
     Err(error_of(&String::from_utf8_lossy(&said)))
 }
 
-/// Deletes the images named in `stale`, but for what a machine or another image is on, and every disk
-/// no image is left on: the names of the images that went.
-pub fn remove_images(stale: &[String], cli: &Cli) -> Result<Vec<String>, String> {
-    let args = [&strings(&["image", "rm"]), stale].concat();
-    Ok(run(cli, &args, None)?.lines().map(String::from).collect())
+/// Has bottle-runner pull a registry's image onto a disk (`args`, its `oci pull REF NAME ...`): the
+/// disk.
+pub fn pull(args: &[&str], cli: &Cli) -> Result<listing::Disk, String> {
+    let made = run(cli, &strings(args), None)?;
+    serde_json::from_str(&made).map_err(|e| format!("bottle-runner oci pull: {e}"))
+}
+
+/// Deletes disks `names` there, in order, stopping at the first that can't be.
+pub fn remove_disks(names: &[String], cli: &Cli) -> Result<(), String> {
+    let args = [&strings(&["disk", "rm"]), names].concat();
+    run(cli, &args, None)?;
+    Ok(())
+}
+
+/// Labels disk `name` with `set`, and takes `unset` away.
+pub fn label_disk(
+    name: &str,
+    set: &BTreeMap<String, String>,
+    unset: &[&str],
+    cli: &Cli,
+) -> Result<(), String> {
+    let mut args = strings(&["disk", "label", name]);
+    args.extend(set.iter().map(|(k, v)| format!("{k}={v}")));
+    for k in unset {
+        args.extend(strings(&["--unset", k]));
+    }
+    run(cli, &args, None)?;
+    Ok(())
 }
 
 /// A repo's objects, mounted read-only at `target`.
@@ -279,30 +346,46 @@ pub struct Mount {
 /// What a machine is made with.
 pub struct Create<'a> {
     pub name: &'a str,
-    pub image: &'a str,
+    pub image: &'a crate::builds::Image,
     pub mounts: Vec<Mount>,
     pub env: BTreeMap<String, String>,
     /// MiB; None: bottle-vm's default. It has all its host's CPUs.
     pub memory_mib: Option<u64>,
-    /// GiB; None: bottle-vm's default.
-    pub disk_gib: Option<u64>,
+    /// How big its root can grow, in GiB.
+    pub root_gib: u64,
     /// Whether it can run VMs of its own.
     pub nested: bool,
     pub user: Option<&'a str>,
     pub workdir: Option<&'a str>,
     pub labels: BTreeMap<String, String>,
+    /// Its disks, by name, each at its path: they're there already.
+    pub disks: Vec<(String, String)>,
 }
 
-/// Create a stopped machine on `image` (by its name, where the machine is), its mounts read-only. The disk is its own, sparse, where what the machine writes goes. `user` and
-/// `workdir` are who and where its commands run unless they say; `labels`, what `bottle-runner ls`
+/// Create a stopped machine on `image`, its mounts read-only: its root a disk of its name, on the
+/// image's top disk, sparse, where what the machine writes goes, deleted with it (`delete`). It has
+/// the image's environment under its own, and runs what a bottle runs as it starts. `user` and
+/// `workdir` are who and where its commands run unless they say; `labels`, what `bottle-runner vm ls`
 /// shows of it; `network`, the policy every connection it makes is decided by, kept with it.
 pub fn create(machine: &Create, network: &Policy, cli: &Cli) -> Result<(), String> {
-    let mut args = strings(&["create", machine.name, "--image", machine.image]);
+    create_disk(
+        machine.name,
+        machine.root_gib,
+        Some(&machine.image.disk),
+        cli,
+    )?;
+    let made = create_on_root(machine, network, cli);
+    if made.is_err() {
+        let _ = remove_disk(machine.name, cli);
+    }
+    made
+}
+
+fn create_on_root(machine: &Create, network: &Policy, cli: &Cli) -> Result<(), String> {
+    let root = format!("{}:/", machine.name);
+    let mut args = strings(&["vm", "create", machine.name, "--disk", &root]);
     if let Some(mib) = machine.memory_mib {
         args.extend(["--mem".into(), mib.to_string()]);
-    }
-    if let Some(gib) = machine.disk_gib {
-        args.extend(["--storage".into(), gib.to_string()]);
     }
     if machine.nested {
         args.push("--nested".into());
@@ -322,10 +405,16 @@ pub fn create(machine: &Create, network: &Policy, cli: &Cli) -> Result<(), Strin
             format!("{}:{}:ro", m.source.display(), m.target),
         ]);
     }
-    for (key, value) in &machine.env {
+    let mut env = machine.image.env.clone();
+    env.extend(machine.env.clone());
+    for (key, value) in &env {
         args.extend(["-e".into(), format!("{key}={value}")]);
     }
-    args.extend(["--network".into(), "-".into()]);
+    for (disk, path) in &machine.disks {
+        args.extend(["--disk".into(), format!("{disk}:{path}")]);
+    }
+    args.extend(["--network".into(), "-".into(), "--".into()]);
+    args.extend(crate::images::run());
     run(cli, &args, Some(policy_json(network).as_bytes()))?;
     Ok(())
 }
@@ -335,7 +424,7 @@ pub fn create(machine: &Create, network: &Policy, cli: &Cli) -> Result<(), Strin
 pub fn configure(machine: &str, network: &Policy, cli: &Cli) -> Result<(), String> {
     run(
         cli,
-        &strings(&["configure", machine, "--network", "-"]),
+        &strings(&["vm", "configure", machine, "--network", "-"]),
         Some(policy_json(network).as_bytes()),
     )?;
     Ok(())
@@ -347,7 +436,7 @@ pub fn resize(machine: &str, memory_mib: u64, nested: bool, cli: &Cli) -> Result
     let mib = memory_mib.to_string();
     run(
         cli,
-        &strings(&["configure", machine, "--mem", &mib, nested]),
+        &strings(&["vm", "configure", machine, "--mem", &mib, nested]),
         None,
     )?;
     Ok(())
@@ -359,42 +448,46 @@ fn policy_json(policy: &Policy) -> String {
 
 /// Start a machine: by the policy it was made with, nothing else needed.
 pub fn start(machine: &str, cli: &Cli) -> Result<(), String> {
-    run(cli, &strings(&["start", machine]), None)?;
+    run(cli, &strings(&["vm", "start", machine]), None)?;
     Ok(())
 }
 
 /// Stop a running machine, its disk kept.
 pub fn stop(machine: &str, cli: &Cli) -> Result<(), String> {
-    run(cli, &strings(&["stop", machine]), None)?;
+    run(cli, &strings(&["vm", "stop", machine]), None)?;
     Ok(())
 }
 
-/// Delete a machine; a no-op if there's none.
+/// Delete a machine, and its root, the disk of its name, which create made for it; a no-op for
+/// either that isn't there.
 pub fn delete(machine: &str, cli: &Cli) -> Result<(), String> {
     if state(machine, cli)?.is_some() {
-        run(cli, &strings(&["delete", machine, "-f"]), None)?;
+        run(cli, &strings(&["vm", "delete", machine, "-f"]), None)?;
     }
-    Ok(())
+    match remove_disk(machine, cli) {
+        Err(e) if crate::builds::is_gone(&e) => Ok(()),
+        done => done,
+    }
 }
 
 /// Every machine there, whoever made them, by name: its state, as state says it.
 pub fn states(cli: &Cli) -> Result<BTreeMap<String, State>, String> {
-    let listed = run(cli, &strings(&["ls", "--json"]), None)?;
+    let listed = run(cli, &strings(&["vm", "ls", "--json"]), None)?;
     let machines: Vec<listing::Machine> = serde_json::from_str(if listed.trim().is_empty() {
         "[]"
     } else {
         &listed
     })
-    .map_err(|e| format!("bottle-runner ls: {e}"))?;
+    .map_err(|e| format!("bottle-runner vm ls: {e}"))?;
     Ok(machines.into_iter().map(|m| (m.name, m.state)).collect())
 }
 
 /// Where `machine` is; None if there's no such machine.
 pub fn state(machine: &str, cli: &Cli) -> Result<Option<State>, String> {
-    match run(cli, &strings(&["status", machine, "--json"]), None) {
+    match run(cli, &strings(&["vm", "status", machine, "--json"]), None) {
         Ok(said) => {
             let status: listing::Status =
-                serde_json::from_str(&said).map_err(|e| format!("bottle-runner status: {e}"))?;
+                serde_json::from_str(&said).map_err(|e| format!("bottle-runner vm status: {e}"))?;
             Ok(Some(status.state))
         }
         Err(Error::Missing(_)) => Ok(None),
@@ -413,7 +506,7 @@ pub struct Exec<'a> {
 
 /// bottle-runner's exec arguments.
 pub fn exec_args(machine: &str, argv: &[String], how: &Exec) -> Vec<String> {
-    let mut args = vec!["exec".to_string(), machine.to_string()];
+    let mut args = strings(&["vm", "exec", machine]);
     if how.tty {
         args.push("-t".into());
     }
@@ -446,15 +539,100 @@ pub fn exec(
     )?)
 }
 
-/// The command line that runs `argv` in a machine with stdin attached (and a terminal, if
-/// `how.tty`), for other tools to run.
-pub fn exec_command(machine: &str, argv: &[String], how: &Exec, cli: &Cli) -> Vec<String> {
-    cli.command(&exec_args(machine, argv, how))
+/// What runs `argv` in a machine with stdin attached (and a terminal, if `how.tty`), for the caller
+/// to run as it will.
+pub fn exec_command(
+    machine: &str,
+    argv: &[String],
+    how: &Exec,
+    cli: &Cli,
+) -> Result<Command, String> {
+    cli.command_with(&exec_args(machine, argv, how), how.tty)
+}
+
+/// The disks there, by name.
+pub fn disks(cli: &Cli) -> Result<BTreeMap<String, listing::Disk>, String> {
+    let listed = run(cli, &strings(&["disk", "ls", "--json"]), None)?;
+    let disks: Vec<listing::Disk> =
+        serde_json::from_str(&listed).map_err(|e| format!("bottle-runner disk ls: {e}"))?;
+    Ok(disks.into_iter().map(|v| (v.name.clone(), v)).collect())
+}
+
+/// Makes disk `name` there, able to grow to `gib`: empty, or what disk `parent` has under what's
+/// written to it.
+pub fn create_disk(name: &str, gib: u64, parent: Option<&str>, cli: &Cli) -> Result<(), String> {
+    let mut args = strings(&["disk", "create", name, "--size", &gib.to_string()]);
+    args.extend(parent.into_iter().flat_map(|p| strings(&["--parent", p])));
+    run(cli, &args, None)?;
+    Ok(())
+}
+
+/// Lets disk `name` there grow to `gib`.
+pub fn grow_disk(name: &str, gib: u64, cli: &Cli) -> Result<(), String> {
+    let args = strings(&["disk", "grow", name, "--size", &gib.to_string()]);
+    run(cli, &args, None)?;
+    Ok(())
+}
+
+/// Deletes disk `name` there, and what's on it.
+pub fn remove_disk(name: &str, cli: &Cli) -> Result<(), String> {
+    remove_disks(std::slice::from_ref(&name.to_string()), cli)
+}
+
+/// Copies disk `name` from `from` to `to`, through this machine: what of it has data, checked
+/// whole as it's received there, where it's there only once it's all there. `from` keeps its own.
+pub fn copy_disk(name: &str, from: &Cli, to: &Cli) -> Result<(), String> {
+    let mut sender = from.command(&strings(&["disk", "send", name]))?;
+    let mut receiver = to.command(&strings(&["disk", "receive", name]))?;
+    let line = crate::timing::line(
+        argv(&sender)
+            .into_iter()
+            .chain(argv(&receiver))
+            .collect::<Vec<_>>()
+            .iter()
+            .map(std::ffi::OsStr::new),
+    );
+    crate::interrupt::guard(&mut sender)?;
+    let mut sender = sender
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| from.missing())?;
+    let stream = sender.stdout.take().unwrap();
+    crate::interrupt::guard(&mut receiver)?;
+    let receiver = receiver
+        .stdin(Stdio::from(stream))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let receiver = match receiver {
+        Ok(receiver) => receiver,
+        Err(_) => {
+            let _ = sender.kill();
+            let _ = sender.wait();
+            return Err(to.missing());
+        }
+    };
+    let received =
+        crate::timing::timed(|| line, || receiver.wait_with_output()).map_err(|e| e.to_string())?;
+    let sent = sender.wait_with_output().map_err(|e| e.to_string())?;
+    crate::interrupt::check()?;
+    from.reached(sent.status.code(), &sent.stderr)?;
+    to.reached(received.status.code(), &received.stderr)?;
+    // The sender's failure is why, if it failed: the receiver then only saw its stream end.
+    if !sent.status.success() {
+        return Err(error_of(&String::from_utf8_lossy(&sent.stderr)));
+    }
+    if !received.status.success() {
+        return Err(error_of(&String::from_utf8_lossy(&received.stderr)));
+    }
+    Ok(())
 }
 
 /// The machine's memory (memory_mib) and cores (cpus), as bottle-runner there sees them.
 pub fn info(cli: &Cli) -> Result<listing::Info, String> {
-    let said = run(cli, &strings(&["info", "--json"]), None)?;
+    let said = run(cli, &strings(&["vm", "info", "--json"]), None)?;
     serde_json::from_str(&said).map_err(|e| format!("bottle-runner info: {e}"))
 }
 
@@ -464,26 +642,16 @@ mod tests {
     use crate::tempdir;
 
     #[test]
-    fn the_binary_is_bottle_runner_unless_named_and_a_runners_is_through_this_program() {
+    fn the_binary_is_bottle_runner_unless_named() {
         let env = tempdir::isolated();
         tempdir::set(&env, "BOTTLE_RUNNER", "");
         assert_eq!(binary(), "bottle-runner");
         tempdir::set(&env, "BOTTLE_RUNNER", "/opt/bottle-runner");
         assert_eq!(binary(), "/opt/bottle-runner");
-        tempdir::set(&env, "BOTTLE_CLI", "/opt/bottle");
         assert_eq!(
-            Cli::runner("box").command(&["ls".into()]),
-            ["/opt/bottle", "on", "box", "ls"]
+            argv(&Cli::Local.command(&strings(&["vm", "ls"])).unwrap()),
+            ["/opt/bottle-runner", "vm", "ls"]
         );
-        let quick = Cli::Runner {
-            name: "box".into(),
-            connect_timeout: Some(3),
-        };
-        assert_eq!(
-            quick.command(&[]),
-            ["/opt/bottle", "on", "--connect-timeout", "3", "box"]
-        );
-        tempdir::set(&env, "BOTTLE_CLI", "");
     }
 
     #[test]
@@ -497,6 +665,7 @@ mod tests {
         assert_eq!(
             exec_args("m", &["git".into(), "push".into()], &how),
             [
+                "vm",
                 "exec",
                 "m",
                 "-t",

@@ -59,7 +59,8 @@ runs where its machines are, which also [builds images](../bottle/README.md#bott
 it through bottle, as `bottle vm`.
 `bottle vm ls` lists this machine's machines (a thread's say which, as a label), and
 `bottle vm shell MACHINE` opens a shell in one. A runner's are its own bottle-runner's, which
-bottle runs there.
+bottle runs there, and so does `bottle vm --runner RUNNER ...`. Disks are `bottle disk`, a group of
+commands of their own (bottle-runner's `disk`).
 
 ## Prerequisites
 
@@ -93,6 +94,7 @@ machines, where bottle runs their bottle-runner over ssh.
 | `bottle vm cp SRC DST` | Copy into, out of, or between machines |
 | `bottle vm start` / `stop MACHINE` | Start or stop a machine |
 | `bottle vm create` / `configure` / `delete MACHINE` | A machine itself, as bottle makes one |
+| `bottle disk ls` / `create` / `cp` / `label` / `grow` / `rm` / `send` / `receive` | Disks, each on its parent if it has one, mounted in machines |
 
 <details>
 <summary><b>Full reference</b> — every command, its arguments and its rules.</summary>
@@ -192,12 +194,32 @@ terminating anything and fetches over https. An https repository is
 answered behind the machine's CA, as any cached host is. A build's apt step
 trusts it for those hosts alone, and it isn't in the image.
 
-**Disks.** bottle-vm knows machines and disks, and nothing of images. A machine is
-made on any number of kept disks, stacked read-only under its own,
-or with its own starting as a copy of one. A machine's own disk can be made a kept one,
-with labels, and the machine is then gone. There are no commands for this. It's functions
-(`vm/cli/src/disks.rs`) that the image library calls, and what it builds on them is in
-[bottle's Images](../bottle/README.md#images).
+**Disks.** A disk is an ext4 filesystem in a sparse file, `~/.bottle/vm/disks/NAME.ext4`, with what's
+known of it beside it in `NAME.json`. The store of disks is bottle-disk's (`vm/disk/src/store.rs`),
+which knows nothing of machines. bottle-vm tells it which disks its machines have mounted.
+
+- A disk may have a **parent**. Then what's on it was written over its parent's **chain** (the
+  parent, its parent, and so on), as overlayfs's upper, and it only means something on top of
+  them. `disk create NAME --size GIB --parent DISK` makes one.
+- **Labels** are a disk's maker's, kept and moved with it, and never read by bottle-vm.
+- A machine mounts disks at paths (`create NAME --disk DISK:/ --disk DISK:/data`). The one at `/`
+  is its root, and only that one can have a parent: its chain is attached read-only under it.
+  A machine makes no disk and deletes none. Its disks are there before it and after it.
+- One machine at a time has a disk mounted. A disk with children never changes, so no machine can
+  mount it, and it isn't grown, renamed, or deleted. `disk rm` refuses one a machine has mounted.
+- `disk label NAME K=V... [--unset K]...` changes a disk's labels.
+
+An **image** is bottle's, not bottle-vm's: a chain of disks bottle built and labelled (see
+[bottle's Images](../bottle/README.md#images)).
+
+A disk's size is how big it can grow, and it takes up only what's written to it. The guest mounts
+every read-write disk with `discard`, so what's deleted is given back as it goes, and trims it as
+it's mounted and as the machine stops. `disk grow` makes a disk bigger, and the guest grows its
+filesystem the next time it mounts it. It never shrinks. `disk send NAME` writes a disk as a stream
+of what has data, and `disk receive NAME` checks that stream whole and makes a disk
+from it. bottle moves a thread's disks between runners that way. Neither works while a running
+machine has the disk. `disk ls` says each disk's parent, the machine that has it mounted and where,
+its size, and what it takes up here.
 
 </details>
 

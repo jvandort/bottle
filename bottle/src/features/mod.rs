@@ -150,23 +150,6 @@
 //!
 //! A JSON object's members are read in key order: what a feature writes is the same feature
 //! however its members are ordered.
-//!
-//!     bottle-cli features list
-//!     bottle-cli features show SPEC
-//!     bottle-cli features canonical SPEC...
-//!     bottle-cli features resolve [SPEC...]
-//!     bottle-cli features image [SPEC...]
-//!     bottle-cli features cached [--build] [SPEC...]
-//!     bottle-cli features route SPEC METHOD PATH
-//!
-//! Each writes JSON: the features a bottle can ask for (all but base, which every bottle has); one,
-//! as its definition says, with the options SPEC sets, and what they make of it as far as they can
-//! (what can't be, for an option that needs setting, is said instead: `"unresolved": why`); each
-//! SPEC in its canonical form (`jvm`, or `jvm:version=17` with options set); the features SPECs ask
-//! for and all they depend on, in install order, their options filled in (or `"unresolved": why`,
-//! as for show); what builds the base image, or, given SPECs, the image with those features
-//! (images.rs); and the hosts a bottle with those features has its downloads kept for (`--build`:
-//! what every build keeps).
 
 #[cfg(test)]
 use resolve::parse_spec;

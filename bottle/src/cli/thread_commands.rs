@@ -257,7 +257,8 @@ pub(super) fn attach(
 }
 
 /// `thread`, to be brought to running where the command says, if it does: taken over, if its runner's
-/// off and it's agreed, onto the one asked for, else this machine; else given the one asked for.
+/// off and it's agreed, onto the one asked for, else this machine; else given the one asked for. Its
+/// disks on a runner that's off are offered new ones in their place (offer_new_disks).
 fn placed(
     engine: &Engine,
     matches: &ArgMatches,
@@ -269,14 +270,18 @@ fn placed(
     if let Some(taken) = offer_takeover(engine, repo, &thread, to, flag(matches, "force"))? {
         return Ok(taken);
     }
-    let Some(runner) = runner else {
-        return Ok(thread);
+    let thread = match runner {
+        None => thread,
+        Some(runner) => {
+            let settings = Settings {
+                runner: Some(runner.into()),
+                ..thread.settings.clone()
+            };
+            threads::set_settings(engine, repo, &thread, settings, &[])?.0
+        }
     };
-    let settings = Settings {
-        runner: Some(runner.into()),
-        ..thread.settings.clone()
-    };
-    threads::set_settings(engine, repo, &thread, settings, &[]).map(|(thread, _)| thread)
+    offer_new_disks(engine, repo, &thread)?;
+    Ok(thread)
 }
 
 /// `bottle start`: the thread brought to running, paused or stopped, with nothing attached to.
@@ -312,6 +317,41 @@ pub(super) fn stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
     Ok(0)
 }
 
+/// A paused thread resuming on a runner its disks aren't on, theirs off, given new ones in their
+/// place if the user, on a terminal, agrees (typing its name): those are deleted when their runner's
+/// attached again. Told no, it's refused. With no terminal to ask on, resuming says why it can't.
+fn offer_new_disks(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+    let stranded = threads::disks::stranded_on_resume(engine, repo, thread)?;
+    if stranded.is_empty() || !std::io::stdin().is_terminal() {
+        return Ok(());
+    }
+    let name = &thread.name;
+    let mut runners: Vec<&str> = stranded.iter().map(|v| v.runner.as_str()).collect();
+    runners.dedup();
+    println!(
+        "Thread {name}'s disks {} are on {}, which is off, and it's to resume elsewhere. It can resume \
+         with new ones, empty, and those are deleted when {} is attached again. Or turn {} on, and they're \
+         moved as it resumes.",
+        stranded
+            .iter()
+            .map(|v| v.path.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        runners.join(", "),
+        runners.join(", "),
+        runners.join(", "),
+    );
+    let typed = prompt::input(&format!("Type {name} to resume with new disks: "))
+        .map(|t| t.trim().to_string());
+    if typed.as_deref() != Some(name.as_str()) {
+        return Err(format!(
+            "not resumed: thread {name}'s disks are on {}, which is off",
+            runners.join(", ")
+        ));
+    }
+    threads::disks::abandon(repo, thread, &stranded)
+}
+
 /// `bottle claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this
 /// machine first if its runner's off and you agree.
 pub(crate) fn claude(
@@ -323,6 +363,7 @@ pub(crate) fn claude(
     if let Some(taken) = offer_takeover(engine, repo, &thread, crate::runners::LOCAL, false)? {
         return threads::attach(engine, repo, &taken, threads::CLAUDE, false);
     }
+    offer_new_disks(engine, repo, &thread)?;
     threads::attach(engine, repo, &thread, threads::CLAUDE, false)
 }
 
@@ -375,6 +416,16 @@ fn offer_takeover(
         for item in &plan.unpushed {
             println!("  {item}");
         }
+    }
+    if !plan.disks.is_empty() {
+        println!(
+            "Its disks there are deleted with it, and it gets new ones on {to}, empty: {}.",
+            plan.disks
+                .iter()
+                .map(|v| v.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     let typed =
         prompt::input(&format!("Type {name} to take it over: ")).map(|t| t.trim().to_string());
@@ -547,12 +598,35 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
     // Who, how lately, and how it is first; where it runs last.
     let mut rows = vec![
         [
-            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "RUNNER", "SIDECAR",
+            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "DISK", "RUNNER", "SIDECAR",
         ]
         .map(String::from)
         .to_vec(),
     ];
-    for thread in &all {
+    // Every disk each thread has on runners, its bottle's and its sidecar's roots too, and how
+    // much of each is used, asked of each runner they're on once.
+    let disks: Vec<Vec<threads::disks::Disk>> = all
+        .iter()
+        .map(|t| threads::disks::load(&repo, t))
+        .collect::<Result<_, _>>()?;
+    let held: Vec<(Vec<_>, Vec<_>)> = all
+        .iter()
+        .zip(&disks)
+        .map(|(t, disks)| {
+            let row = &states[&t.name];
+            (
+                threads::disks::held(disks, false, row.status.bottle.as_ref()),
+                threads::disks::held(disks, true, row.sidecar_bottle.as_ref()),
+            )
+        })
+        .collect();
+    let on = held
+        .iter()
+        .flat_map(|(own, sidecar)| own.iter().chain(sidecar))
+        .map(|d| d.runner.clone())
+        .collect();
+    let used = span("disks", || threads::disks::used_on(&on));
+    for (thread, (own, of_sidecar)) in all.iter().zip(&held) {
         let row = &states[&thread.name];
         let state = row.status.state;
         // Its snapshot's size and age, paused or not: a resumed thread keeps the one it came from.
@@ -575,11 +649,20 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
                 let runner = s
                     .runner(&repo, Which::Sidecar)?
                     .unwrap_or_else(|| "none".into());
-                match row.sidecar {
+                let state = match row.sidecar {
                     Some(State::Missing) | None => runner,
                     Some(state) => format!("{runner} ({state})"),
+                };
+                // Its disks, if it has any.
+                match threads::disks::cell(of_sidecar, &used) {
+                    used if used.is_empty() => state,
+                    used => format!("{state} {used}"),
                 }
             }
+        };
+        let disk = match threads::disks::cell(own, &used) {
+            used if used.is_empty() => "-".to_string(),
+            used => used,
         };
         rows.push(vec![
             thread.name.clone(),
@@ -587,9 +670,16 @@ pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<Strin
             state.to_string(),
             snapshot_age,
             snapshot_size,
+            disk,
             runner,
             sidecar,
         ]);
+    }
+    // Only if a thread has one.
+    if held.iter().all(|(own, _)| own.is_empty()) {
+        for row in &mut rows {
+            row.remove(5);
+        }
     }
     Ok(rows)
 }

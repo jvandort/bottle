@@ -189,7 +189,7 @@ another repo's view, a branch of its has the same keys, and enter goes to its
 thread. A repo's view
 has the same, under "Left over", of threads there are no more, and reviews whose
 branch is gone. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
-STATE, SNAPSHOT (its age, then its size), GIT, NOTES, RUNNER, and SIDECAR. GIT is the disk space of
+STATE, SNAPSHOT (its age, then its size), GIT, NOTES, DISK (see Disks), RUNNER, and SIDECAR. GIT is the disk space of
 what the thread's lanes hold, in every repo it works in, and no other ref of that repo does, your fetched
 copies of them and your own branches of them at their heads aside: what deleting the
 thread, and those, would free once git collects its garbage. NOTES is the
@@ -315,6 +315,55 @@ it (no bottle, and no snapshot since) is kept unasked, and one whose thread
 can't be found (its repo moved, or it was deleted) is asked about as that. The
 runner's other bottles are untouched: once it's attached they're used as before.
 
+### Disks
+
+Every bottle has a disk for its root, `/`, where everything it changes goes:
+64G unless you say. Some threads also need storage that a pause doesn't throw
+away, for downloads that take long to fetch again, or databases they computed,
+which don't belong in git. Any other disk is the thread's own, an ext4
+filesystem in a sparse file on the runner its bottle is on, mounted in the
+bottle at the path you give it:
+
+```sh
+bottle configure --disk /:100G                # every thread's bottle's root, 100G
+bottle configure --disk /data:100G            # every thread's bottle has one at /data
+bottle configure fix-it --disk /data:200G --disk /cache:20G   # this one's, over the repo's
+bottle sidecar configure --disk /scratch:50G   # sidecars', their own
+```
+
+The size is how big it can grow, and a disk takes up only what's on it. The
+bottle mounts each with `discard`, so what's deleted on it is given back to the
+runner as it goes. A thread's are the repo's and its own, merged by path, with
+the thread's size where both give one. A thread's sidecar has its own, never
+the thread's. The bottle's agent is told what each of its own is for. The
+menu's DISK column says how much the thread takes up on runners, of how big its
+disks can grow: its bottle's root and every disk of its own, those its spec no
+longer gives included, which is what deleting it would give back. The SIDECAR
+column says the same of its sidecar's. Each is what the disks take up on their
+runner, not what their filesystems say.
+
+A disk of the thread's own is made, empty, with the first bottle given one at
+its path, and kept until the thread is deleted. A pause keeps it, and so does
+archiving the thread. So does taking it out of the spec with `--no-disk PATH`.
+The next bottle hasn't it, and one given it again has it back. The size only
+grows, as the next bottle is made. A thread resumed on another runner takes its
+disks there first, through this machine, sending only what has data, and
+deletes them where they were once they're there whole. Deleting the thread
+deletes them. The root is the bottle's, and goes with it. `--no-disk /` gives
+it the size it'd have without: 64G, for the repo, and the repo's, for a thread.
+
+A runner that's off keeps its disks. A thread taken over from it gets new
+ones, empty, and `bottle claude` says so before you agree. A paused thread
+resumed elsewhere while its disks' runner is off is a choice too: `bottle
+claude` offers new ones, or you turn the runner on and they move as it resumes.
+Either way, and for a thread deleted while its runner is off, the old ones are
+left on the runner, which is detached, and `bottle runner attach` deletes them
+without asking, since you agreed to that already. Nothing else deletes one.
+
+`bottle disk ls` lists every disk on this machine, and `bottle disk --runner
+RUNNER ls` a runner's: each one's parent, its size, what it takes up, and the
+machine that has it mounted and where.
+
 ## Archiving
 
 `bottle archive THREAD` puts away a paused thread you think you're done with,
@@ -398,7 +447,8 @@ bottle. (Untested on a real runner yet.)
   their threads were taken over (see Taking a thread over) are asked about
   first, each said with what it has that its lane doesn't, and deleted if you
   say so (kept, with no terminal); a runner with any left isn't attached by
-  being used again: it says to attach it.
+  being used again: it says to attach it. Then the sidecars left there by
+  threads paused while it was off are deleted, and the images nothing wants.
 - **`bottle runner rm RUNNER`** forgets a runner bottle has no bottles on.
   Nothing on the machine is touched.
 
@@ -493,8 +543,10 @@ shows each thread's sidecar's runner, and its state (`running`, `stopped`, or
 `detached` while its runner is turned off: see `bottle runner detach`).
 
 A sidecar's runner that's off holds nothing up. `bottle claude` and `bottle
-shell` go on without the sidecar, saying so. A pause leaves it there, to be
-deleted when the thread next gets one; a resume makes the thread's bottle
+shell` go on without the sidecar, saying so. A pause leaves it there. It's
+deleted when the thread next gets a bottle, or once bottle finds its runner on:
+the next time something's built or deleted there, or `bottle runner attach`. A
+resume makes the thread's bottle
 without one, saying so, and `bottle sidecar add THREAD` makes it once its runner is
 back. The same goes for a sidecar that can't be made for any other reason.
 
@@ -597,8 +649,10 @@ Bottles pick up a change when they next start.
 
 A bottle's image is built with its features when it's made, if it isn't built
 yet. Each image records what it was built from, so an image whose features (or
-the base underneath) have changed since is stale: the next bottle rebuilds it,
-and after any build bottle deletes its stale images that no bottle uses. Each
+the base underneath) have changed since is stale: the next bottle rebuilds it.
+After a build or a deletion, bottle deletes the images that no bottle uses and
+that no bottle made now would be on: not a paused thread's, nor what a repo's
+next thread would have. Each
 runner keeps its own images, built for its own CPU.
 
 An image's packages are kept up to date too. Before a new or resumed thread gets
@@ -770,8 +824,11 @@ record is kept with its thread, in bottle's home
 {"features": ["claude", "jvm:version=21", "tools"], "memory": "8G"}
 ```
 
-A spec can give the bottle's `disk`, in G (`"disk": "50G"`): the disk what
-it writes goes to, sparse, so it costs what it holds; 64G if it doesn't say.
+A spec can give the bottle's `disks`, each one's size in G by its path
+(`"disks": {"/": "50G", "/data": "100G"}`, see Disks): `/` the disk what it
+writes goes to, sparse, so it costs what it holds, and 64G if it doesn't say. A
+spec from before disks were one thing says `"disk": "50G"` for its root, which
+is read as if it said it in `disks`.
 Its VM gets every core of the machine it runs on, up to 16.
 
 A spec can also give the bottle `permissions`, what bottle serve lets it do beyond
@@ -897,7 +954,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle` | A menu of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
-| `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk D \| --no-disk] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disk, where it runs, and whether it can run VMs; shown without options |
+| `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk PATH:SIZE] [--no-disk PATH] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disks, where it runs, and whether it can run VMs; shown without options |
 | `bottle configure [THREAD] [--git PATH]`, `bottle configure --no-git NAME` | The other repos its threads, or one thread, work in too (see Threads) |
 | `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
 | `bottle sidecar add` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar: `shell`, `exec` and `cp` as for its bottle |
@@ -964,8 +1021,9 @@ terminal it needs `--yes`.
 **`bottle configure`** shows the repo's spec, which every new bottle of its
 threads is made from, and changes it: `--feature` adds a feature (one there
 already gets the options given), `--no-feature` takes one away, by its name
-alone, `--memory` and `--disk` set them (`--no-memory`, `--no-disk`: the defaults again), and
-`--runner` sets where its threads' bottles are made (see Runners;
+alone, `--memory` sets it (`--no-memory`: the default again), `--disk PATH:SIZE`
+gives its threads a disk, or its root's size with `/` (see Disks), `--no-disk PATH`
+takes one away, and `--runner` sets where its threads' bottles are made (see Runners;
 `--no-runner`: this machine again). Bottle checks the spec
 before bottle saves it: that it's valid, while whether its memory fits is
 checked against the runner each bottle is made on. A repo's spec can't give `permissions`
@@ -983,7 +1041,7 @@ for them: what runs out is what Claude runs, and the kernel's OOM killer picks
 among that, as it would anyway.
 
 ```sh
-bottle configure --feature claude --feature jvm:version=21 --memory 8G --disk 50G
+bottle configure --feature claude --feature jvm:version=21 --memory 8G --disk /:50G
 bottle configure --no-feature jvm
 ```
 
@@ -998,9 +1056,9 @@ Mac needs an M3 or newer, and macOS 15 or newer. Linux allows it by default
 
 **`bottle configure THREAD`** does the same for one thread, which has the repo's
 settings but for what it's given of its own: features it adds, or gives other
-options (`--feature jvm:version=21` over the repo's `jvm`), and its own memory,
-disk, runner, and nested virtualization. It can't take away a feature the repo
-gives. Each `--no-...` takes its own away, and it has the repo's again. A thread
+options (`--feature jvm:version=21` over the repo's `jvm`), disks it adds or
+makes bigger, its root's included, and its own memory, runner, and nested
+virtualization. It can't take away a feature or a disk the repo gives. Each `--no-...` takes its own away, and it has the repo's again. A thread
 of a repo with nested virtualization goes without it with
 `--nested-virtualization=false`. The repo's changes reach it, but for what's its
 own. Shown, what it overrides says so. A running thread's memory and nested
@@ -1033,50 +1091,57 @@ their images).
 ### bottle-runner
 
 What needs a machine's disks, processes, or network runs where the machines are, in one program,
-`bottle-runner`. Bottle runs it here, and over ssh on a runner, in the same way. It has:
+`bottle-runner`. Bottle runs it here, and over ssh on a runner, in the same way. It wires together
+libraries that know nothing of bottle, each with a group of commands:
 
-- **Machines and disks**, `bottle-vm` (`vm/cli`), a library that knows nothing of images. Its commands
-  are this program's (`bottle vm ls`, say).
-- **Images**, `bottle-image` (`bottle/image`), a library on top of it. Its commands are in
-  `bottle/runner`:
+| Command | Library | |
+| --- | --- | --- |
+| `vm ...` | `bottle-vm` (`vm/cli`) | Machines: `bottle vm ls`, say |
+| `disk ...` | `bottle-disk` (`vm/disk`) | Disks, each on its parent if it has one: `bottle disk ls` |
+| `build NAME (--parent DISK \| --copy DISK) --size GIB [--label K=V]...` | `bottle-build` (`bottle/build`) | A disk made by steps run in a machine on it |
+| `oci pull REF NAME --size GIB [--label K=V]...` | `bottle-oci` (`bottle/oci`), and `bottle-build` | A registry's image unpacked onto a disk on nothing |
 
-| Command | |
-| --- | --- |
-| `images --json` | The images there are |
-| `image build` | Build one, or find it built |
-| `image rm IMAGE...` | Delete these, but for what a machine or another image is on, and any disk no image is left on |
-| `create MACHINE --image IMAGE ...` | `bottle vm create`, on an image's disks, with its environment and what it runs |
-
-These are for bottle and xtask to call, not for you.
+`build` and `oci pull` are for bottle and xtask to call, not for you.
 
 Everything else is bottle's, and stays where you run it: features and what they're built from, checks
 for newer packages, repos, credentials, threads, and `bottle serve`. Bottle decides what to build and
 what's stale, and bottle-runner does it. The types of what they say to each other are in
 `bottle-formats` (`vm/formats`), which is all of bottle-runner that bottle links. Nothing in `vm/`
-depends on images. `tests/boundary.rs` checks both.
+depends on builds or registries. `tests/boundary.rs` checks both.
 
-`image build` reads the recipe on stdin, as a line of JSON, then the features directory, as a tar, so
-it's the same here and over ssh. What the steps say is on its stderr, and the image it made on its
-stdout. Its stdin stays open until it's done. If it closes first, because you pressed Ctrl-C or the
-connection dropped, the machine it was building in is deleted. If bottle-runner itself is killed,
-the next build there deletes it.
+`build` reads its steps on stdin, as a line of JSON, then the features directory, as a tar, so it's
+the same here and over ssh. Each step has the whole environment it runs with. What the steps say is
+on its stderr, and the disk it made on its stdout, as `disk ls --json` has it. A step can label the
+disk with what it prints. Its stdin stays open until it's done. If it closes first, because you
+pressed Ctrl-C or the connection dropped, the machine it was building in is deleted, and its disk.
+If bottle-runner itself is killed, the next build there deletes them.
 
 ### Images
 
-An image is disks, each what one build changed on top of those below it. A build makes a machine on
-an image's disks, sends it the features directory, runs a recipe's steps in it, and keeps its disk. A
-registry's image is pulled by the machine it's for, with curl, and unpacked in a machine on nothing.
-Only an image of one layer can be used, which Debian's is. In an image of several, a layer can have
-marks that delete files of the layers below it, and nothing here reads those. A feature can still
-delete what's below it, since overlayfs records that on the build's own disk.
+An image is a chain of disks, each what one build wrote on the one below it, its parent. A build
+makes a disk on another, or a copy of one (an update), a machine with it at /, sends it the features
+directory, runs the steps in it, and keeps the disk. A registry's image is pulled by the machine it's
+for, with curl, and unpacked onto a disk on nothing. Only an image of one layer can be used, which
+Debian's is. In an image of several, a layer can have marks that delete files of the layers below it,
+and nothing here reads those. A feature can still delete what's below it, since overlayfs records that
+on the build's own disk.
 
-A disk's name is a hash of what it was made from. What the image is (its tag, the disks below it,
-its environment, and what it runs) is in the disk's labels, so there's no other record to keep in
-step.
+Each disk bottle builds has labels: what it was built from (`bottle.inputs`, a hash), the
+environment a machine on it has (`bottle.env`), and on a package disk the packages it has and the
+updates that were tried. A pulled disk has its image's environment (`oci.env`). A bottle's machine
+has a disk of its own on the image's top disk, its root, and bottle gives it the environment and
+what it runs as it makes it. There's no other record of images on a runner to keep in step.
 
-`builds.rs` says which images are needed, which are current, and which are stale. Stale ones go as
-soon as something new is built, or a bottle is deleted, but for those a machine is still on. If an
-image goes between bottle finding it and making a machine on it, bottle looks again, once.
+`builds.rs` says which disks are needed, which are current (the newest built from what they'd be
+built from now), and which nothing wants. Once something's been built, or a bottle is deleted,
+bottle works out the images bottles made now would be on (`threads/wanted.rs`): each thread's that
+isn't archived, its sidecar's, and each repo's next thread's, with the repo's settings and its own
+feature at its default branch. A repo whose directory is gone wants nothing. Each feature is read
+and hashed once, and each repo's own feature once a branch. It deletes bottle's disks on that runner
+that no machine is on, none of those images is, and none of those is on. A paused thread whose image
+is stale loses nothing by it: it'd be made on a new one. If a disk goes between bottle finding it
+and making a machine on it, bottle looks again, once. Disks bottle-image built (labelled
+`bottle.image`) are given these labels as bottle finds them, and used.
 
 `cargo test -p bottle` has the unit tests and those that need nothing else; `cargo xtask test`
 adds the rest, bottle driven as a person drives it, from outside

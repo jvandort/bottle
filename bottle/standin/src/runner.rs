@@ -16,9 +16,11 @@
 //! whose program has, which shpool lists all the same), as is an event sent to its agent (event).
 //! Anything else runs, its paths in the machine made its directory's.
 //!
-//! Nothing of an image's build runs: each is in the state's `builds`, with its tag, its
-//! recipe, and its network. What dpkg-query says there is the state's `says`. With $FAKE_CLI_SWEPT,
-//! every image is gone as the first build or create begins.
+//! Nothing of a build runs: each is in the state's `builds`, with the disk it made, what it was
+//! on, its steps, and its network, and each pull in `pulls`. Every disk is in the state's `disks`,
+//! as `disk ls --json` lists it: built, pulled, made on another (a machine's root), or made empty.
+//! What dpkg-query says there is the state's `says`. With $FAKE_CLI_SWEPT, every built or pulled
+//! disk is gone as the first build, pull, or root begins.
 //!
 //! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-runner would: create,
 //! configure, resize (configure's memory), start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
@@ -28,6 +30,11 @@
 //! $FAKE_CLI_GARBLE in it writes "not a tarball" instead; one with $FAKE_CLI_FAIL_EXEC in it exits
 //! 3. One with $FAKE_CLI_CHANGED in it fails as tar does on a file that changes as it reads it,
 //! the first $FAKE_CLI_CHANGED_TIMES times (1 unless set), then runs.
+//!
+//! A disk made empty is a directory (`disk_directory`), a machine given one at a target (its
+//! `volumes`) having it there as it has a mount's. What one takes up is what's in its directory,
+//! and `disk send` writes it as JSON, which `disk receive` takes. $FAKE_CLI_FAIL's `send` cuts a
+//! stream short, and `receive` refuses one.
 //!
 //! Its /proc/stat (`cat /proc/stat`) is pretended too, with two cores, so the host's load never
 //! makes a test's bottle busy. Between reads, the first core is busy the percentages in
@@ -42,12 +49,11 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use bottle_formats::image::{Build, Image, Network, On, Step};
+use bottle_formats::image::{Build, Network, Step};
 use bottle_formats::listing;
 use bottle_formats::policy::Policy;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 /// Where a thread's machine has its repos, and its user's home.
 const GUEST_REPOS: [&str; 4] = ["/workspace", "/notes", "/repo-notes", "/global-notes"];
@@ -88,6 +94,7 @@ impl State {
             ("calls", json!([])),
             ("execs", json!([])),
             ("builds", json!([])),
+            ("pulls", json!([])),
         ] {
             if value.get(key).is_none() {
                 value[key] = empty;
@@ -204,7 +211,11 @@ fn step_of(argv: &[String]) -> &'static str {
     }
 }
 
-pub fn main(args: Vec<String>) -> ExitCode {
+pub fn main(mut args: Vec<String>) -> ExitCode {
+    // Machines' commands are bottle-runner's `vm`'s: kept as the rest are, by their own names.
+    if args.first().is_some_and(|a| a == "vm") {
+        args.remove(0);
+    }
     // Not bottle-runner's: the agent answering, as event() starts it.
     if let [first, socket, machine, from, texts @ ..] = args.as_slice()
         && first == ANSWER
@@ -237,15 +248,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
             println!("{}", serde_json::to_string(&info).unwrap());
             ExitCode::SUCCESS
         }
-        ["images", "--json"] => {
-            println!(
-                "{}",
-                serde_json::to_string(&images(&State::open())).unwrap()
-            );
-            ExitCode::SUCCESS
-        }
-        ["image", "build"] => done(build()),
-        ["image", "rm", ..] => done(remove(&args[2..])),
+        ["build", name, ..] => done(build(name, &args[2..])),
+        ["oci", "pull", reference, name, ..] => done(pull(reference, name, &args[4..])),
         ["create", name, ..] => done(create(name, &args[2..])),
         ["configure", name, "--network", "-"] => {
             if failing("configure") {
@@ -351,35 +355,250 @@ pub fn main(args: Vec<String>) -> ExitCode {
             println!("{}", serde_json::to_string(&rows).unwrap());
             ExitCode::SUCCESS
         }
+        ["disk", rest @ ..] => disk(rest),
         ["exec", name, ..] => exec(name, &args[2..]),
         ["cp", src, dst] => copy(src, dst),
         _ => fail(&format!("the stand-in doesn't know {args:?}")),
     }
 }
 
-/// The images there are, as bottle-runner lists them: those whose disks are all there.
-fn images(state: &State) -> Vec<Image> {
-    let disks = state.value["disks"].as_array().unwrap();
-    disks
-        .iter()
-        .filter_map(|disk| {
-            let kept: Value =
-                serde_json::from_str(disk["labels"]["bottle.image"].as_str()?).unwrap();
-            let mut on = kept["lowers"].as_array().unwrap().clone();
-            on.push(disk["name"].clone());
-            if !on
-                .iter()
-                .all(|d| disks.iter().any(|there| there["name"] == *d))
-            {
-                return None;
-            }
-            let mut image = kept;
-            image["name"] = disk["name"].clone();
-            image["disks"] = json!(on);
-            image["made"] = disk["made"].clone();
-            Some(serde_json::from_value(image).unwrap())
+/// A disk's directory: what's on it, if it's one `disk create` made empty.
+fn disk_directory(name: &str) -> PathBuf {
+    state_path().parent().unwrap().join("disks").join(name)
+}
+
+/// The machine that has disk `name` mounted, if one has, and where.
+fn mounted(state: &State, name: &str) -> Option<(String, String)> {
+    let machines = state.value["machines"].as_object().unwrap();
+    machines.iter().find_map(|(machine, m)| {
+        if m["root"] == name {
+            return Some((machine.clone(), "/".to_string()));
+        }
+        let mut disks = m["volumes"].as_array().into_iter().flatten();
+        let at = disks.find_map(|v| v.as_str()?.split_once(':').filter(|(n, _)| *n == name));
+        at.map(|(_, target)| (machine.clone(), target.to_string()))
+    })
+}
+
+/// `disk rm NAME`, of one, as bottle-runner refuses it: one a machine has, or one with disks on
+/// it.
+fn remove_disk(state: &mut State, name: &str) -> Result<(), String> {
+    if let Some((machine, _)) = mounted(state, name) {
+        return Err(format!(
+            "disk {name} is mounted by machine {machine}: delete that first"
+        ));
+    }
+    if let Some(child) = children(state, name).first() {
+        return Err(format!(
+            "disk {name} is the parent of {child}: delete it first"
+        ));
+    }
+    if built(state, name).is_none() {
+        return Err(format!("no disk {name}"));
+    }
+    let disks = state.value["disks"].as_array_mut().unwrap();
+    disks.retain(|d| d["name"] != name);
+    let _ = fs::remove_dir_all(disk_directory(name));
+    Ok(())
+}
+
+/// The bytes under `dir`.
+fn used(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => used(&e.path()),
+            _ => e.metadata().map_or(0, |m| m.len()),
         })
+        .sum()
+}
+
+/// What's under `dir`, as files' relative paths and contents.
+fn files(dir: &Path, under: &str, into: &mut BTreeMap<String, String>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = format!("{under}{}", entry.file_name().to_string_lossy());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            files(&entry.path(), &format!("{name}/"), into);
+        } else {
+            into.insert(name, fs::read_to_string(entry.path()).unwrap_or_default());
+        }
+    }
+}
+
+/// `disk ...`, as bottle-vm has it.
+fn disk(args: &[&str]) -> ExitCode {
+    let mut state = State::open();
+    let result = match args {
+        ["create", name, "--size", size, rest @ ..] => {
+            let parent = match rest {
+                [] => None,
+                ["--parent", parent] => Some(parent.to_string()),
+                _ => return fail(&format!("the stand-in doesn't know disk {args:?}")),
+            };
+            if parent.is_some() {
+                // A machine's root, on an image's top disk.
+                drop(state);
+                swept();
+                state = State::open();
+            }
+            if built(&state, name).is_some() {
+                Err(format!("there's a disk {name} already"))
+            } else if let Some(parent) = parent.as_deref().filter(|p| built(&state, p).is_none()) {
+                Err(format!("no disk {parent}"))
+            } else {
+                if parent.is_none() {
+                    fs::create_dir_all(disk_directory(name)).unwrap();
+                }
+                keep(
+                    &mut state,
+                    name,
+                    parent,
+                    BTreeMap::new(),
+                    size.parse().unwrap(),
+                );
+                Ok(())
+            }
+        }
+        ["label", name, rest @ ..] => {
+            // `K=V`s set, and `--unset K`s taken away.
+            let disks = state.value["disks"].as_array_mut().unwrap();
+            match disks.iter_mut().find(|d| d["name"] == *name) {
+                None => Err(format!("no disk {name}")),
+                Some(disk) => {
+                    let labels = disk["labels"].as_object_mut().unwrap();
+                    let mut rest = rest.iter();
+                    while let Some(arg) = rest.next() {
+                        if *arg == "--unset" {
+                            labels.remove(*rest.next().unwrap());
+                        } else {
+                            let (k, v) = arg.split_once('=').unwrap();
+                            labels.insert(k.into(), v.into());
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }
+        ["grow", name, "--size", size] => {
+            let size: u64 = size.parse().unwrap();
+            let disks = state.value["disks"].as_array_mut().unwrap();
+            match disks.iter_mut().find(|d| d["name"] == *name) {
+                None => Err(format!("no disk {name}")),
+                Some(v) if v["size_gib"].as_u64().unwrap() > size => {
+                    Err(format!("disk {name} only grows"))
+                }
+                Some(v) => {
+                    v["size_gib"] = size.into();
+                    Ok(())
+                }
+            }
+        }
+        ["rm", names @ ..] if !names.is_empty() => names
+            .iter()
+            .try_for_each(|name| remove_disk(&mut state, name)),
+        ["ls", "--json"] => {
+            // What one `disk create` made empty takes up is what's in its directory; others,
+            // nothing.
+            let mut rows = Vec::new();
+            for disk in state.value["disks"].as_array().unwrap() {
+                let mut row: listing::Disk = serde_json::from_value(disk.clone()).unwrap();
+                row.used = used(&disk_directory(&row.name));
+                (row.machine, row.target) = mounted(&state, &row.name).unzip();
+                rows.push(row);
+            }
+            rows.sort_by(|a, b| a.name.cmp(&b.name));
+            println!("{}", serde_json::to_string(&rows).unwrap());
+            Ok(())
+        }
+        ["send", name] => match built(&state, name) {
+            None => Err(format!("no disk {name}")),
+            Some(v) => {
+                let running = mounted(&state, name)
+                    .is_some_and(|(m, _)| state.value["machines"][&m]["state"] == "running");
+                if running {
+                    Err(format!("disk {name}'s machine is running"))
+                } else {
+                    let mut all = BTreeMap::new();
+                    files(&disk_directory(name), "", &mut all);
+                    let sent = json!({"size_gib": v["size_gib"], "files": all}).to_string();
+                    let sent = match failing("send") {
+                        true => &sent[..sent.len() / 2],
+                        false => &sent,
+                    };
+                    print!("{sent}");
+                    match failing("send") {
+                        true => Err("send failed".into()),
+                        false => Ok(()),
+                    }
+                }
+            }
+        },
+        ["receive", name] => {
+            if built(&state, name).is_some() {
+                Err(format!("there's a disk {name} already"))
+            } else if failing("receive") {
+                Err("receive failed".into())
+            } else {
+                match serde_json::from_str::<Value>(&stdin_text()) {
+                    Err(_) => Err("the stream was cut short".into()),
+                    Ok(got) => {
+                        let dir = disk_directory(name);
+                        for (path, text) in got["files"].as_object().unwrap() {
+                            let file = dir.join(path);
+                            fs::create_dir_all(file.parent().unwrap()).unwrap();
+                            fs::write(file, text.as_str().unwrap()).unwrap();
+                        }
+                        fs::create_dir_all(&dir).unwrap();
+                        let gib = got["size_gib"].as_u64().unwrap();
+                        keep(&mut state, name, None, BTreeMap::new(), gib);
+                        Ok(())
+                    }
+                }
+            }
+        }
+        _ => Err(format!("the stand-in doesn't know disk {args:?}")),
+    };
+    state.save();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+/// Disk `name`.
+fn built<'a>(state: &'a State, name: &str) -> Option<&'a Value> {
+    let disks = state.value["disks"].as_array().unwrap();
+    disks.iter().find(|d| d["name"] == name)
+}
+
+/// The disks on `name`.
+fn children(state: &State, name: &str) -> Vec<String> {
+    let disks = state.value["disks"].as_array().unwrap().iter();
+    disks
+        .filter(|d| d["parent"] == name)
+        .map(|d| d["name"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// The built disks `top` is, and is on, bottom first.
+fn chain(state: &State, top: &str) -> Vec<Value> {
+    let mut chain = Vec::new();
+    let mut at = Some(top.to_string());
+    while let Some(name) = at {
+        chain.insert(0, json!(name));
+        at = built(state, &name).and_then(|d| d["parent"].as_str().map(String::from));
+    }
+    chain
+}
+
+/// What a disk's name says it's for: its words, without the random ones its maker added.
+fn tag_of(name: &str) -> String {
+    name.rsplit_once('-')
+        .map_or(name, |(tag, _)| tag)
+        .to_string()
 }
 
 fn done(result: Result<(), String>) -> ExitCode {
@@ -392,109 +611,102 @@ fn done(result: Result<(), String>) -> ExitCode {
     }
 }
 
-/// With $FAKE_CLI_SWEPT, every image gone, once.
+/// With $FAKE_CLI_SWEPT, every built disk gone, once.
 fn swept() {
     if std::env::var_os("FAKE_CLI_SWEPT").is_some() {
         let mut state = State::open();
         if state.value.get("swept").is_none() {
             state.value["swept"] = json!(true);
-            state.value["disks"] = json!([]);
+            let disks = state.value["disks"].as_array_mut().unwrap();
+            disks.retain(|d| d["labels"].as_object().is_none_or(|l| l.is_empty()));
             state.save();
         }
     }
 }
 
-/// `image rm`: `stale` gone, but for what machines and images that stay are on.
-fn remove(stale: &[String]) -> Result<(), String> {
+/// The `--label`s given, as NAME=VALUE.
+fn labels_of(given: &[(String, String)]) -> Result<BTreeMap<String, String>, String> {
+    let labels = values(given, "--label").into_iter().map(|l| {
+        let (k, v) = l
+            .split_once('=')
+            .ok_or(format!("--label {l}: not NAME=VALUE"))?;
+        Ok((k.to_string(), v.to_string()))
+    });
+    labels.collect()
+}
+
+/// `--size`, which is needed.
+fn size_of(given: &[(String, String)]) -> Result<u64, String> {
+    let size = values(given, "--size").last().copied();
+    let size = size.ok_or("--size GIB is needed: how big the disk can grow")?;
+    size.parse()
+        .map_err(|_| format!("--size {size}: not a number of GiB"))
+}
+
+/// `oci pull REF NAME --size GIB [--label NAME=VALUE]...`: a disk on nothing, with an image's
+/// environment, as bottle-runner's has it. REF is recorded in the state's `pulls`.
+fn pull(reference: &str, name: &str, args: &[String]) -> Result<(), String> {
+    swept();
+    slow("pull");
+    if failing("pull") {
+        return Err(format!("{reference}: pull failed"));
+    }
+    let (given, rest) = options(args, &["--size", "--label"]);
+    if !rest.is_empty() {
+        return Err(format!("unknown options {rest:?}"));
+    }
+    let (gib, mut labels) = (size_of(&given)?, labels_of(&given)?);
     let mut state = State::open();
-    let there = images(&state);
-    let mut kept: Vec<Value> = there
-        .iter()
-        .filter(|i| !stale.contains(&i.name))
-        .flat_map(|i| i.disks.iter().map(|d| json!(d)))
-        .collect();
-    for machine in state.value["machines"].as_object().unwrap().values() {
-        kept.extend(machine["disks"].as_array().unwrap().iter().cloned());
+    if built(&state, name).is_some() {
+        return Err(format!("there's a disk {name} already"));
     }
-    for name in stale {
-        if there.iter().any(|i| i.name == *name) && !kept.contains(&json!(name)) {
-            let disks = state.value["disks"].as_array_mut().unwrap();
-            disks.retain(|d| d["name"] != *name);
-            println!("{name}");
-        }
-    }
+    let env = json!({"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"});
+    labels.insert(bottle_formats::image::OCI_ENV_LABEL.into(), env.to_string());
+    let disk = keep(&mut state, name, None, labels, gib);
+    state.value["pulls"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(reference));
     state.save();
+    println!("{}", serde_json::to_string(&disk).unwrap());
     Ok(())
 }
 
-/// `image build`: the image, or the one there is of the same. Its recipe is recorded with what it's on
-/// by what bottle calls that (`pull`, `from`, or `update`), and what runs in it. What dpkg-query would
-/// say is the state's `says`.
-fn build() -> Result<(), String> {
+/// `build NAME (--parent DISK | --copy DISK) [--size GIB] [--label NAME=VALUE]...`: the disk, its
+/// build recorded with its steps, what it was given, its labels, what it's on by its tag (`from`, or
+/// `update` for a copy), and what runs in it. What dpkg-query would say is the state's `says`.
+fn build(name: &str, args: &[String]) -> Result<(), String> {
     let mut stdin = BufReader::new(std::io::stdin());
-    let (asked, tar) = Build::read(&mut stdin).map_err(|e| e.to_string())?;
+    let (asked, _tar) = Build::read(&mut stdin).map_err(|e| e.to_string())?;
     swept();
     slow("build");
+    let (given, rest) = options(args, &["--parent", "--copy", "--size", "--label"]);
+    if !rest.is_empty() {
+        return Err(format!("unknown options {rest:?}"));
+    }
+    let mut labels = labels_of(&given)?;
     let mut state = State::open();
-    let there = images(&state);
-    let named = |name: &String| {
-        let found = there.iter().find(|i| i.name == *name);
-        found.cloned().ok_or_else(|| format!("no image {name}"))
-    };
-    let recipe = &asked.recipe;
-    let (on, base) = match &recipe.on {
-        On::Pull(reference) => {
-            let labels = BTreeMap::from([("bottle.pulled".to_string(), reference.clone())]);
-            let name = hash(reference.as_bytes());
-            let pulled = there.iter().find(|i| i.name == name).cloned();
-            let pulled = pulled.unwrap_or_else(|| {
-                let image = Image {
-                    disks: vec![name.clone()],
-                    name,
-                    labels,
-                    ..Image::default()
-                };
-                keep(&mut state, &image);
-                image
-            });
-            (json!({"pull": reference}), pulled)
-        }
-        On::Image(name) => (json!({"from": named(name)?.tag}), named(name)?),
-        On::Update(name) => (json!({"update": named(name)?.tag}), named(name)?),
-        On::Nothing => return Err("it's on nothing".into()),
-    };
-    let inputs = json!([recipe, base.name, hash(&tar)]).to_string();
-    let name = hash(inputs.as_bytes());
-    let made = |image: &Image| println!("{}", serde_json::to_string(image).unwrap());
-    if let Some(image) = there.iter().find(|i| i.name == name) {
-        made(image);
-        return Ok(());
+    if built(&state, name).is_some() {
+        return Err(format!("there's a disk {name} already"));
     }
-    let mut image = Image {
-        name: name.clone(),
-        tag: asked.tag.clone(),
-        labels: match base.tag.as_str() {
-            "" => BTreeMap::new(),
-            _ => base.labels.clone(),
-        },
-        entrypoint: recipe.entrypoint.clone().unwrap_or(base.entrypoint),
-        cmd: recipe.cmd.clone().unwrap_or(base.cmd),
-        env: base.env,
-        disks: base.disks,
-        ..Image::default()
+    let (parent, copy) = (values(&given, "--parent"), values(&given, "--copy"));
+    let (how, below) = match (parent.last(), copy.last()) {
+        (Some(parent), None) => ("from", *parent),
+        (None, Some(copy)) => ("update", *copy),
+        _ => return Err("--parent DISK or --copy DISK is needed: what it's made on".into()),
     };
-    if matches!(recipe.on, On::Update(_)) {
-        image.disks.pop();
-    }
-    image.disks.push(name);
-    for step in &recipe.steps {
-        let run = match step {
-            Step::Env { env } => {
-                image.env.extend(env.clone());
-                continue;
-            }
-            Step::Run { run, .. } | Step::Label { run, .. } => run,
-        };
+    let on = built(&state, below).cloned();
+    let on = on.ok_or_else(|| format!("no disk {below}"))?;
+    let (parent, gib) = match how {
+        "update" => (
+            on["parent"].as_str().map(String::from),
+            on["size_gib"].as_u64().unwrap(),
+        ),
+        _ => (Some(below.to_string()), size_of(&given)?),
+    };
+    let given_labels = labels.clone();
+    for step in &asked.steps {
+        let (Step::Run { run, .. } | Step::Label { run, .. }) = step;
         eprintln!("installing with {}", run[0]);
         if failing("build") {
             eprintln!("the image build failed");
@@ -502,45 +714,43 @@ fn build() -> Result<(), String> {
         }
         if let Step::Label { label, .. } = step {
             let says = state.value["says"].as_str().unwrap_or_default();
-            image.labels.insert(label.clone(), says.trim().to_string());
+            labels.insert(label.clone(), says.trim().to_string());
         }
-    }
-    image.labels.extend(recipe.labels.clone());
-    let mut done = json!({
-        "steps": recipe.steps, "given": asked.context, "labels": image.labels,
-        "entrypoint": image.entrypoint, "cmd": image.cmd,
-    });
-    for (what, name) in on.as_object().unwrap() {
-        done[what] = name.clone();
     }
     let network = match &asked.network {
         Network::Policy(policy) => json!(policy),
         _ => Value::Null,
     };
-    let build = json!({"tag": asked.tag, "recipe": done, "network": network});
+    let mut recipe = json!({"steps": asked.steps, "given": asked.context, "labels": given_labels});
+    recipe[how] = json!(tag_of(below));
+    let build = json!({"disk": name, "tag": tag_of(name), "recipe": recipe, "network": network});
     state.value["builds"].as_array_mut().unwrap().push(build);
-    keep(&mut state, &image);
+    let disk = keep(&mut state, name, parent, labels, gib);
     state.save();
-    made(&image);
+    println!("{}", serde_json::to_string(&disk).unwrap());
     Ok(())
 }
 
-/// `image`'s disk, labelled as bottle-runner labels one.
-fn keep(state: &mut State, image: &Image) {
-    let below = &image.disks[..image.disks.len() - 1];
-    let kept = json!({
-        "tag": image.tag, "lowers": below, "env": image.env, "entrypoint": image.entrypoint,
-        "cmd": image.cmd, "labels": image.labels,
-    });
-    let labels = json!({"bottle.image": kept.to_string()});
+/// Disk `name`, on `parent`, kept as built, and listed as bottle-runner lists one.
+fn keep(
+    state: &mut State,
+    name: &str,
+    parent: Option<String>,
+    labels: BTreeMap<String, String>,
+    gib: u64,
+) -> listing::Disk {
     let disks = state.value["disks"].as_array_mut().unwrap();
-    let last = disks.last().and_then(|d| d["made"].as_u64()).unwrap_or(0);
-    disks.push(json!({"name": image.name, "made": last + 1, "labels": labels}));
-}
-
-fn hash(of: &[u8]) -> String {
-    let digest = Sha256::digest(of);
-    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+    let last = disks.iter().filter_map(|d| d["created"].as_u64()).max();
+    let disk = listing::Disk {
+        name: name.into(),
+        parent,
+        labels,
+        created: last.unwrap_or(0) + 1,
+        size_gib: gib,
+        ..listing::Disk::default()
+    };
+    disks.push(serde_json::to_value(&disk).unwrap());
+    disk
 }
 
 /// A machine's directory: its disk, as far as what runs in it goes.
@@ -549,20 +759,23 @@ fn directory(name: &str) -> PathBuf {
 }
 
 fn create(name: &str, options: &[String]) -> Result<(), String> {
-    swept();
     if failing_for("create", name) {
         return Err("create failed".into());
     }
+    // What it runs, after --.
+    let (options, run) = match options.iter().position(|o| o == "--") {
+        Some(at) => (&options[..at], options[at + 1..].to_vec()),
+        None => (options, Vec::new()),
+    };
     let takes = [
-        "--image",
         "--mem",
-        "--storage",
         "--user",
         "--workdir",
         "--label",
         "-v",
         "-e",
         "--network",
+        "--disk",
     ];
     let (given, mut rest) = self::options(options, &takes);
     let nested = rest.iter().any(|o| o == "--nested");
@@ -571,17 +784,34 @@ fn create(name: &str, options: &[String]) -> Result<(), String> {
         return Err(format!("unknown options {rest:?}"));
     }
     let mounts = values(&given, "-v");
-    // As bottle-vm's room_for says it, for a machine with room for $FAKE_CLI_ROOM mounts.
+    let mut volumes = values(&given, "--disk");
+    let root = volumes.iter().position(|v| v.ends_with(":/"));
+    let root = root.ok_or("a machine needs a disk at /: --disk DISK:/")?;
+    let root = volumes.remove(root).trim_end_matches(":/").to_string();
+    // As bottle-vm's room_for says it, for a machine with room for $FAKE_CLI_ROOM mounts and volumes.
     let room = std::env::var("FAKE_CLI_ROOM").ok();
     if let Some(room) = room.and_then(|n| n.parse::<usize>().ok())
-        && mounts.len() > room
+        && mounts.len() + volumes.len() > room
     {
         return Err(format!(
-            "{} mount(s) and 3 disk(s) make 20 devices, and a VM here has room for 19: {} \
+            "{} mount(s) and {} disk(s) make 20 devices, and a VM here has room for 19: {} \
              fewer mounts or disks",
             mounts.len(),
-            mounts.len() - room
+            3 + volumes.len(),
+            mounts.len() + volumes.len() - room
         ));
+    }
+    {
+        let state = State::open();
+        for volume in &volumes {
+            let (volume, _) = volume.split_once(':').ok_or("--disk NAME:TARGET")?;
+            if built(&state, volume).is_none() {
+                return Err(format!("no disk {volume}"));
+            }
+            if let Some((machine, _)) = mounted(&state, volume) {
+                return Err(format!("disk {volume} is machine {machine}'s"));
+            }
+        }
     }
     let network = if values(&given, "--network") == ["-"] {
         serde_json::from_str::<Policy>(&stdin_text()).map_err(|e| e.to_string())?
@@ -595,19 +825,22 @@ fn create(name: &str, options: &[String]) -> Result<(), String> {
         split.map(|(k, v)| (k.into(), v.into())).collect()
     };
     let mut state = State::open();
-    let asked = one("--image").unwrap_or_default();
-    let image = images(&state).into_iter().find(|i| i.name == asked);
-    let image = image.ok_or_else(|| format!("no image {asked}"))?;
     if state.machine(name).is_some() {
         return Err(format!("there's a machine {name} already"));
     }
-    let mut env = image.env.clone();
-    env.extend(pairs("-e"));
+    // Its root, made on the image's top disk, which outlives it, as bottle-runner's does.
+    let Some(made) = built(&state, &root).cloned() else {
+        return Err(format!("no disk {root}"));
+    };
+    let on = made["parent"]
+        .as_str()
+        .map_or_else(Vec::new, |top| chain(&state, top));
     state.value["machines"][name] = json!({
-        "state": "created", "disks": image.disks, "run": image.run(), "mem": one("--mem"),
-        "storage": one("--storage"), "user": one("--user"), "workdir": one("--workdir"),
-        "labels": pairs("--label"), "mounts": mounts, "env": env, "network": network, "started": 0,
-        "sessions": {}, "exited": [], "nested": nested,
+        "state": "created", "root": root, "disks": on, "run": run, "mem": one("--mem"),
+        "storage": made["size_gib"].to_string(), "user": one("--user"),
+        "workdir": one("--workdir"), "labels": pairs("--label"), "mounts": mounts,
+        "env": pairs("-e"), "network": network, "started": 0, "sessions": {}, "exited": [],
+        "nested": nested, "volumes": volumes,
     });
     state.save();
     // Its home, as an image gives it.
@@ -644,6 +877,21 @@ impl Paths {
                     .map(|(source, target)| (target.to_string(), source.to_string()))
             })
             .collect();
+        // Its volumes, as mounts are.
+        mounts.extend(
+            machine["volumes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|v| v.split_once(':'))
+                .map(|(volume, target)| {
+                    (
+                        target.to_string(),
+                        disk_directory(volume).display().to_string(),
+                    )
+                }),
+        );
         // Its repos: a thread's, and wherever else a mount's objects say one is (/mnt/objects/PATH
         // is the repo at PATH).
         let mut repos: Vec<String> = GUEST_REPOS.iter().map(|r| r.to_string()).collect();

@@ -212,14 +212,18 @@ impl Runner {
     /// Every machine there, by name: its state. A runner is given LIST_TIMEOUT seconds to answer,
     /// not the usual: a list doesn't wait long for one that's off.
     pub fn states(&self) -> Result<BTreeMap<String, State>, String> {
-        let cli = match &self.cli {
+        machines::states(&self.briefly())
+    }
+
+    /// How it's asked for a list: given LIST_TIMEOUT seconds to answer.
+    fn briefly(&self) -> Cli {
+        match &self.cli {
             Cli::Local => Cli::Local,
             Cli::Runner { name, .. } => Cli::Runner {
                 name: name.clone(),
                 connect_timeout: Some(LIST_TIMEOUT),
             },
-        };
-        machines::states(&cli)
+        }
     }
 
     pub fn exec(
@@ -251,8 +255,45 @@ impl Runner {
         machines::exec(machine, argv, &how, None, &self.cli)
     }
 
-    pub fn exec_command(&self, machine: &str, argv: &[String], how: &Exec) -> Vec<String> {
+    pub fn exec_command(
+        &self,
+        machine: &str,
+        argv: &[String],
+        how: &Exec,
+    ) -> Result<std::process::Command, String> {
         machines::exec_command(machine, argv, how, &self.cli)
+    }
+
+    /// Its disks, by name; asked briefly, as states is.
+    pub fn disks(&self) -> Result<BTreeMap<String, bottle_formats::listing::Disk>, String> {
+        machines::disks(&self.briefly())
+    }
+
+    pub fn create_disk(&self, name: &str, gib: u64) -> Result<(), String> {
+        machines::create_disk(name, gib, None, &self.cli)
+    }
+
+    pub fn grow_disk(&self, name: &str, gib: u64) -> Result<(), String> {
+        machines::grow_disk(name, gib, &self.cli)
+    }
+
+    pub fn remove_disk(&self, name: &str) -> Result<(), String> {
+        machines::remove_disk(name, &self.cli)
+    }
+
+    /// Copies its disk `name` to runner `to`, which then has it too.
+    pub fn copy_disk(&self, name: &str, to: &Runner) -> Result<(), String> {
+        machines::copy_disk(name, &self.cli, &to.cli)
+    }
+
+    /// Whether it's off: detached, or not answering, as `ls` asks it (which any bottle-runner
+    /// answers, an older one too). This machine never is.
+    pub fn is_off(&self) -> bool {
+        if self.name == LOCAL {
+            return false;
+        }
+        registered().is_ok_and(|r| r.get(&self.name).copied().unwrap_or(false))
+            || self.states().is_err()
     }
 
     pub fn mount(&self, repo: &Repo, target: &str) -> Result<Mount, String> {
@@ -320,26 +361,13 @@ mod tests {
     #[test]
     fn a_runners_machines_are_its_own_by_their_names_there_routed_to_sockets_forwarded_here() {
         let env = tempdir::isolated();
-        tempdir::set(&env, "BOTTLE_CLI", "/opt/bottle");
         std::fs::write(
             env.home().join("runners.json"),
             r#"{"version": 1, "runners": {"box": {"ssh": "box", "home": "/home/me"}}}"#,
         )
         .unwrap();
         let boxed = get("box").unwrap();
-        assert_eq!(
-            boxed.cli.command(&["ls".into(), "--json".into()]),
-            ["/opt/bottle", "on", "box", "ls", "--json"]
-        );
-        let how = Exec {
-            user: Some("genie"),
-            tty: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            boxed.exec_command("m", &["bash".into(), "-l".into()], &how)[1..6],
-            ["on", "box", "exec", "m", "-t"]
-        );
+        assert_eq!(boxed.cli, Cli::runner("box"));
         let key = controller_key();
         let there = boxed.services_sockets().unwrap();
         let here = daemon::services_sockets();
@@ -359,7 +387,6 @@ mod tests {
             )),
             "{forwards:?}"
         );
-        tempdir::set(&env, "BOTTLE_CLI", "");
     }
 
     #[test]

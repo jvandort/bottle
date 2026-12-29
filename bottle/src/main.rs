@@ -4,7 +4,6 @@
 //!
 //! Beside the commands a person types (`bottle --help`), it's its own helper, as bottle runs it:
 //!
-//!     bottle on [--connect-timeout SECONDS] NAME COMMAND [ARG]...   (bottle-runner on a runner)
 //!     bottle serve --control PATH --service NAME=PATH... [--restore]   (bottle serve itself)
 //!     bottle ssh-relay WHAT COMMAND...   (an ssh connection bottle serve took)
 //!     bottle hook pre-receive|post-receive   (git's, for a push bottle serve takes)
@@ -69,7 +68,6 @@ fn main() -> ExitCode {
     let all: Vec<String> = env::args().collect();
     let mut args = all.iter().skip(1).cloned();
     match all.get(1).map(String::as_str) {
-        Some("on") => runner::on(args.by_ref().skip(1)),
         // bottle serve itself, as bottle starts it; `serve start|stop` are bottle's commands.
         Some("serve")
             if !matches!(

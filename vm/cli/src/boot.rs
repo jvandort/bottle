@@ -1,15 +1,16 @@
 //! `bottle-vm boot`: boots a bottle's VM on libkrun, in this process, until the VM ends; the
 //! guest's console is this process's output.
 //!
-//!     bottle-vm boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] [--size GIB]
+//!     bottle-vm boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB]
 //!                     [--hostname NAME] [--console FILE] [--env NAME=VALUE]...
-//!                     [--mount SOURCE:TARGET]...
+//!                     [--mount SOURCE:TARGET]... [--mounted FILE:TARGET]...
 //!                     [--network FILE | --net-direct] [--ca NAME] [--nested]
 //!
 //! DISKs are the disks under the bottle's own, bottom first; UPPER is its
-//! own, read-write, made (--size GIB, sparse) if it isn't there. SOCKET is where the agent is
+//! own, read-write. SOCKET is where the agent is
 //! reached, for `bottle-vm exec`. Everything run in it gets --env's variables; each --mount is a
-//! host directory, read-only at TARGET (virtio-fs). With --network, the bottle has a network,
+//! host directory, read-only at TARGET (virtio-fs); each --mounted a disk, read-write, which
+//! the agent mounts at TARGET, with `discard`, so what's deleted in it is given back here. With --network, the bottle has a network,
 //! every connection it makes decided by FILE's policy (see bottle-net's policy): cached
 //! hosts answered here and routed ones given to their services, their TLS with NAME's caching CA
 //! (see bottle-net's ca), NAME being who a service is told they're from; its certificate
@@ -47,9 +48,9 @@ use ::krun::{
 use crate::FAILED;
 use crate::libkrun as krun;
 
-pub const USAGE: &str = "boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] [--size GIB] \
+pub const USAGE: &str = "boot SOCKET UPPER [DISK]... [--cpus N] [--mem MIB] \
                          [--hostname NAME] [--console FILE] [--env NAME=VALUE]... \
-                         [--mount SOURCE:TARGET]... \
+                         [--mount SOURCE:TARGET]... [--mounted FILE:TARGET]... \
                          [--network FILE | --net-direct] \
                          [--ca NAME] [--run JSON] [--nested]";
 
@@ -110,12 +111,13 @@ struct Args {
     disks: Vec<PathBuf>,
     cpus: u8,
     mem_mib: u32,
-    size_gib: u64,
     hostname: Option<String>,
     console: Option<PathBuf>,
     env: Vec<(String, String)>,
     /// Host directories, in the bottle at their targets: read-only, unless writable.
     mounts: Vec<(PathBuf, String, bool)>,
+    /// Disks mounted in it, each at its target, read-write.
+    mounted: Vec<(PathBuf, String)>,
     net: Net,
     /// Whose caching CA a cached or routed host's TLS is answered with, and who a service is told
     /// its connections are from.
@@ -173,9 +175,9 @@ fn number<T: std::str::FromStr>(flag: &str, v: String) -> Result<T, String> {
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut positional = Vec::new();
-    let (mut cpus, mut mem_mib, mut size_gib) = (2, 2048, 64);
+    let (mut cpus, mut mem_mib) = (2, 2048);
     let (mut hostname, mut console) = (None, None);
-    let (mut env, mut mounts) = (Vec::new(), Vec::new());
+    let (mut env, mut mounts, mut mounted) = (Vec::new(), Vec::new(), Vec::new());
     let mut net = Net::None;
     let mut ca = None;
     let mut run = None;
@@ -190,7 +192,6 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--cpus" => cpus = number("--cpus", value("--cpus")?)?,
             "--mem" => mem_mib = number("--mem", value("--mem")?)?,
-            "--size" => size_gib = number("--size", value("--size")?)?,
             "--hostname" => hostname = Some(value("--hostname")?),
             "--console" => console = Some(value("--console")?.into()),
             "--ca" => ca = Some(value("--ca")?),
@@ -219,6 +220,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
                     .ok_or(format!("--mount {given}: not SOURCE:TARGET[:rw]"))?;
                 mounts.push((source.into(), target.into(), writable));
             }
+            "--mounted" => {
+                let given = value("--mounted")?;
+                let (source, target) = given
+                    .rsplit_once(':')
+                    .ok_or(format!("--mounted {given}: not FILE:TARGET"))?;
+                mounted.push((source.into(), target.into()));
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             _ => positional.push(PathBuf::from(arg)),
         }
@@ -232,11 +240,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         disks: positional.collect(),
         cpus,
         mem_mib,
-        size_gib,
         hostname,
         console,
         env,
         mounts,
+        mounted,
         net,
         ca,
         run,
@@ -294,12 +302,9 @@ fn source_of(source: &Path, upper: &Path) -> io::Result<PathBuf> {
 }
 
 fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
-    room_for(args.mounts.len(), args.disks.len())?;
+    room_for(args.mounts.len(), args.disks.len() + args.mounted.len())?;
     let agent = guest_agent()?;
     let kernel = kernel()?;
-    let mke2fs = crate::mke2fs()?;
-    bottle_disk::mke2fs::empty(&mke2fs, &args.upper, args.size_gib << 30)
-        .map_err(|e| io::Error::other(format!("making {}: {e}", args.upper.display())))?;
 
     let path = |p: &Path| -> io::Result<PathBuf> {
         fs::canonicalize(p).map_err(|e| io::Error::other(format!("{}: {e}", p.display())))
@@ -370,6 +375,12 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
         }),
         run: args.run.clone(),
         files: vec![],
+        mounted: (0..args.mounted.len())
+            .map(|i| init::MountedDisk {
+                source: format!("v{i}"),
+                target: args.mounted[i].1.clone(),
+            })
+            .collect(),
     };
     // Its caching CA's certificate, where the image trusts it from as it starts (CA_CERTIFICATE).
     if let (Net::Policy(path), Some(name)) = (&args.net, &args.ca)
@@ -479,6 +490,12 @@ fn boot(args: &Args) -> io::Result<std::convert::Infallible> {
         BlockDevice::new("rw", &upper, DiskFormat::Raw)
             .map_err(krun::error("adding the bottle's disk"))?,
     );
+    for (i, (disk, _)) in args.mounted.iter().enumerate() {
+        devices.add(
+            BlockDevice::new(&format!("v{i}"), &path(disk)?, DiskFormat::Raw)
+                .map_err(krun::error("adding a mounted disk"))?,
+        );
+    }
     let payload = match kernel {
         Some(kernel) => Payload::load_external(&kernel, KERNEL_FORMAT, None, &cmdline())
             .map_err(krun::error("loading the kernel"))?,
@@ -637,16 +654,14 @@ mod tests {
 
     #[test]
     fn parses_positionals_and_options_in_any_order() {
-        let a = args(
-            "/s --cpus 4 /rw /d0 --mem 4096 /d1 --hostname b --size 8 --env A=b=c --mount /h/x:/x",
-        )
-        .unwrap();
+        let a = args("/s --cpus 4 /rw /d0 --mem 4096 /d1 --hostname b --env A=b=c --mount /h/x:/x")
+            .unwrap();
         assert_eq!(a.env, [("A".to_string(), "b=c".to_string())]);
         assert_eq!(a.mounts, [(PathBuf::from("/h/x"), "/x".to_string(), false)]);
         assert_eq!(a.socket, PathBuf::from("/s"));
         assert_eq!(a.upper, PathBuf::from("/rw"));
         assert_eq!(a.disks, [PathBuf::from("/d0"), PathBuf::from("/d1")]);
-        assert_eq!((a.cpus, a.mem_mib, a.size_gib), (4, 4096, 8));
+        assert_eq!((a.cpus, a.mem_mib), (4, 4096));
         assert_eq!(a.hostname.as_deref(), Some("b"));
         assert_eq!(a.console, None);
         assert!(!a.nested);

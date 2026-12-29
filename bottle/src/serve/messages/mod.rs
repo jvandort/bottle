@@ -21,7 +21,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -305,13 +305,13 @@ pub fn deliver(
     let reply_to = address(&sender.name, &recipient.name)
         .map_err(|e| (502, "Bad Gateway", format!("couldn't deliver to {to}: {e}")))?;
     let timeout = DELIVERY_TIMEOUT.to_string();
-    let command = exec_command(
+    let mut command = exec_command(
         &recipient,
         &[BOTTLE_EVENT, "send", "-t", &timeout, "-f", &reply_to],
         "genie",
-    );
-    let child = Command::new(&command[0])
-        .args(&command[1..])
+    )
+    .map_err(|e| (502, "Bad Gateway", format!("couldn't deliver to {to}: {e}")))?;
+    let child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

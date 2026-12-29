@@ -63,7 +63,7 @@ fn run() -> ExitCode {
             }
         };
     }
-    let mut upper = None;
+    let mut disks = None;
     if args.first().map(String::as_str) == Some("init") {
         args.remove(0);
         let stack = match init::parse(&mut args) {
@@ -74,7 +74,7 @@ fn run() -> ExitCode {
             }
         };
         match init::stack(&stack) {
-            Ok(disk) => upper = Some(disk),
+            Ok(stacked) => disks = Some(stacked),
             Err(e) => {
                 bottle_agent::say!("bottle-agent init: {e}");
                 return ExitCode::FAILURE;
@@ -110,7 +110,7 @@ fn run() -> ExitCode {
     if !rustix::process::getpid().is_init() {
         let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
     }
-    match bottle_agent::serve(listener, Reaper::start(), upper) {
+    match bottle_agent::serve(listener, Reaper::start(), disks) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             bottle_agent::say!("bottle-agent: {e}");

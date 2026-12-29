@@ -1,6 +1,7 @@
 //! A thread's record: its configuration (Thread, Settings), kept in its slot (see store.rs) with
 //! its snapshot while it has one, and found again by name.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,22 +18,55 @@ use crate::store::{self, Content};
 const RECORD: &str = "thread.json";
 
 /// What a thread has that the repo's settings don't, or a sidecar has that a new one doesn't (its
-/// base): features it adds or changes the options of (by name: one can't be taken away), and its
-/// own memory, disk, runner and nested virtualization. What it doesn't say, it has as its base has
+/// base): features it adds or changes the options of (by name: one can't be taken away), disks it
+/// adds or changes the size of (by path: the same, and its root's too), and its own memory, runner
+/// and nested virtualization. What it doesn't say, it has as its base has
 /// it, as that is when a bottle's made.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "WrittenSettings")]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<String>,
     /// Whether it has nested virtualization, to run VMs of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested: Option<bool>,
+    /// Its disks' sizes, by path, `/` its root's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub disks: BTreeMap<String, String>,
+}
+
+/// Settings as they're written: as Settings are, or as they were before disks were one thing, its
+/// root's size `disk`.
+#[derive(Deserialize)]
+struct WrittenSettings {
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    memory: Option<String>,
+    #[serde(default)]
+    disk: Option<String>,
+    #[serde(default)]
+    runner: Option<String>,
+    #[serde(default)]
+    nested: Option<bool>,
+    #[serde(default)]
+    disks: BTreeMap<String, String>,
+}
+
+impl From<WrittenSettings> for Settings {
+    fn from(written: WrittenSettings) -> Settings {
+        Settings {
+            features: written.features,
+            memory: written.memory,
+            runner: written.runner,
+            nested: written.nested,
+            disks: crate::specs::disks_of(written.disk, written.disks),
+        }
+    }
 }
 
 impl Settings {
@@ -43,12 +77,10 @@ impl Settings {
         if let Some(memory) = &self.memory {
             spec.memory = memory.clone();
         }
-        if let Some(disk) = &self.disk {
-            spec.disk = Some(disk.clone());
-        }
         if let Some(nested) = self.nested {
             spec.nested = nested;
         }
+        spec.disks.extend(self.disks.clone());
         spec
     }
 
@@ -491,5 +523,28 @@ mod tests {
             )
         );
         assert_eq!(Settings::default().over(&base), base);
+        // A thread's own root, as any disk of its own, goes over the repo's.
+        let settings = Settings {
+            disks: BTreeMap::from([("/".into(), "80G".into()), ("/data".into(), "5G".into())]),
+            ..Settings::default()
+        };
+        assert_eq!(
+            settings.over(&base).disks,
+            BTreeMap::from([("/".into(), "80G".into()), ("/data".into(), "5G".into())])
+        );
+    }
+
+    #[test]
+    fn settings_from_before_disks_were_one_thing_say_them_in_disks() {
+        let old = json!({"memory": "4G", "disk": "50G", "disks": {"/data": "5G"}});
+        let settings: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            settings.disks,
+            BTreeMap::from([("/".into(), "50G".into()), ("/data".into(), "5G".into())])
+        );
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            json!({"memory": "4G", "disks": {"/": "50G", "/data": "5G"}})
+        );
     }
 }

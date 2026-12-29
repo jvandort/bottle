@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "bottle", "bottle/image", "bottle/runner", "bottle/standin", "curate"]
+members = ["vm/agent-proto", "vm/agent", "vm/agent-client", "vm/net", "vm/cli", "vm/disk", "vm/formats", "bottle", "bottle/build", "bottle/oci", "bottle/runner", "bottle/standin", "curate"]
 # xtask, a workspace of its own: it makes .libkrun, which loading this one takes (see
 # xtask/src/libkrun.rs). .libkrun's crates are libkrun's, not this workspace's (their tests and
 # dev-dependencies too), though they're in its directory.
@@ -16,7 +16,8 @@ bottle-agent-client = { path = "vm/agent-client" }
 bottle-agent-proto = { path = "vm/agent-proto" }
 bottle-disk = { path = "vm/disk" }
 bottle-formats = { path = "vm/formats" }
-bottle-image = { path = "bottle/image" }
+bottle-build = { path = "bottle/build" }
+bottle-oci = { path = "bottle/oci" }
 bottle-net = { path = "vm/net" }
 bottle-vm = { path = "vm/cli" }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

@@ -8,6 +8,7 @@
 
 mod harness;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -17,7 +18,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bottle_formats::image::{Build, Context, Image, Network, On, Recipe, Step};
+use bottle_formats::image::{Build, Context, Network, Step};
+use bottle_formats::listing::Disk;
 use bottle_formats::pack::pack;
 use bottle_formats::policy::Policy;
 use serde_json::{Value, json};
@@ -115,8 +117,11 @@ struct Contract {
 
 impl Contract {
     /// bottle-runner with `args`, its stdout; its own message, if it fails.
+    /// bottle-runner's `args`, a machine's command under `vm`, as bottle runs them.
     fn run(&self, args: &[&str], input: &str) -> Result<String, String> {
+        let machine = !matches!(args.first(), Some(&("disk" | "build" | "oci" | "vm")));
         let mut child = Command::new(&self.cli)
+            .args(machine.then_some("vm"))
             .args(args)
             .env("BOTTLE_VM_HOME", &self.home)
             .stdin(Stdio::piped())
@@ -160,10 +165,11 @@ impl Contract {
         serde_json::from_value(policy).unwrap()
     }
 
-    /// `build` done, what its steps say on stderr. Its stdin is open till it's done, as bottle has it.
-    fn build(&self, build: &Build, tar: &[u8]) -> Image {
+    /// Disk `name`, made on `parent` by `build`, what its steps say on stderr. Its stdin is open
+    /// till it's done, as bottle has it.
+    fn build(&self, name: &str, parent: &str, build: &Build, tar: &[u8]) -> Disk {
         let mut child = Command::new(&self.cli)
-            .args(["image", "build"])
+            .args(["build", name, "--parent", parent, "--size", "64"])
             .env("BOTTLE_VM_HOME", &self.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -171,29 +177,39 @@ impl Contract {
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
         build.write(tar, &mut stdin).unwrap();
-        let mut image = String::new();
+        let mut disk = String::new();
         let mut stdout = child.stdout.take().unwrap();
-        stdout.read_to_string(&mut image).unwrap();
+        stdout.read_to_string(&mut disk).unwrap();
         drop(stdin);
         assert!(child.wait().unwrap().success());
-        serde_json::from_str(&image).unwrap()
+        serde_json::from_str(&disk).unwrap()
     }
 
+    /// A machine on `image` (its top disk), as bottle makes one: its root a disk of its own on that,
+    /// with the image's environment (`oci.env`, where it was pulled) under `env`. Disks `disks` too,
+    /// each at its path.
     fn create(
         &self,
         name: &str,
-        image: &Image,
+        image: &str,
         mounts: &[(&Path, &str)],
         env: &[(&str, &str)],
         cpus: u64,
+        disks: &[(&str, &str)],
     ) {
+        self.ok(&["disk", "create", name, "--size", "64", "--parent", image]);
         let mut args = vec!["create".to_string(), name.into()];
-        args.extend(["--image".into(), image.name.clone()]);
+        args.extend(["--disk".into(), format!("{name}:/")]);
+        for (disk, path) in disks {
+            args.extend(["--disk".into(), format!("{disk}:{path}")]);
+        }
         args.extend(["--cpus".into(), cpus.to_string()]);
         for (source, target) in mounts {
             args.extend(["-v".into(), format!("{}:{target}:ro", source.display())]);
         }
-        for (key, value) in env {
+        let mut all = self.env_of(image);
+        all.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        for (key, value) in all {
             args.extend(["-e".into(), format!("{key}={value}")]);
         }
         args.extend(["--network".into(), "-".into()]);
@@ -201,6 +217,24 @@ impl Contract {
         let network = serde_json::to_string(&self.network()).unwrap();
         self.run(&args, &network)
             .unwrap_or_else(|e| panic!("bottle-runner {args:?}: {e}"));
+    }
+
+    /// The environment of a machine on `image`: the pulled disk's under it, as its label has it.
+    fn env_of(&self, image: &str) -> BTreeMap<String, String> {
+        let disks: Vec<Disk> = serde_json::from_str(&self.ok(&["disk", "ls", "--json"])).unwrap();
+        let mut at = Some(image.to_string());
+        while let Some(disk) = at.and_then(|n| disks.iter().find(|d| d.name == n)) {
+            if let Some(env) = disk.labels.get("oci.env") {
+                return serde_json::from_str(env).unwrap();
+            }
+            at = disk.parent.clone();
+        }
+        BTreeMap::new()
+    }
+
+    /// `reference` pulled onto disk `name`.
+    fn pull(&self, reference: &str, name: &str) {
+        self.ok(&["oci", "pull", reference, name, "--size", "64"]);
     }
 
     fn state(&self, name: &str) -> Option<String> {
@@ -216,10 +250,12 @@ impl Contract {
         }
     }
 
+    /// Deletes machine `name`, and its root, as bottle does.
     fn delete(&self, name: &str) {
         if self.state(name).is_some() {
             let _ = self.run(&["delete", name, "-f"], "");
         }
+        let _ = self.run(&["disk", "rm", name], "");
     }
 
     fn exec_args(
@@ -230,7 +266,7 @@ impl Contract {
         env: &[(&str, &str)],
         tty: bool,
     ) -> Vec<String> {
-        let mut args = vec!["exec".to_string(), name.into()];
+        let mut args = vec!["vm".to_string(), "exec".to_string(), name.into()];
         if tty {
             args.push("-t".into());
         }
@@ -330,6 +366,7 @@ impl Contract {
 impl Drop for Contract {
     fn drop(&mut self) {
         self.delete(&format!("{}-built", self.machine));
+        self.delete(&format!("{}-mounted", self.machine));
         self.delete(&self.machine);
         let _ = fs::remove_dir_all(&self.work);
     }
@@ -360,17 +397,15 @@ fn bottle_runner_does_what_bottle_relies_on() {
         machine: format!("contract-{unique}"),
         flows,
     };
-    let alpine = Recipe {
-        on: On::Pull("alpine".into()),
-        ..Recipe::default()
-    };
-    let alpine = build(&c, alpine, None);
+    let alpine = format!("{}-alpine", c.machine);
+    c.pull("alpine", &alpine);
     c.create(
         &c.machine,
         &alpine,
         &[(&work.join("ro"), "/mnt/ro")],
         &[("STANDIN", STANDIN)],
         2,
+        &[],
     );
     c.ok(&["start", &c.machine]);
     c.exec(
@@ -386,7 +421,7 @@ fn bottle_runner_does_what_bottle_relies_on() {
     )
     .unwrap();
 
-    a_built_image_boots(&c);
+    a_built_disk_boots(&c, &alpine);
     decided_egress(&c);
     exec(&c);
     bytes(&c);
@@ -394,26 +429,13 @@ fn bottle_runner_does_what_bottle_relies_on() {
     tty(&c);
     a_read_only_mount(&c);
     stop_and_start_keep_the_disk(&c);
+    a_mounted_disk(&c, &alpine);
 }
 
-/// `recipe` built, by bottle-runner, its steps given what's in `context`.
-fn build(c: &Contract, recipe: Recipe, context: Option<&Path>) -> Image {
-    let tar = context.map_or(Vec::new(), |dir| pack(dir).unwrap());
-    let build = Build {
-        tag: "probe".into(),
-        recipe,
-        context: context.map(|_| Context {
-            target: MOUNT.into(),
-            bytes: tar.len() as u64,
-        }),
-        network: Network::Policy(serde_json::from_str(r#"{"cache": []}"#).unwrap()),
-    };
-    c.build(&build, &tar)
-}
-
-/// bottle has bottle-runner build images (builds.rs): a recipe's steps on a registry's image,
-/// in a directory they're given, connections decided. Then a machine boots on the disks it made.
-fn a_built_image_boots(c: &Contract) {
+/// bottle has bottle-runner build disks (builds.rs): steps on a registry's image, pulled, in a
+/// directory they're given, connections decided, each with the environment bottle gives it. Then a
+/// machine boots on the disk it made.
+fn a_built_disk_boots(c: &Contract, alpine: &str) {
     let context = c.work.join("probe");
     fs::create_dir_all(&context).unwrap();
     fs::write(
@@ -422,24 +444,38 @@ fn a_built_image_boots(c: &Contract) {
     )
     .unwrap();
     fs::write(context.join("message"), "built by bottle-runner\n").unwrap();
-    let recipe = Recipe {
-        on: On::Pull("alpine".into()),
-        steps: vec![
-            Step::Env {
-                env: [("PROBE".into(), "set by the recipe".into())].into(),
-            },
-            Step::Run {
-                run: vec!["/bin/sh".into(), "./install.sh".into()],
-                env: Default::default(),
-                cwd: Some(MOUNT.into()),
-            },
-        ],
-        ..Recipe::default()
+    let mut env = c.env_of(alpine);
+    env.insert("PROBE".into(), "given by bottle".into());
+    let steps = vec![
+        Step::Run {
+            run: vec!["/bin/sh".into(), "./install.sh".into()],
+            env: env.clone(),
+            cwd: Some(MOUNT.into()),
+        },
+        Step::Label {
+            label: "probe".into(),
+            run: vec!["sh".into(), "-c".into(), "echo $PROBE; cat /hello".into()],
+            env,
+        },
+    ];
+    let tar = pack(&context).unwrap();
+    let build = Build {
+        steps,
+        context: Some(Context {
+            target: MOUNT.into(),
+            bytes: tar.len() as u64,
+        }),
+        network: Network::Policy(serde_json::from_str(r#"{"cache": []}"#).unwrap()),
     };
-    let built = build(c, recipe, Some(&context));
-    assert_eq!(built.env["PROBE"], "set by the recipe");
+    let probe = format!("{}-probe", c.machine);
+    let built = c.build(&probe, alpine, &build, &tar);
+    assert_eq!(built.parent.as_deref(), Some(alpine));
+    assert_eq!(
+        built.labels["probe"],
+        "given by bottle\nbuilt by bottle-runner"
+    );
     let name = format!("{}-built", c.machine);
-    c.create(&name, &built, &[], &[], 1);
+    c.create(&name, &probe, &[], &[], 1, &[]);
     c.ok(&["start", &name]);
     let said = c.exec(&name, &["cat", "/hello"], None, None, &[]).unwrap();
     assert_eq!(said, "built by bottle-runner\n");
@@ -744,4 +780,72 @@ fn stop_and_start_keep_the_disk(c: &Contract) {
             .unwrap(),
         "still here\n"
     );
+}
+
+/// What a file here takes up, not its length.
+fn used(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).unwrap().blocks() * 512
+}
+
+/// Waits until `done`, for as long as discard reasonably takes to reach the host.
+fn soon(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// A disk mounted in a machine of its own: mounted, as the machine's root is, with discard, so
+/// what's deleted on either is given back here, and grown as it's mounted. Sending and receiving
+/// one, and who owns it, are bottle-vm's tests' (machine.rs), as they're the same on any VM.
+fn a_mounted_disk(c: &Contract, image: &str) {
+    let name = format!("{}-mounted", c.machine);
+    let volume = format!("{}-v", c.machine);
+    let image_file = c.home.join("disks").join(format!("{volume}.ext4"));
+    let disk = c.home.join("disks").join(format!("{name}.ext4"));
+    c.ok(&["disk", "create", &volume, "--size", "1"]);
+    c.create(&name, image, &[], &[], 1, &[(&volume, "/data")]);
+    c.ok(&["start", &name]);
+    let sh = |script: &str| {
+        c.exec(&name, &["sh", "-c", script], Some("root"), None, &[])
+            .unwrap_or_else(|e| panic!("{script}: {e}"))
+    };
+    let mounts = sh("cat /proc/mounts");
+    let data = mounts
+        .lines()
+        .find(|l| l.contains(" /data "))
+        .unwrap_or_else(|| panic!("{mounts}"));
+    assert!(data.contains("discard"), "{mounts}");
+    // Both disks give back what's deleted on them.
+    for (dir, file) in [("/data", &image_file), ("/root", &disk)] {
+        let before = used(file);
+        sh(&format!(
+            "head -c 200000000 /dev/urandom > {dir}/big && sync"
+        ));
+        assert!(
+            used(file) > before + (150 << 20),
+            "{dir}: {} after {before}",
+            used(file)
+        );
+        sh(&format!("rm {dir}/big && sync"));
+        soon(
+            &format!("{dir}'s disk given back what was deleted on it"),
+            || used(file) < before + (50 << 20),
+        );
+    }
+    sh("echo kept > /data/kept");
+    c.ok(&["stop", &name]);
+    // Grown as it's next mounted.
+    c.ok(&["disk", "grow", &volume, "--size", "2"]);
+    c.ok(&["start", &name]);
+    let size: u64 = sh("df -k /data | tail -1 | awk '{print $2}'")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(size > 1800 * 1024, "{size} KiB");
+    assert_eq!(sh("cat /data/kept"), "kept\n");
+    c.delete(&name);
+    c.ok(&["disk", "rm", &volume]);
 }

@@ -1,8 +1,9 @@
 //! bottle-vm's machines: bottles' VMs, kept: made once, started and stopped any number of times,
 //! their disks kept between. By name, each command's first argument:
 //!
-//!     bottle-vm create NAME [--disk DISK]... [--cpus N] [--mem MIB] [--storage GIB]
-//!                       [-v SOURCE:TARGET[:ro|:rw]]... [-e NAME=VALUE]... [--user USER]
+//!     bottle-vm create NAME --disk DISK:/ [--disk DISK:TARGET]... [--cpus N] [--mem MIB]
+//!                       [-v SOURCE:TARGET[:ro|:rw]]...
+//!                       [-e NAME=VALUE]... [--user USER]
 //!                       [--workdir DIR] [--label NAME=VALUE]...
 //!                       [--network FILE|-] [--nested] [-- COMMAND [ARG]...]
 //!     bottle-vm start NAME [--net-direct]
@@ -15,11 +16,14 @@
 //!     bottle-vm ls [--json]
 //!     bottle-vm info --json
 //!
-//! DISKs are what the machine is on, bottom first, each a kept disk's name (see disks.rs) or a path to
-//! one: read-only, stacked under the machine's own, where all it changes goes. COMMAND, if there's one, is started at each start, with what -e
-//! gives, as everything in the machine has. Mounts are read-only, unless one says :rw. A machine is a
-//! directory, $BOTTLE_VM_HOME/krun/machines/NAME: its config, its own disk (sparse, --storage GIB at
-//! most), and, while it runs, its pid, its agent's socket and its console's log. Started, it runs
+//! Each --disk DISK:TARGET is a disk of the store (see disks.rs), read-write at TARGET, one
+//! machine's at a time. The one at / is its root, where everything it changes goes, over the chain
+//! of disks it's on (its parent, and theirs), read-only under it, stacked by overlayfs. Only the
+//! root can be on others, and none with children can be mounted: what's on it would change. A
+//! machine makes and deletes no disk: its disks are there before it, and after. COMMAND, if there's one, is started at each
+//! start, with what -e gives, as everything in the machine has. Mounts are read-only, unless one
+//! says :rw. A machine is a directory, $BOTTLE_VM_HOME/krun/machines/NAME: its config, and, while it
+//! runs, its pid, its agent's socket and its console's log. Started, it runs
 //! in the background, as `bottle-vm boot` ($BOTTLE_BOOT instead, a program taking boot's
 //! arguments, to try this without VMs); start returns once its agent answers. Its network is the
 //! policy it was made with (--network: kept as its network.json, see bottle-net's policy),
@@ -51,12 +55,12 @@ mod lifecycle;
 mod ls;
 
 pub use commands::{
-    Mount, New, delete_now, disks_in_use, give_up, info, info_of, logs_of, make, run, start_now,
-    unpack_from,
+    Mount, New, delete_now, info, info_of, is_running, logs_of, make, mounted_disks, run,
+    start_now, unpack_from,
 };
-pub use ls::all;
+pub use ls::{all, print_table};
 
-pub const USAGE: &str = "create NAME [--disk DISK]... [OPTION]... [-- COMMAND [ARG]...] | start NAME [--net-direct] \
+pub const USAGE: &str = "create NAME --disk DISK:/ [--disk DISK:TARGET]... [OPTION]... [-- COMMAND [ARG]...] | start NAME [--net-direct] \
     | stop NAME | status NAME [--json] | exec NAME [--if-running] [-t] [-u USER] [-w DIR] [-e NAME=VALUE]... [--] COMMAND [ARG]... \
     | shell NAME | configure NAME [--network FILE|-] [--mem MIB] [--nested|--no-nested] | delete NAME [-f] | ls [--json] | info --json | cp SRC DST (either NAME:PATH)";
 
@@ -66,12 +70,10 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 /// What a machine is made with.
 #[derive(Debug, Serialize, Deserialize)]
 struct Config {
-    /// The disks under its own, bottom first. (`image`: what it was called when bottle-vm had images.)
-    #[serde(rename = "image")]
-    disks: Vec<PathBuf>,
+    /// Its disks, by where they're mounted: its root at /.
+    disks: std::collections::BTreeMap<String, String>,
     cpus: u8,
     mem_mib: u32,
-    storage_gib: u64,
     env: Vec<(String, String)>,
     /// Host directories, read-only in it at their targets...
     mounts: Vec<(PathBuf, String)>,

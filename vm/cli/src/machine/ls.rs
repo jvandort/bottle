@@ -31,10 +31,7 @@ pub fn all() -> Vec<listing::Machine> {
             made: config.map(|config| listing::Made {
                 cpus: config.cpus,
                 mem_mib: config.mem_mib,
-                storage_gib: config.storage_gib,
-                disks: (config.disks.iter())
-                    .map(|d| crate::disks::name_of(d))
-                    .collect(),
+                disks: config.disks,
                 labels: config.labels,
             }),
         })
@@ -50,13 +47,11 @@ pub(super) fn ls(args: &[String]) -> io::Result<()> {
         );
         return Ok(());
     }
-    let mut table = vec![[
-        "NAME".to_string(),
-        "STATE".into(),
-        "CPUS".into(),
-        "MEMORY".into(),
-        "LABELS".into(),
-    ]];
+    let mut table = vec![
+        ["NAME", "STATE", "CPUS", "MEMORY", "LABELS"]
+            .map(String::from)
+            .to_vec(),
+    ];
     for row in &rows {
         let (cpus, memory, labels) = match &row.made {
             Some(made) => (
@@ -70,7 +65,7 @@ pub(super) fn ls(args: &[String]) -> io::Result<()> {
             ),
             None => Default::default(),
         };
-        table.push([
+        table.push(vec![
             row.name.clone(),
             row.state.to_string(),
             cpus,
@@ -78,7 +73,14 @@ pub(super) fn ls(args: &[String]) -> io::Result<()> {
             labels,
         ]);
     }
-    let widths: Vec<usize> = (0..5)
+    print_table(&table);
+    Ok(())
+}
+
+/// `table`, its header first, each column as wide as its widest cell.
+pub fn print_table(table: &[Vec<String>]) {
+    let columns = table.first().map_or(0, Vec::len);
+    let widths: Vec<usize> = (0..columns)
         .map(|i| table.iter().map(|r| r[i].len()).max().unwrap_or(0))
         .collect();
     for row in table {
@@ -89,5 +91,4 @@ pub(super) fn ls(args: &[String]) -> io::Result<()> {
             .collect();
         println!("{}", line.join("  ").trim_end());
     }
-    Ok(())
 }

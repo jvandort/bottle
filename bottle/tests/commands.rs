@@ -237,6 +237,6 @@ fn bottle_vm_is_bottle_runner_with_its_arguments_and_exit_status() {
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(
         said(&out),
-        ("exec m -t -- ls --help\n".into(), "to stderr\n".into())
+        ("vm exec m -t -- ls --help\n".into(), "to stderr\n".into())
     );
 }

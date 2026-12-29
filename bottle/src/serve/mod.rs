@@ -1,6 +1,6 @@
-//! `bottle-cli serve`: bottle serve, which answers what bottles' machines route to it.
+//! `bottle serve`: bottle serve, which answers what bottles' machines route to it.
 //!
-//!     bottle-cli serve --control PATH --service NAME=PATH... [--restore]
+//!     bottle serve --control PATH --service NAME=PATH... [--restore]
 //!
 //! bottle-vm decides a bottle's connections itself, by the policy its machine was made with, and
 //! gives bottle serve the ones that policy routes here, on a unix socket per service (--service
@@ -107,34 +107,33 @@ impl Bottle {
     }
 }
 
-/// The command line, for this machine, that runs `argv` in `bottle`'s machine as `user`, its stdin
-/// attached: bottle-runner's exec, here ($BOTTLE_RUNNER, else bottle-runner on PATH), or a runner's, through
-/// this program's `on`. Only if it's running: what bottle serve is asked to do in a bottle, by another
-/// one say, is no reason to start it.
-pub fn exec_command(bottle: &Bottle, argv: &[&str], user: &str) -> Vec<String> {
-    let mut command: Vec<String> = if bottle.runner == LOCAL {
-        vec![
-            std::env::var("BOTTLE_RUNNER")
-                .ok()
-                .filter(|c| !c.is_empty())
-                .unwrap_or_else(|| "bottle-runner".into()),
-        ]
+/// What runs `argv` in `bottle`'s machine as `user`, its stdin attached: bottle-runner's exec, here
+/// or on the bottle's runner. Only if it's running: what bottle serve is asked to do in a bottle, by
+/// another one say, is no reason to start it.
+pub fn exec_command(
+    bottle: &Bottle,
+    argv: &[&str],
+    user: &str,
+) -> Result<std::process::Command, String> {
+    let cli = if bottle.runner == LOCAL {
+        crate::machines::Cli::Local
     } else {
-        let me = std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "bottle".into());
-        vec![me, "on".into(), bottle.runner.clone()]
+        crate::machines::Cli::runner(&bottle.runner)
     };
-    command.extend([
-        "exec".into(),
-        bottle.machine.clone(),
-        "--if-running".into(),
-        "-u".into(),
-        user.into(),
-        "--".into(),
-    ]);
-    command.extend(argv.iter().map(|a| a.to_string()));
-    command
+    let mut args: Vec<String> = [
+        "vm",
+        "exec",
+        bottle.machine.as_str(),
+        "--if-running",
+        "-u",
+        user,
+        "--",
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    args.extend(argv.iter().map(|a| a.to_string()));
+    cli.command(&args)
 }
 
 /// Copies both ways until the far end is done: the bottle's side (`client`, read, and `back`, its

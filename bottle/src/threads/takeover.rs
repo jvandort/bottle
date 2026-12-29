@@ -8,6 +8,10 @@
 //! same name there reaches nothing of the thread's. The runner keeps a note of it (runner::leave,
 //! which detaches it, so its coming back is an attach), and attaching it again asks to delete it,
 //! once the thread has something newer than it: a bottle, or a snapshot taken since (clear_left).
+//!
+//! Its disks on that runner are left there too, and the new bottle gets new ones, empty: those
+//! left are deleted, unasked, as the runner's attached again (the user agreed to that, taking it
+//! over). Its sidecar's are its sidecar's runner's, and stay.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,6 +36,8 @@ pub struct Takeover {
     pub taken: f64,
     /// What the snapshot has that the lane doesn't.
     pub unpushed: Vec<String>,
+    /// Its disks there, which it gets new ones in place of.
+    pub disks: Vec<super::disks::Disk>,
 }
 
 /// What taking the thread over onto runner `to` would be; None if it can't be: its bottle isn't on
@@ -58,11 +64,16 @@ pub fn takeover_plan(
     let Some(taken) = snapshot_taken(repo, thread) else {
         return Ok(None);
     };
+    let disks = super::disks::load(repo, thread)?
+        .into_iter()
+        .filter(|v| !v.sidecar && v.runner == place)
+        .collect();
     Ok(Some(Takeover {
         runner: place,
         state,
         taken,
         unpushed: unpushed_in_snapshot(repo, thread, &[])?,
+        disks,
     }))
 }
 
@@ -94,11 +105,13 @@ pub fn takeover(
     };
     let done = runner::leave(&plan.runner, old.machine(), about)
         .map_err(|e| e.to_string())
+        .and_then(|()| super::disks::abandon(repo, thread, &plan.disks))
         .and_then(|()| save(repo, &moved, Vec::new()))
         .and_then(|()| resume(engine, repo, &moved, force));
     if let Err(e) = done {
         crate::interrupt::shielded(|| {
             let _ = save(repo, thread, Vec::new());
+            let _ = super::disks::restore(repo, thread, &plan.disks);
             let _ = engine.readopt(&old, &directory(repo, &thread.name));
             let _ = runner::unleave(&plan.runner, old.machine());
         });
@@ -117,7 +130,8 @@ pub fn takeover(
 /// agrees to, told first what it has that its thread's lane doesn't. One whose thread has nothing
 /// newer (no bottle, nor a snapshot taken since) is kept, unasked: it's the thread's latest. One
 /// whose thread isn't found (its repo moved, or it was deleted) is asked about as that. With no
-/// terminal to ask on, each is kept, and the next attach asks again.
+/// terminal to ask on, each is kept, and the next attach asks again. Then what a sweep there
+/// deletes (builds::sweep): sidecars left by threads that have no bottle, and images nothing wants.
 pub fn clear_left(name: &str) -> Result<(), String> {
     let on = runners::get(name)?;
     let mut failed = Vec::new();
@@ -199,6 +213,28 @@ pub fn clear_left(name: &str) -> Result<(), String> {
             Err(e) => failed.push(format!("{machine}: {e}")),
         }
     }
+    // Disks, each left by a thread deleted or given a new one in its place: deleted unasked, as
+    // that was agreed to. One a machine kept above still has stays with it, for the next attach.
+    let disks = runner::left_disks(name).map_err(|e| e.to_string())?;
+    if !disks.is_empty() {
+        let there = on.disks()?;
+        for disk in disks {
+            match there.get(&disk) {
+                Some(found) if found.machine.is_some() => continue,
+                Some(_) => match on.remove_disk(&disk) {
+                    Ok(()) => println!("Deleted disk {disk}, left on {name}"),
+                    Err(e) => {
+                        failed.push(format!("disk {disk}: {e}"));
+                        continue;
+                    }
+                },
+                None => {}
+            }
+            runner::unleave_disk(name, &disk).map_err(|e| e.to_string())?;
+        }
+    }
+    // Sidecars left by threads paused while it was off, and the images nothing wants.
+    crate::builds::sweep(&on);
     if failed.is_empty() {
         Ok(())
     } else {

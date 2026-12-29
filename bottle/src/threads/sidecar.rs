@@ -37,15 +37,17 @@ pub(super) fn make_sidecar(
         engine::validate_spec(&sidecar.spec(repo, Which::Sidecar)?)?,
         Which::Sidecar,
     )?;
+    let disks = super::disks::place(repo, thread, &spec, true, &runner)?;
     engine.create(&Order {
         owner: &directory(repo, &thread.name),
         name: &thread.sidecar_bottle(),
         spec: &spec,
         mounts: repos_,
         restored: &[],
-        context: &sidecar_itself(&thread.name, &repo.name),
+        context: &(sidecar_itself(&thread.name, &repo.name) + &crate::advice::disks(&spec)),
         runner: Some(&runner),
         sidecar: None,
+        disks: &disks,
     })
 }
 
@@ -357,4 +359,53 @@ pub fn set_sidecar(
         _ => Reaches::AsItsOwn,
     };
     Ok((changed, reaches))
+}
+
+/// Deletes the sidecars on runner `runner` whose threads have no bottle: left there by a pause, or a
+/// failed resume, when the runner was off or the deletion failed (delete_sidecar). Nothing of a
+/// sidecar is kept through a pause, so nothing is lost. A thread that's being changed meanwhile (one
+/// being resumed has its sidecar before its bottle) holds its lock, and is left for the next time.
+/// Best effort: what fails is said, and the rest go on.
+pub fn delete_left_sidecars(runner: &str) {
+    let left = |thread: &Thread,
+                bottles: &std::collections::BTreeMap<String, crate::bottles::Bottle>|
+     -> bool {
+        !thread.broker
+            && !bottles.contains_key(&thread.bottle)
+            && (bottles.get(&thread.sidecar_bottle())).is_some_and(|b| b.runner == runner)
+    };
+    let Ok(bottles) = crate::bottles::load() else {
+        return;
+    };
+    let engine = Engine::default();
+    for repo in crate::repos::known() {
+        for thread in super::record::every(&repo).unwrap_or_default() {
+            if !left(&thread, &bottles) {
+                continue;
+            }
+            let Ok(Some((_held, thread))) =
+                lock::try_take(&repo, &thread, "having its sidecar deleted")
+            else {
+                continue;
+            };
+            // Again, now that nothing else can change it.
+            if !crate::bottles::load().is_ok_and(|bottles| left(&thread, &bottles)) {
+                continue;
+            }
+            let name = thread.sidecar_bottle();
+            match delete_sidecar(&engine, &thread) {
+                Ok(true) => crate::log::say!(
+                    "threads",
+                    "Deleted {name}, thread {}'s sidecar, left on runner {runner} when it had no bottle",
+                    thread.name
+                ),
+                Ok(false) => {}
+                Err(e) => crate::log::say!(
+                    "threads",
+                    "bottle: couldn't delete {name}, thread {}'s sidecar, left on runner {runner}: {e}",
+                    thread.name
+                ),
+            }
+        }
+    }
 }

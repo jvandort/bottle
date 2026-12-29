@@ -4,7 +4,7 @@ use clap::{Arg, ArgAction, Command};
 
 use crate::repos;
 
-use super::{DISK_HELP, PICK, RUNNER_HELP};
+use super::{PICK, RUNNER_HELP};
 
 pub(super) fn thread_arg(optional: bool) -> Arg {
     let arg = Arg::new("thread").value_name("THREAD");
@@ -78,10 +78,28 @@ pub(super) fn configure_arguments(command: Command, runner_help: &'static str) -
         .arg(Arg::new("no-memory").long("no-memory").action(ArgAction::SetTrue).help(
             "the memory it'd have without: the default, for the repo; the repo's, for a thread",
         ))
-        .arg(Arg::new("disk").long("disk").value_name("DISK").help(DISK_HELP).conflicts_with("no-disk"))
-        .arg(Arg::new("no-disk").long("no-disk").action(ArgAction::SetTrue).help(
-            "the disk it'd have without: the default, for the repo; the repo's, for a thread",
-        ))
+        .arg(
+            Arg::new("disk")
+                .long("disk")
+                .value_name("PATH:SIZE")
+                .action(ArgAction::Append)
+                .help(
+                    "a disk at PATH, as big as SIZE in G can be, e.g. /data:100G: a disk of the thread's own, kept \
+                     on its runner, pauses included, until it's deleted; one there already gets this size, which \
+                     only grows. / is its root, 64G unless it's given, e.g. /:100G (repeatable)",
+                ),
+        )
+        .arg(
+            Arg::new("no-disk")
+                .long("no-disk")
+                .value_name("PATH")
+                .action(ArgAction::Append)
+                .help(
+                    "take the disk at PATH away; a thread's own only, as one the repo gives can't be. A thread \
+                     that has one keeps it, until it's deleted. For /, the root's size it'd have without: the \
+                     default, for the repo; the repo's, for a thread (repeatable)",
+                ),
+        )
         .arg(Arg::new("runner").long("runner").value_name("RUNNER").help(runner_help).conflicts_with("no-runner"))
         .arg(Arg::new("no-runner").long("no-runner").action(ArgAction::SetTrue).help(
             "the runner it'd have without: this machine, for the repo; the repo's, for a thread",
@@ -428,12 +446,30 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("vm")
-                .about("bottle-runner: this machine's machines, as bottle makes them")
+                .about("bottle-runner: this machine's machines, or a runner's (--runner RUNNER), as bottle makes them")
                 .long_about(
                     "Run bottle-runner, which runs every bottle's VM, its machine, with these arguments: `bottle vm ls`, \
                      `bottle vm start MACHINE`, `bottle vm stop MACHINE`, `bottle vm shell MACHINE`, `bottle vm exec MACHINE -- COMMAND`, and \
-                     the rest (`bottle vm` alone lists them). It's $BOTTLE_RUNNER, else the one beside bottle, else the one \
-                     on PATH.",
+                     the rest (`bottle vm` alone lists them). Here it's $BOTTLE_RUNNER, else the one beside bottle, else the one \
+                     on PATH. `bottle vm --runner RUNNER ...` runs runner RUNNER's, as if you ran it there.",
+                )
+                .disable_help_flag(true)
+                .arg(
+                    Arg::new("arguments")
+                        .value_name("...")
+                        .num_args(0..)
+                        .trailing_var_arg(true)
+                        .allow_hyphen_values(true),
+                ),
+        )
+        .subcommand(
+            Command::new("disk")
+                .about("bottle-runner's disks: this machine's, or a runner's (--runner RUNNER)")
+                .long_about(
+                    "Run bottle-runner's disk command: `bottle disk ls` lists every disk, the disk it's on \
+                     (its parent), the machine that has it mounted and where, its size, and what it takes \
+                     up. `bottle disk create|cp|label|grow|rm|send|receive` are the rest. \
+                     `bottle disk --runner RUNNER ...` runs runner RUNNER's, as if you ran it there.",
                 )
                 .disable_help_flag(true)
                 .arg(

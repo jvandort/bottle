@@ -45,6 +45,12 @@ const CONFIG: &str = "\
 /// written in the VM, so with a journal, a small one. Sparse: what isn't used of it takes
 /// no room.
 pub fn empty(mke2fs: &Path, path: &Path, bytes: u64) -> io::Result<()> {
+    owned(mke2fs, path, bytes, (0, 0))
+}
+
+/// As empty, its root directory `owner`'s (a uid and gid): a thread's disk's, which its bottle's user
+/// writes from the start.
+pub fn owned(mke2fs: &Path, path: &Path, bytes: u64, owner: (u32, u32)) -> io::Result<()> {
     if path.exists() {
         return Ok(());
     }
@@ -67,7 +73,10 @@ pub fn empty(mke2fs: &Path, path: &Path, bytes: u64) -> io::Result<()> {
             "-J",
             "size=16",
         ])
-        .args(["-E", "root_owner=0:0,lazy_itable_init=1"])
+        .args([
+            "-E",
+            &format!("root_owner={}:{},lazy_itable_init=1", owner.0, owner.1),
+        ])
         .arg(&partial)
         .arg((bytes / BLOCK).to_string())
         .stdin(Stdio::null())

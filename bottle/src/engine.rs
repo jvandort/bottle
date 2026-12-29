@@ -191,8 +191,8 @@ impl Engine {
         bottles::touch(name)
     }
 
-    /// The command line that runs `argv` in the bottle (which starts it, if it's stopped).
-    fn command(&self, name: &str, argv: &[String], tty: bool) -> Result<Vec<String>, String> {
+    /// What runs `argv` in the bottle (which starts it, if it's stopped).
+    fn command(&self, name: &str, argv: &[String], tty: bool) -> Result<Command, String> {
         let command = bottles::exec_command(&self.known, name, argv, tty)?;
         self.known.started(name);
         Ok(command)
@@ -207,8 +207,8 @@ impl Engine {
         input: Option<&str>,
         check: bool,
     ) -> Result<Ran, String> {
-        let command = self.command(name, argv, false)?;
-        let ran = piped(Command::new(&command[0]).args(&command[1..]), input, check)?;
+        let mut command = self.command(name, argv, false)?;
+        let ran = piped(&mut command, input, check)?;
         if check && ran.code != 0 {
             return Err(failed(name, argv, ran.code));
         }
@@ -218,11 +218,10 @@ impl Engine {
     /// Run a command in the bottle with its stdout, bytes and all, going to `path`. Its stderr is
     /// kept until it ends: a failure says the last of it, and a success shows it as it was said.
     pub fn run_to_file(&self, name: &str, argv: &[String], path: &Path) -> Result<(), Failed> {
-        let line = self.command(name, argv, false)?;
+        let mut command = self.command(name, argv, false)?;
+        let line = crate::machines::argv(&command);
         let out = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut command = Command::new(&line[0]);
         command
-            .args(&line[1..])
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(Stdio::piped());
@@ -247,14 +246,9 @@ impl Engine {
 
     /// Run a command in the bottle with `path` as its stdin.
     pub fn run_from_file(&self, name: &str, argv: &[String], path: &Path) -> Result<(), String> {
-        let command = self.command(name, argv, false)?;
+        let mut command = self.command(name, argv, false)?;
         let input = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let status = status_of(
-            Command::new(&command[0])
-                .args(&command[1..])
-                .stdin(input)
-                .stdout(Stdio::null()),
-        )?;
+        let status = status_of(command.stdin(input).stdout(Stdio::null()))?;
         if !status.success() {
             return Err(failed(name, argv, status.code().unwrap_or(-1)));
         }
@@ -273,20 +267,20 @@ impl Engine {
             .unwrap_or_else(|| std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
         // Flushed: what's buffered goes with this process.
         let _ = std::io::stdout().flush();
-        let command = self.command(name, argv, tty)?;
+        let mut command = self.command(name, argv, tty)?;
+        let line = crate::machines::argv(&command);
         crate::interrupt::check()?;
         crate::timing::becoming();
         crate::log::log!(
             "command",
             "becomes {}",
-            command
-                .iter()
+            line.iter()
                 .map(|w| crate::shell::quote(w))
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        let error = Command::new(&command[0]).args(&command[1..]).exec();
-        Err(format!("{}: {error}", command[0]))
+        let error = command.exec();
+        Err(format!("{}: {error}", line[0]))
     }
 
     /// Copy a file or a directory, as `cp -r` would, between here and bottles: each side (a bottle's
@@ -297,41 +291,41 @@ impl Engine {
         dst: (Option<&str>, &str),
     ) -> Result<String, String> {
         let sides = [self.cp_side(src)?, self.cp_side(dst)?];
-        let commands = copy_commands(&sides[0], &sides[1]);
-        let (code, sent, stdout) = if commands.len() == 1 {
-            let ran = piped(
-                Command::new(&commands[0][0]).args(&commands[0][1..]),
-                None,
-                true,
-            )?;
+        let plan = copy_commands(&sides[0], &sides[1]);
+        let mut commands = Vec::new();
+        for (cli, args) in &plan {
+            commands.push(cli.command(args)?);
+        }
+        let name = |c: &Command| c.get_program().to_string_lossy().into_owned();
+        let (code, sent, stdout) = if let [only] = &mut commands[..] {
+            let ran = piped(only, None, true)?;
             (ran.code, 0, ran.stdout)
         } else {
-            let mut sender = Command::new(&commands[0][0]);
-            crate::interrupt::guard(&mut sender)?;
-            let mut sender = sender
-                .args(&commands[0][1..])
+            let [sender, receiver] = &mut commands[..] else {
+                unreachable!("a copy is one command, or two");
+            };
+            crate::interrupt::guard(sender)?;
+            let mut sending = sender
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .spawn()
-                .map_err(|e| format!("{}: {e}", commands[0][0]))?;
-            let pipe = sender.stdout.take().unwrap();
-            let mut receiver = Command::new(&commands[1][0]);
-            crate::interrupt::guard(&mut receiver)?;
-            let receiver = receiver
-                .args(&commands[1][1..])
+                .map_err(|e| format!("{}: {e}", name(sender)))?;
+            let pipe = sending.stdout.take().unwrap();
+            crate::interrupt::guard(receiver)?;
+            let received = receiver
                 .stdin(pipe)
                 .stdout(Stdio::piped())
                 .output()
-                .map_err(|e| format!("{}: {e}", commands[1][0]))?;
-            let sent = sender
+                .map_err(|e| format!("{}: {e}", name(receiver)))?;
+            let sent = sending
                 .wait()
                 .map_err(|e| e.to_string())?
                 .code()
                 .unwrap_or(-1);
             (
-                receiver.status.code().unwrap_or(-1),
+                received.status.code().unwrap_or(-1),
                 sent,
-                String::from_utf8_lossy(&receiver.stdout).into_owned(),
+                String::from_utf8_lossy(&received.stdout).into_owned(),
             )
         };
         if code != 0 || sent != 0 {
@@ -426,52 +420,48 @@ fn local_side(path: &str) -> String {
     }
 }
 
-/// The command lines that copy `src` to `dst`, each a side as bottle-runner's cp takes it with the
-/// bottle-runner it's that one's: one cp, if they're one bottle-runner's; else two, the first's tar on
-/// stdout piped to the second.
-pub fn copy_commands(src: &(Cli, String), dst: &(Cli, String)) -> Vec<Vec<String>> {
+/// What copies `src` to `dst`, each a side as bottle-runner's cp takes it with the bottle-runner
+/// it's that one's: one cp, if they're one bottle-runner's; else two, the first's tar on stdout
+/// piped to the second. Each is the bottle-runner it runs on, and its arguments.
+pub fn copy_commands(src: &(Cli, String), dst: &(Cli, String)) -> Vec<(Cli, Vec<String>)> {
     let ((src_cli, src_spec), (dst_cli, dst_spec)) = (src, dst);
-    if src_cli.command(&[]) == dst_cli.command(&[]) {
-        return vec![src_cli.command(&strings(&["cp", src_spec, dst_spec]))];
+    if src_cli == dst_cli {
+        return vec![(src_cli.clone(), strings(&["vm", "cp", src_spec, dst_spec]))];
     }
     vec![
-        src_cli.command(&strings(&["cp", src_spec, "-"])),
-        dst_cli.command(&strings(&["cp", "-", dst_spec])),
+        (src_cli.clone(), strings(&["vm", "cp", src_spec, "-"])),
+        (dst_cli.clone(), strings(&["vm", "cp", "-", dst_spec])),
     ]
 }
 
 #[cfg(test)]
 mod copy_tests {
     use super::*;
-    use crate::tempdir;
 
     #[test]
     fn one_cp_on_one_runner_else_a_pipe_of_two() {
-        let env = tempdir::isolated();
-        tempdir::set(&env, "BOTTLE_RUNNER", "/opt/bottle-runner");
-        tempdir::set(&env, "BOTTLE_CLI", "/opt/bottle");
         let side = |cli: &Cli, path: &str| (cli.clone(), path.to_string());
         let (here, boxed, other) = (Cli::Local, Cli::runner("box"), Cli::runner("other"));
+        let plan = |cli: &Cli, args: &[&str]| (cli.clone(), strings(args));
         assert_eq!(
             copy_commands(&side(&here, "./a"), &side(&here, "m:b")),
-            [["/opt/bottle-runner", "cp", "./a", "m:b"]]
+            [plan(&here, &["vm", "cp", "./a", "m:b"])]
         );
         assert_eq!(
             copy_commands(&side(&boxed, "m:a"), &side(&boxed, "n:b")),
-            [["/opt/bottle", "on", "box", "cp", "m:a", "n:b"]]
+            [plan(&boxed, &["vm", "cp", "m:a", "n:b"])]
         );
         assert_eq!(
             copy_commands(&side(&boxed, "m:a"), &side(&here, "b")),
             [
-                vec!["/opt/bottle", "on", "box", "cp", "m:a", "-"],
-                vec!["/opt/bottle-runner", "cp", "-", "b"]
+                plan(&boxed, &["vm", "cp", "m:a", "-"]),
+                plan(&here, &["vm", "cp", "-", "b"])
             ]
         );
         assert_eq!(
             copy_commands(&side(&boxed, "m:a"), &side(&other, "n:b"))[1],
-            ["/opt/bottle", "on", "other", "cp", "-", "n:b"]
+            plan(&other, &["vm", "cp", "-", "n:b"])
         );
-        tempdir::set(&env, "BOTTLE_CLI", "");
         assert_eq!(local_side("a:b"), "./a:b");
         assert_eq!(local_side("/a:b"), "/a:b");
     }

@@ -55,6 +55,14 @@ impl Runner {
                     left.join(", ")
                 )));
             }
+            let disks = super::left_disks(name)?;
+            if !disks.is_empty() {
+                return Err(other(format!(
+                    "runner {name} is back, with disks left on it to delete ({}): `bottle runner attach {name}` \
+                     deletes them",
+                    disks.join(", ")
+                )));
+            }
             mark(name, None)?;
             eprintln!("bottle: runner {name} is back, and attached again");
         }

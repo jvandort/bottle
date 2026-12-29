@@ -18,7 +18,7 @@
 //!                           mke2fs.rs): what bottle-vm makes disks with (its copy test; bottle's
 //!                           runner). Built once, with this machine's cc and make
 //! XTASK_BOTTLE_GUEST_AGENT  with --root, on Linux: bottle-agent as a VM gets it, a static build
-//!                           (bottle-runner's images)
+//!                           (bottle-runner's builds)
 //! XTASK_VM_BOTTLE_RUNNER   with --vm, on a Mac, or Linux with KVM: this checkout's distribution's bottle-runner, for
 //!                           bottle's tests with real VMs (krun_contract, end_to_end); minutes, the
 //!                           first time

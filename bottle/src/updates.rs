@@ -185,7 +185,7 @@ fn suite_url(r: &Repository) -> String {
 
 /// Where what's known of the suite at `url` is kept, `what` of it.
 fn kept(url: &str, what: &str) -> PathBuf {
-    let digest = hex(&Sha256::digest(url.as_bytes()));
+    let digest = crate::images::hex(&Sha256::digest(url.as_bytes()));
     crate::home()
         .join("apt")
         .join(format!("{}.{what}", &digest[..16]))
@@ -289,7 +289,7 @@ fn index(url: &str, directory: &str, file: &str, hash: &str, by_hash: bool) -> R
         format!("{url}/{directory}/{file}")
     };
     let got = fetch(&at, None)?.ok_or("said an index hadn't changed")?;
-    if hex(&Sha256::digest(&got.body)) != hash {
+    if crate::images::hex(&Sha256::digest(&got.body)) != hash {
         return Err(format!("{at} isn't what its InRelease says"));
     }
     let text = unpacked(file, &got.body).map_err(|e| format!("{at}: {e}"))?;
@@ -408,10 +408,6 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(&partial, bytes)
         .and_then(|()| fs::rename(&partial, path))
         .map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // --- versions ---------------------------------------------------------------------

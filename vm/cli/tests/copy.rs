@@ -35,9 +35,6 @@ impl Fixture {
             .arg(dir.join("boot"))
             .status()
             .unwrap();
-        // A disk, of nothing, which the stand-in boot never mounts.
-        fs::create_dir_all(dir.join("store")).unwrap();
-        fs::write(dir.join("store/s.ext4"), "").unwrap();
         Fixture { dir }
     }
 
@@ -106,21 +103,14 @@ fn given(var: &str) -> PathBuf {
 #[test]
 fn cp_copies_into_out_of_and_between_machines() {
     let f = Fixture::new("c");
-    let disk = f.dir.join("store/s.ext4").display().to_string();
     let work = f.dir.join("work");
     fs::create_dir_all(&work).unwrap();
     let workdir = work.display().to_string();
     for name in ["here", "there"] {
-        f.ok(&[
-            "create",
-            name,
-            "--disk",
-            &disk,
-            "--storage",
-            "1",
-            "--workdir",
-            &workdir,
-        ]);
+        // Its root, which the stand-in boot never mounts.
+        f.ok(&["disk", "create", name, "--size", "1"]);
+        let root = format!("{name}:/");
+        f.ok(&["create", name, "--disk", &root, "--workdir", &workdir]);
     }
     // The stand-in boot runs bottle-agent here, so "in" either machine is this one's files: each
     // copies to a directory of its own under the workdir.

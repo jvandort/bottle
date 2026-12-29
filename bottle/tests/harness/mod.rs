@@ -451,7 +451,7 @@ impl Bottle {
     /// The stand-in bottle-runner's state, here.
     pub fn cli(&self) -> Value {
         read_json(&self.cli_state).unwrap_or_else(
-            || json!({"machines": {}, "disks": [], "calls": [], "execs": [], "builds": []}),
+            || json!({"machines": {}, "disks": [], "calls": [], "execs": [], "builds": [], "pulls": []}),
         )
     }
 
@@ -653,23 +653,32 @@ impl Drop for Bottle {
     }
 }
 
-/// The images in a stand-in bottle-runner's `state`: each one's tag, disks (bottom first), and labels, as
-/// its disk's label has them. Not those that were pulled, which have no tag.
+/// The images in a stand-in bottle-runner's `state`, oldest first: each disk bottle built, as its
+/// name says what it's for ("base-with-tools", the words before its random ones), its name, the disks
+/// it is and is on (bottom first), its labels, and the environment it gives. Not those that were
+/// pulled.
 pub fn images_in(state: &Value) -> Vec<Value> {
     let disks = state["disks"].as_array().unwrap();
+    let chain = |top: &Value| {
+        let mut chain = vec![top["name"].clone()];
+        let mut at = top["parent"].clone();
+        while let Some(below) = disks.iter().find(|d| d["name"] == at) {
+            chain.insert(0, below["name"].clone());
+            at = below["parent"].clone();
+        }
+        chain
+    };
     disks
         .iter()
-        .filter_map(|d| {
-            let kept = d["labels"]["bottle.image"].as_str()?;
-            let kept: Value = serde_json::from_str(kept).unwrap();
-            let mut on = kept["lowers"].as_array().unwrap().clone();
-            on.push(d["name"].clone());
-            Some(
-                json!({"tag": kept["tag"], "disks": on, "labels": kept["labels"],
-                        "env": kept["env"]}),
-            )
+        .filter(|d| d["labels"].get("bottle.inputs").is_some())
+        .filter(|d| d["labels"].get("oci.env").is_none())
+        .map(|d| {
+            let name = d["name"].as_str().unwrap();
+            let tag = name.rsplit_once('-').unwrap().0;
+            let env: Value =
+                serde_json::from_str(d["labels"]["bottle.env"].as_str().unwrap()).unwrap();
+            json!({"tag": tag, "name": name, "disks": chain(d), "labels": d["labels"], "env": env})
         })
-        .filter(|i| i["tag"] != "")
         .collect()
 }
 
@@ -688,7 +697,7 @@ impl Runner {
     /// Its stand-in bottle-runner's state.
     pub fn cli(&self) -> Value {
         read_json(&self.state_path()).unwrap_or_else(
-            || json!({"machines": {}, "disks": [], "calls": [], "execs": [], "builds": []}),
+            || json!({"machines": {}, "disks": [], "calls": [], "execs": [], "builds": [], "pulls": []}),
         )
     }
 

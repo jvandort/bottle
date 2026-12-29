@@ -47,6 +47,8 @@ pub fn recent(
 pub struct Row {
     pub status: Status,
     pub sidecar: Option<State>,
+    /// Its sidecar's bottle, if it has one made.
+    pub sidecar_bottle: Option<crate::bottles::Bottle>,
 }
 
 /// Each thread's state, by thread name.
@@ -73,11 +75,24 @@ pub fn states(
         if status.state == State::Missing && snapshot(repo, t).is_some() {
             status.state = State::Paused;
         }
-        let sidecar = t.sidecar.is_some().then(|| {
-            rows.get(&t.sidecar_bottle())
-                .map_or(State::Missing, |r| r.state)
-        });
-        result.insert(t.name.clone(), Row { status, sidecar });
+        let of_sidecar = t
+            .sidecar
+            .is_some()
+            .then(|| rows.get(&t.sidecar_bottle()))
+            .flatten();
+        let sidecar = t
+            .sidecar
+            .is_some()
+            .then(|| of_sidecar.map_or(State::Missing, |r| r.state));
+        let sidecar_bottle = of_sidecar.and_then(|r| r.bottle.clone());
+        result.insert(
+            t.name.clone(),
+            Row {
+                status,
+                sidecar,
+                sidecar_bottle,
+            },
+        );
     }
     Ok(result)
 }

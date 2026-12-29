@@ -1,5 +1,6 @@
-//! An image built: a machine of bottle-vm's made for it, the recipe's steps run there, and its disk
-//! kept. The machine is gone after, however it ended.
+//! A disk built: made on a disk, or a copy of one, a machine of bottle-vm's made with it at /, the
+//! steps run there, and the disk kept, labelled, by the name asked for. The machine is gone after,
+//! however it ended, and the disk too unless it's kept.
 
 use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Write};
@@ -8,23 +9,17 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use bottle_formats::image::{Image, Network, On, Recipe, Step};
+use bottle_formats::image::{Network, Step};
 use bottle_vm::machine::{self, New};
 use bottle_vm::{Start, disks};
-use sha2::{Digest, Sha256};
 
-use crate::oci::{self, Layer};
-use crate::registry::{Reference, Registry};
-use crate::{BUILD, IMAGE, Kept, PULLED, hex, list, other, stall};
-
-/// What the names of images are made of, after their inputs: one made differently gets a new name.
-const FORMAT: &str = "bottle-image 1";
+use crate::{BUILD, other, stall};
 
 /// A build's machine's size: builds compile things.
 const CPUS: u64 = 4;
 const MEM_MIB: u32 = 4096;
 
-/// Where what's said as an image is made goes: a build's progress, and each step's output.
+/// Where what's said as a disk is made goes: a build's progress, and each step's output.
 pub trait Say: Sync {
     fn say(&self, said: &[u8]);
 }
@@ -36,21 +31,25 @@ impl<F: Fn(&[u8]) + Sync> Say for F {
 }
 
 /// A tar whose content a build's steps have at `target` in the machine. A target under /run is in
-/// memory, and leaves nothing on the image's disk.
+/// memory, and leaves nothing on the disk.
 pub struct Context {
     pub tar: Arc<[u8]>,
     pub target: String,
 }
 
-/// What a build's machine is made on.
-#[derive(Default)]
-struct Under {
-    disks: Vec<String>,
-    copy: Option<String>,
+/// What a build's disk is made on.
+#[derive(Clone, Copy)]
+pub enum On<'a> {
+    /// A new disk, of the size asked for, on this one.
+    Parent(&'a str),
+    /// A copy of this one, on its parent: its size is its own.
+    Copy(&'a str),
+    /// A new disk on nothing.
+    Nothing,
 }
 
-/// What builds images.
-pub struct Images<'a> {
+/// What builds disks.
+pub struct Builds<'a> {
     pub say: &'a dyn Say,
 }
 
@@ -65,75 +64,38 @@ pub fn abandon() {
     let mut building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     for name in building.take().into_iter().flatten() {
         let _ = machine::delete_now(&name, true);
+        let _ = disks::remove(&name);
     }
 }
 
-impl Images<'_> {
-    /// Builds `recipe` as an image of `tag`, or finds it built.
+impl Builds<'_> {
+    /// Makes disk `name` on `on`, `gib` big, with `steps` run on it, given `context`, and `labels`,
+    /// with what its Label steps add.
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &self,
-        recipe: &Recipe,
-        tag: &str,
+        name: &str,
+        on: On,
+        gib: u64,
+        labels: BTreeMap<String, String>,
+        steps: &[Step],
         context: Option<&Context>,
         network: &Network,
-    ) -> io::Result<Image> {
-        let base = match &recipe.on {
-            On::Pull(reference) => Some(self.pull(reference)?),
-            On::Image(image) | On::Update(image) => Some(named(image)?),
-            On::Nothing => None,
-        };
-        let updating = matches!(recipe.on, On::Update(_));
-        let mut start = Under::default();
-        let mut kept = Kept {
-            tag: tag.into(),
-            ..Kept::default()
-        };
-        if let Some(base) = base {
-            start.disks = base.disks;
-            if updating {
-                start.copy = start.disks.pop();
-            }
-            (kept.env, kept.labels) = (base.env, base.labels);
-            kept.labels.remove(PULLED);
-            (kept.entrypoint, kept.cmd) = (base.entrypoint, base.cmd);
-        }
-        kept.lowers = start.disks.clone();
-        kept.labels.extend(recipe.labels.clone());
-        for (ours, given) in [
-            (&mut kept.entrypoint, &recipe.entrypoint),
-            (&mut kept.cmd, &recipe.cmd),
-        ] {
-            if let Some(given) = given {
-                ours.clone_from(given);
-            }
-        }
-        let name = name_of(&serde_json::json!({
-            "tag": tag,
-            "disks": start.disks,
-            "copy": start.copy,
-            "context": context.map(|c| (hex(&Sha256::digest(&c.tar)), &c.target)),
-            "steps": recipe.steps,
-            "entrypoint": kept.entrypoint,
-            "cmd": kept.cmd,
-            "labels": kept.labels,
-        }));
-        self.make(&name, &start, network, kept, |machine, kept| {
+    ) -> io::Result<()> {
+        self.make(name, on, gib, network, labels, |machine, labels| {
             if let Some(c) = context {
                 machine.unpack(&c.target, Cursor::new(Arc::clone(&c.tar)))?;
             }
-            for step in &recipe.steps {
+            for step in steps {
                 match step {
                     Step::Run { run, env, cwd } => {
-                        let env = kept.env.iter().chain(env);
                         machine.run(run, env, cwd.as_deref(), None)?;
                     }
-                    Step::Env { env } => kept.env.extend(env.clone()),
-                    Step::Label { label, run } => {
+                    Step::Label { label, run, env } => {
                         let mut said = Vec::new();
-                        let env = kept.env.iter();
                         machine.run(run, env, None, Some(&mut said))?;
                         let said = String::from_utf8_lossy(&said).trim().to_string();
-                        kept.labels.insert(label.clone(), said);
+                        labels.insert(label.clone(), said);
                     }
                 }
             }
@@ -141,122 +103,88 @@ impl Images<'_> {
         })
     }
 
-    /// A registry's image, for the architecture of the machines here, or the one there is of it.
-    fn pull(&self, reference: &str) -> io::Result<Image> {
-        // What registries say is kept here.
-        let kept = bottle_vm::home().join("registry");
-        let mut registry = Registry::new(Reference::parse(reference)?, &kept);
-        let image = registry
-            .image(std::env::consts::ARCH)
-            .map_err(|e| other(format!("{reference}: {e}")))?;
-        self.import(reference, &image, |l| registry.layer(l))
-    }
-
-    /// Imports `image`, called `reference`, its layer's tar as `layer` reads it: one disk, unpacked on
-    /// nothing. It's named by its layer, which isn't read for one there already.
-    pub fn import<'a>(
+    /// Makes disk `name` on nothing, `gib` big, with `labels`, the tar `layer` opens unpacked at /.
+    /// What went wrong reading it is said before that unpacking it failed, which only followed.
+    pub fn import<'r>(
         &self,
-        reference: &str,
-        image: &oci::Image,
-        layer: impl Fn(&Layer) -> io::Result<Box<dyn Read + Send + 'a>> + Sync,
-    ) -> io::Result<Image> {
-        let config = image.config.clone();
-        let mut labels = config.labels.unwrap_or_default();
-        labels.insert(PULLED.into(), reference.into());
-        let kept = Kept {
-            env: config
-                .env
-                .iter()
-                .flatten()
-                .filter_map(|kv| kv.split_once('='))
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
-            entrypoint: config.entrypoint.unwrap_or_default(),
-            cmd: config.cmd.unwrap_or_default(),
-            labels,
-            ..Kept::default()
-        };
-        let name = name_of(&serde_json::json!({"layers": [image.layer.diff_id]}));
+        name: &str,
+        gib: u64,
+        labels: BTreeMap<String, String>,
+        layer: impl FnOnce() -> io::Result<Box<dyn Read + Send + 'r>> + Send,
+    ) -> io::Result<()> {
         self.make(
-            &name,
-            &Under::default(),
+            name,
+            On::Nothing,
+            gib,
             &Network::None,
-            kept,
+            labels,
             |machine, _| {
                 let (reader, mut writer) = io::pipe()?;
-                let (open, l) = (&layer, &image.layer);
                 let (read, unpacked) = thread::scope(|scope| {
                     let reading =
-                        scope.spawn(move || io::copy(&mut open(l)?, &mut writer).map(drop));
+                        scope.spawn(move || io::copy(&mut layer()?, &mut writer).map(drop));
                     let unpacked = machine.unpack("/", reader);
                     (reading.join().unwrap(), unpacked)
                 });
-                // What went wrong reading it comes first: that unpacking it failed only followed.
-                (read.and(unpacked))
-                    .map_err(|e| other(format!("layer {}: {e}", image.layer.digest)))
+                read.and(unpacked)
             },
         )
     }
 
-    /// Makes image `name`, unless it's there: `steps` run in a machine on `start`, and its disk kept
-    /// as `kept` says, which they may add to.
+    /// Makes disk `name`: `steps` run in a machine on `on`, and its disk kept with `labels`, which
+    /// they may add to.
     fn make(
         &self,
         name: &str,
-        start: &Under,
+        on: On,
+        gib: u64,
         network: &Network,
-        mut kept: Kept,
-        steps: impl FnOnce(&Machine, &mut Kept) -> io::Result<()>,
-    ) -> io::Result<Image> {
-        let there = |images: Vec<Image>| images.into_iter().find(|i| i.name == name);
-        if let Some(image) = there(list()?) {
-            return Ok(image);
+        mut labels: BTreeMap<String, String>,
+        steps: impl FnOnce(&Machine, &mut BTreeMap<String, String>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !bottle_disk::store::is_name(name) {
+            return Err(other(format!("{name:?}: not a disk's name")));
         }
-        let machine = Machine::new(self, start, network)?;
-        steps(&machine, &mut kept)?;
+        if disks::store().exists(name) {
+            return Err(other(format!("there's a disk {name} already")));
+        }
+        let mut machine = Machine::new(self, on, gib, network)?;
+        steps(&machine, &mut labels)?;
         machine.say_cached();
-        let label = serde_json::to_string(&kept)?;
-        let labels = BTreeMap::from([(IMAGE.to_string(), label)]);
-        let done = disks::keep(&machine.name, name, labels);
-        // Another build of the same may have finished first: its disk is as good.
-        match (there(list()?), done) {
-            (Some(image), _) => Ok(image),
-            (None, Err(e)) => Err(e),
-            (None, Ok(_)) => Err(other(format!("{name} was kept, and isn't there"))),
-        }
+        machine.keep(name, labels)
     }
 }
 
-/// The image there is called `image`.
-pub fn named(image: &str) -> io::Result<Image> {
-    (list()?.into_iter())
-        .find(|i| i.name == image)
-        .ok_or_else(|| other(format!("no image {image}")))
+/// Whether `name` is a build's, its machine's or disk's, whose process is gone.
+fn left(name: &str) -> bool {
+    let pid = (name.strip_prefix("build-"))
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|pid| pid.parse().ok())
+        .and_then(rustix::process::Pid::from_raw);
+    pid.is_some_and(|pid| rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH))
 }
 
-/// Deletes the machines of builds that were killed, and so couldn't.
+/// Deletes the machines and disks of builds that were killed, and so couldn't.
 pub fn forget_left() {
     for machine in machine::all() {
         let builder = machine.made.as_ref().and_then(|m| m.labels.get(BUILD));
-        let pid = builder
-            .and_then(|pid| pid.parse().ok())
-            .and_then(rustix::process::Pid::from_raw);
-        if pid.is_some_and(|pid| {
-            rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
-        }) {
+        if builder.is_some() && left(&machine.name) {
             let _ = machine::delete_now(&machine.name, true);
+        }
+    }
+    for disk in disks::store().names().unwrap_or_default() {
+        if left(&disk) {
+            let _ = disks::remove(&disk);
         }
     }
 }
 
-fn name_of(inputs: &serde_json::Value) -> String {
-    hex(&Sha256::digest(format!("{FORMAT}\n{inputs}\n")))[..32].to_string()
-}
-
-/// A build's machine, running: deleted when dropped, unless its disk was kept, which ends it.
+/// A build's machine, running, and its disk, of the same name: both deleted when dropped, unless
+/// its disk was kept, which ends the machine.
 struct Machine<'a> {
-    images: &'a Images<'a>,
+    builds: &'a Builds<'a>,
     name: String,
+    kept: bool,
 }
 
 /// Says what's written to it, and that the step was heard from.
@@ -275,13 +203,12 @@ impl Write for Saying<'_> {
 }
 
 impl<'a> Machine<'a> {
-    fn new(images: &'a Images, start: &Under, network: &Network) -> io::Result<Machine<'a>> {
+    fn new(builds: &'a Builds, on: On, gib: u64, network: &Network) -> io::Result<Machine<'a>> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let pid = std::process::id();
         let name = format!("build-{pid}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let new = New {
-            disks: start.disks.clone(),
-            from: start.copy.clone(),
+            disks: vec![(name.clone(), "/".into())],
             cpus: CPUS,
             mem_mib: MEM_MIB,
             // None, which would be put in the image's /etc/hosts.
@@ -296,31 +223,38 @@ impl<'a> Machine<'a> {
         // Made while no one can abandon it, so there's none that nobody knows of.
         let mut building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
         let known = building.as_mut().ok_or_else(|| other("interrupted"))?;
-        machine::make(&name, new)?;
+        match on {
+            On::Copy(copy) => disks::copy(copy, &name)?,
+            On::Parent(parent) => disks::create(&name, gib, Some(parent), BTreeMap::new())?,
+            On::Nothing => disks::create(&name, gib, None, BTreeMap::new())?,
+        }
+        if let Err(e) = machine::make(&name, new) {
+            let _ = disks::remove(&name);
+            return Err(e);
+        }
         known.push(name.clone());
         drop(building);
-        let machine = Machine { images, name };
+        let machine = Machine {
+            builds,
+            name,
+            kept: false,
+        };
         machine::start_now(&machine.name, matches!(network, Network::Direct))?;
         Ok(machine)
     }
 
     /// Runs `argv` in it, as root (a build's machine has no other user), and what it says said, but
     /// for its stdout if that's to go `into` something. An error unless it exits 0.
-    fn run<'e>(
+    fn run(
         &self,
         argv: &[String],
-        env: impl Iterator<Item = (&'e String, &'e String)>,
+        env: &BTreeMap<String, String>,
         cwd: Option<&str>,
         into: Option<&mut Vec<u8>>,
     ) -> io::Result<()> {
-        // Each once: the last one given is the step's.
-        let env: BTreeMap<_, _> = env.collect();
         let start = Start {
             argv: argv.to_vec(),
-            env: env
-                .into_iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            env: env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
             cwd: Some(cwd.unwrap_or("/").into()),
             ..Start::default()
         };
@@ -362,11 +296,28 @@ impl<'a> Machine<'a> {
             let watching = scope.spawn(|| {
                 watch.until(&ended, stall::QUIET, |quiet| self.say_stalled(quiet));
             });
-            let done = step(&mut Saying(self.images.say, &watch));
+            let done = step(&mut Saying(self.builds.say, &watch));
             ended.store(true, Ordering::Relaxed);
             watching.thread().unpark();
             done
         })
+    }
+
+    /// Keeps its disk as `disk`, with `labels`, its machine gone: stopped first, and refused unless
+    /// that left the disk clean.
+    fn keep(&mut self, disk: &str, labels: BTreeMap<String, String>) -> io::Result<()> {
+        machine::delete_now(&self.name, false)?;
+        let store = disks::store();
+        if !bottle_disk::clean(&store.existing(&self.name)?)? {
+            return Err(other(format!(
+                "{}'s disk wasn't left clean: its VM was killed, or crashed",
+                self.name
+            )));
+        }
+        store.label(&self.name, labels, &[])?;
+        disks::rename(&self.name, disk)?;
+        self.kept = true;
+        Ok(())
     }
 
     fn logs(&self) -> String {
@@ -407,7 +358,7 @@ impl<'a> Machine<'a> {
         said.push("its logs, at the end:".into());
         said.extend(self.tail(20).lines().map(String::from));
         let said = said.join("\n  ") + "\n";
-        self.images.say.say(said.as_bytes());
+        self.builds.say.say(said.as_bytes());
     }
 
     /// Says what became of its requests to the hosts its policy caches, if it made any, from the line
@@ -418,7 +369,7 @@ impl<'a> Machine<'a> {
             let said = format!(
                 "cached hosts: {hit} answered from the cache, {kept} kept, {passed} passed on\n"
             );
-            self.images.say.say(said.as_bytes());
+            self.builds.say.say(said.as_bytes());
         }
     }
 }
@@ -430,6 +381,9 @@ impl Drop for Machine<'_> {
             building.retain(|name| *name != self.name);
             // Gone already, if its disk was kept.
             let _ = machine::delete_now(&self.name, true);
+            if !self.kept {
+                let _ = disks::remove(&self.name);
+            }
         }
     }
 }

@@ -4,6 +4,18 @@
 //! {"features": ["claude", "jvm:version=25", "tools"], "memory": "8G"}
 //! ```
 //!
+//! A spec gives the bottle's disks, by the path each is at in it, and how big each can grow (see
+//! bottle-vm's disks.rs). `/` is its root, where all it changes goes, 64G unless it says: every
+//! bottle has one. Any other is mounted there, read-write. Whose a disk is, and so how long it's
+//! kept, is the bottle's creator's to say (bottle: a thread's, or its sidecar's):
+//!
+//! ```json
+//! {"features": ["claude"], "memory": "4G", "disks": {"/": "100G", "/data": "100G"}}
+//! ```
+//!
+//! A spec from before disks were one thing has `"disk": "50G"`, its root's. It's read as if it said
+//! that in `disks`, and written that way.
+//!
 //! A spec can also give the bottle permissions, what bottle serve lets it do beyond what every bottle
 //! may (see PERMISSIONS), and labels: its creator's names for it, which bottle-vm doesn't read (bottle's
 //! say which thread it's for), shown with its machine (`bottle-vm ls`) and to bottles with
@@ -28,13 +40,14 @@ use crate::features;
 
 /// A spec, as bottle keeps it: as canonical gives it, or (on its way there) as a command changes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, from = "Written")]
 pub struct Spec {
     #[serde(default)]
     pub features: Vec<String>,
     pub memory: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk: Option<String>,
+    /// Its disks: each one's size, in G, by its path, `/` its root's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub disks: BTreeMap<String, String>,
     /// Whether it can run VMs of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nested: bool,
@@ -43,6 +56,50 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
 }
+
+/// A spec as it's written: as Spec is, or as it was before disks were one thing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    #[serde(default)]
+    features: Vec<String>,
+    memory: String,
+    #[serde(default)]
+    disks: BTreeMap<String, String>,
+    #[serde(default)]
+    disk: Option<String>,
+    #[serde(default)]
+    nested: bool,
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
+}
+
+impl From<Written> for Spec {
+    fn from(written: Written) -> Spec {
+        Spec {
+            features: written.features,
+            memory: written.memory,
+            disks: disks_of(written.disk, written.disks),
+            nested: written.nested,
+            permissions: written.permissions,
+            labels: written.labels,
+        }
+    }
+}
+
+/// A spec's disks, from what it says of them: `disks`, else, from before disks were one thing, its
+/// root's size (`disk`).
+pub fn disks_of(root: Option<String>, disks: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut all: BTreeMap<String, String> =
+        root.map(|r| (ROOT.to_string(), r)).into_iter().collect();
+    all.extend(disks);
+    all
+}
+
+/// Where a bottle's root is, as its disks say it.
+pub const ROOT: &str = "/";
 
 impl Spec {
     /// A spec from its JSON, as a test writes one.
@@ -60,22 +117,30 @@ impl Spec {
         )
     }
 
-    /// Its disk in GiB; None: bottle-vm's default (64G, sparse).
-    pub fn disk_gib(&self) -> Option<u64> {
-        self.disk
-            .as_deref()
-            .and_then(|d| d[..d.len() - 1].parse().ok())
+    /// Its root's size in GiB: bottle's default (repos::DEFAULT_DISK) unless it says.
+    pub fn root_gib(&self) -> u64 {
+        gib(self
+            .disks
+            .get(ROOT)
+            .map_or(crate::repos::DEFAULT_DISK, String::as_str))
+    }
+
+    /// Its disks but its root, each one's size by its path.
+    pub fn mounted(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.disks.iter().filter(|(path, _)| *path != ROOT)
     }
 }
 
 pub const KEYS: [&str; 6] = [
     "features",
     "memory",
-    "disk",
+    "disks",
     "nested",
     "permissions",
     "labels",
 ];
+/// What a spec from before disks were one thing has, besides KEYS.
+const OLD_KEYS: [&str; 1] = ["disk"];
 /// What a bottle may be allowed beyond answering messages (serve/messages.rs), and what its agent
 /// is told it can do with each (bottles' context).
 pub const PERMISSIONS: [(&str, &str); 2] = [
@@ -110,7 +175,7 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
     let mut unknown: Vec<&str> = data
         .keys()
         .map(String::as_str)
-        .filter(|k| !KEYS.contains(k))
+        .filter(|k| !KEYS.contains(k) && !OLD_KEYS.contains(k))
         .collect();
     unknown.sort();
     if !unknown.is_empty() {
@@ -152,17 +217,45 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
         "memory".into(),
         canonical_memory(memory, memory_mib, place)?.into(),
     );
-    match data.get("disk") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(disk)) if is_disk(disk) => {
-            spec.insert("disk".into(), disk.to_uppercase().into());
+    let sizes: BTreeMap<String, String> = match data.get("disks") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        // One that isn't a string is said as it's given, by is_disk's refusal below.
+        Some(Value::Object(given)) => (given.iter())
+            .map(|(path, size)| {
+                let size = size.as_str().map_or_else(|| size.to_string(), String::from);
+                (path.clone(), size)
+            })
+            .collect(),
+        Some(_) => {
+            return Err(r#"disks maps paths to sizes, e.g. {"/": "64G", "/data": "100G"}"#.into());
         }
+    };
+    let root = match data.get("disk") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(disk)) => Some(disk.clone()),
         Some(disk) => {
             return Err(format!(
                 r#"invalid disk {}: give a size in G, e.g. "50G""#,
                 disk
             ));
         }
+    };
+    let given = disks_of(root, sizes);
+    let mut disks = BTreeMap::new();
+    for (path, size) in given {
+        if path != ROOT {
+            check_disk_path(&path)?;
+        }
+        if !is_disk(&size) {
+            return Err(format!(
+                r#"invalid size {} for the disk at {path}: give a size in G, e.g. "100G""#,
+                crate::quoted(&size)
+            ));
+        }
+        disks.insert(path, size.to_uppercase());
+    }
+    if !disks.is_empty() {
+        spec.insert("disks".into(), json!(disks));
     }
     match data.get("nested") {
         None | Some(Value::Bool(false)) => {}
@@ -246,6 +339,62 @@ fn is_label(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+}
+
+/// Where a disk can't be mounted: the system's own directories, which the bottle's image has (or, for
+/// /mnt/objects, bottle mounts its repos' objects under), and $HOME's parent.
+const NOT_A_DISK_PATH: [&str; 15] = [
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/mnt/objects",
+    "/proc",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/var",
+    "/root",
+];
+
+/// Refused unless `path` is somewhere a disk can be mounted: absolute, plain (no `.` or `..`, no empty
+/// part), not / or /home, and nowhere in the system's own directories (NOT_A_DISK_PATH).
+pub fn check_disk_path(path: &str) -> Result<(), String> {
+    let plain = path.starts_with('/')
+        && path.len() > 1
+        && path[1..]
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+    if !plain {
+        return Err(format!(
+            "invalid disk path {}: an absolute path of letters, digits, '.', '_' and '-', e.g. /data",
+            crate::quoted(path)
+        ));
+    }
+    if path == "/home" || NOT_A_DISK_PATH.iter().any(|dir| within(path, dir)) {
+        return Err(format!(
+            "a disk can't be at {path}: it's the system's (not in {}, or /home itself)",
+            NOT_A_DISK_PATH.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `path` is directory `dir`, or in it.
+pub fn within(path: &str, dir: &str) -> bool {
+    path == dir || path.starts_with(&format!("{dir}/"))
+}
+
+/// A size in G, as a spec has it ("100G"), in GiB.
+pub fn gib(size: &str) -> u64 {
+    size[..size.len() - 1].parse().unwrap_or(0)
 }
 
 fn is_disk(disk: &str) -> bool {
@@ -440,6 +589,74 @@ mod tests {
     }
 
     #[test]
+    fn disks_are_paths_a_disk_can_be_at_with_sizes_in_g() {
+        let spec =
+            canon(json!({"memory": "2G", "disks": {"/": "80g", "/data": "100g", "/srv/db": "5G"}}))
+                .unwrap();
+        assert_eq!(
+            spec["disks"],
+            json!({"/": "80G", "/data": "100G", "/srv/db": "5G"})
+        );
+        let typed_spec = typed(spec.clone());
+        assert_eq!(typed_spec.root_gib(), 80);
+        assert_eq!(
+            typed_spec
+                .mounted()
+                .map(|(p, _)| p.as_str())
+                .collect::<Vec<_>>(),
+            ["/data", "/srv/db"]
+        );
+        assert_eq!(gib("100G"), 100);
+        assert!(
+            canon(json!({"memory": "2G", "disks": {}}))
+                .unwrap()
+                .get("disks")
+                .is_none()
+        );
+        for (disks, message) in [
+            (json!(["/data"]), "disks maps paths to sizes"),
+            (
+                json!({"/data": "100"}),
+                "invalid size \"100\" for the disk at /data",
+            ),
+            (json!({"/data": "0G"}), "invalid size"),
+            (json!({"/": "512M"}), "invalid size"),
+            (json!({"data": "1G"}), "invalid disk path"),
+            (json!({"/data/": "1G"}), "invalid disk path"),
+            (json!({"/a/../etc": "1G"}), "invalid disk path"),
+            (json!({"/my data": "1G"}), "invalid disk path"),
+            (json!({"/etc": "1G"}), "a disk can't be at /etc"),
+            (
+                json!({"/var/lib/db": "1G"}),
+                "a disk can't be at /var/lib/db",
+            ),
+            (json!({"/mnt/objects/x": "1G"}), "can't be at"),
+            (json!({"/home": "1G"}), "can't be at /home"),
+        ] {
+            let refused = canon(json!({"memory": "2G", "disks": disks})).unwrap_err();
+            assert!(refused.contains(message), "{disks}: {refused}");
+        }
+        canon(json!({"memory": "2G", "disks": {"/home/genie/cache": "1G", "/mnt/data": "1G"}}))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_spec_from_before_disks_were_one_thing_says_them_in_disks() {
+        let old = json!({"memory": "2G", "disk": "50g", "disks": {"/data": "100G"}});
+        let spec = canon(old.clone()).unwrap();
+        assert_eq!(spec["disks"], json!({"/": "50G", "/data": "100G"}));
+        assert!(spec.get("disk").is_none());
+        // Read from where it's kept, it's the same, and written as it is now.
+        let read: Spec = serde_json::from_value(old).unwrap();
+        assert_eq!(read.root_gib(), 50);
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["disks"]["/data"],
+            "100G"
+        );
+        assert!(serde_json::to_value(&read).unwrap().get("disk").is_none());
+    }
+
+    #[test]
     fn permissions_are_sorted_once_each_and_left_out_when_none() {
         let spec = canon(
             json!({"memory": "2G", "permissions": ["message-any", "list-bottles", "message-any"]}),
@@ -479,28 +696,27 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_in_whole_g_or_none() {
-        let spec = canon(json!({"memory": "2G", "disk": "50g"})).unwrap();
+    fn a_root_in_whole_g_or_the_default() {
+        let spec = canon(json!({"memory": "2G", "disks": {"/": "50g"}})).unwrap();
         assert_eq!(
-            (spec["disk"].as_str(), typed(spec.clone()).disk_gib()),
-            (Some("50G"), Some(50))
+            (spec["disks"]["/"].as_str(), typed(spec.clone()).root_gib()),
+            (Some("50G"), 50)
         );
         assert_eq!(canon(spec.clone()).unwrap(), spec);
-        assert_eq!(typed(json!({"memory": "2G"})).disk_gib(), None);
-        for disk in [
-            json!("50"),
-            json!("512M"),
-            json!("0G"),
-            json!(50),
-            json!("1.5G"),
-        ] {
+        assert_eq!(typed(json!({"memory": "2G"})).root_gib(), 64);
+        for disk in [json!("50"), json!("512M"), json!("0G"), json!("1.5G")] {
             assert!(
                 canon(json!({"memory": "2G", "disk": disk}))
                     .unwrap_err()
-                    .contains("invalid disk"),
+                    .contains("invalid size"),
                 "{disk}"
             );
         }
+        assert!(
+            canon(json!({"memory": "2G", "disk": 50}))
+                .unwrap_err()
+                .contains("invalid disk")
+        );
     }
 
     #[test]

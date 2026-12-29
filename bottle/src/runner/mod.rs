@@ -1,4 +1,4 @@
-//! `bottle-cli runner`: the other machines bottle makes bottles on, over ssh.
+//! `bottle runner`: the other machines bottle makes bottles on, over ssh.
 //!
 //! A runner is a Linux machine with /dev/kvm, reached as the user's own ssh reaches it: a
 //! DESTINATION from ~/.ssh/config, or user@host, with their keys and agent. ssh runs in batch mode,
@@ -11,10 +11,12 @@
 //! $BOTTLE_RUNNER_DISTS instead, if it's set): every distribution is built with bottle-runner, so none
 //! is built for a runner when it's used.
 //!
-//! `on NAME COMMAND...` is bottle-runner's COMMAND there, its own machines by their own names: its
-//! output, exit status and (for `exec -t` and `shell`) terminal this process's; `--connect-timeout
-//! SECONDS` before NAME waits that long for it to answer, not 10 (a list asks briefly). Paths in its
-//! arguments are the runner's. What it reads of this machine's comes on its stdin. `runner ssh` is the shared connection, for a
+//! bottle asks bottle-runner there for what it does with a runner's machines as it asks this
+//! machine's, as a command it runs (`command`): ssh there, over the shared connection, the runner's
+//! distribution made current first. `bottle vm --runner NAME ARGS...` is bottle-runner's ARGS there,
+//! its own machines by their own names (`passthrough`): its output, exit status and (for `exec -t`
+//! and `shell`) terminal this process's. Paths in its arguments are the runner's. What it reads of
+//! this machine's comes on its stdin. `runner ssh` is the shared connection, for a
 //! command there: what git's GIT_SSH_COMMAND can be, with a URL `NAME:PATH` and
 //! GIT_SSH_VARIANT=simple. `runner check` says what a machine (a runner's, or one to add) is and
 //! what it lacks, and adds nothing.
@@ -30,17 +32,19 @@
 //! snapshots are here and they can resume anywhere, and stops its other running machines (asking
 //! first, on a terminal; told no, or with no one to ask, it touches nothing and stays attached), and
 //! marks it detached; `--offline` marks one that's off already, unasked. A detached runner isn't asked
-//! anything. Using one again (`on`, `runner ssh`) attaches it again if it answers, and says it's
+//! anything. Using one again (anything bottle asks of it, `runner ssh`) attaches it again if it answers, and says it's
 //! off if it doesn't; `runner attach` does that alone, and names the machines detaching it stopped.
 //! Machines left there as bottle's no longer (`leave`: a thread's bottle, its thread taken over while
 //! the runner was off) are bottle's CLI's to delete as `runner attach` attaches it (clear_left);
-//! while any is, using it doesn't attach it, but says to.
+//! while any is, using it doesn't attach it, but says to. So with disks left there (`leave_disk`:
+//! a deleted thread's, or one a thread was given a new one in place of, while the runner was off),
+//! which attaching it deletes, unasked: whoever left them agreed to that.
 //! `runner rm` forgets one, touching nothing there. `runner home` says its user's home there, which
 //! paths there (a forward's sockets, say) are under: asked once, and kept with it.
 //!
 //! Runners are listed in bottle's home, runners.json, `{"version": 1, "runners": {NAME: {"ssh":
 //! DESTINATION, "home": PATH, "detached": {"at": SECONDS, "stopped": [MACHINE]...}, "left": {MACHINE:
-//! {...}}}}}`, what's said of a machine left its leaver's; what else an
+//! {...}}, "left_disks": [DISK]...}}}`, what's said of a machine left its leaver's; what else an
 //! entry says is kept as it is.
 
 use ssh::Runner;
@@ -56,18 +60,17 @@ use serde::{Deserialize, Serialize};
 mod commands;
 mod dist;
 mod forward;
-mod on;
 mod ssh;
+mod there;
 
 pub use commands::{ask, main};
 pub use forward::forward_until;
-pub use on::on;
+pub use there::{command, passthrough, reached};
 
 const USAGE: &str = "runner add NAME --ssh DESTINATION | runner ls [--json] | runner rm NAME \
                      | runner ssh NAME [COMMAND]... | runner check NAME|DESTINATION [--json] \
                      | runner detach NAME [--offline] | runner attach NAME \
-                     | runner home NAME | runner forward NAME THERE=HERE... \
-                     | on [--connect-timeout SECONDS] NAME COMMAND [ARG]...";
+                     | runner home NAME | runner forward NAME THERE=HERE...";
 
 /// ssh's own failures, connecting or authenticating, exit 255.
 const SSH_FAILED: i32 = 255;
@@ -137,19 +140,48 @@ fn registered() -> io::Result<BTreeMap<String, Entry>> {
     Ok(registry()?.runners)
 }
 
-/// Machines left on runner `name` (`left`), each a JSON object of what's said of it, by machine.
+/// Machines left on runner `name` (`leave`), each a JSON object of what's said of it, by machine.
 pub fn left(name: &str) -> io::Result<BTreeMap<String, serde_json::Value>> {
-    Ok(registered()?
-        .remove(name)
-        .and_then(|e| e.rest.get("left").and_then(|l| l.as_object()).cloned())
-        .map(|l| l.into_iter().collect())
-        .unwrap_or_default())
+    left_in(name, "left")
 }
 
 /// Machine `machine`, on runner `name`, left there as bottle's no longer, `about` it saying what of: for
 /// whoever attaches the runner again to delete. One that's not detached is detached, unasked, as
 /// `runner detach --offline` does: that's what's answered by attaching it.
 pub fn leave(name: &str, machine: &str, about: serde_json::Value) -> io::Result<()> {
+    leave_in(name, "left", machine, about)
+}
+
+/// Machine `machine`, left on runner `name`, no longer: deleted, or bottle's again.
+pub fn unleave(name: &str, machine: &str) -> io::Result<()> {
+    unleave_in(name, "left", machine)
+}
+
+/// Disks left on runner `name` to be deleted (`leave_disk`), by name.
+pub fn left_disks(name: &str) -> io::Result<Vec<String>> {
+    Ok(left_in(name, "left_disks")?.into_keys().collect())
+}
+
+/// Disk `disk`, on runner `name`, left there for whoever attaches the runner again to delete:
+/// its thread's deleted, or has a new one, and it was off. Detached, as `leave` does.
+pub fn leave_disk(name: &str, disk: &str) -> io::Result<()> {
+    leave_in(name, "left_disks", disk, serde_json::json!({}))
+}
+
+/// Disk `disk`, left on runner `name`, no longer: deleted.
+pub fn unleave_disk(name: &str, disk: &str) -> io::Result<()> {
+    unleave_in(name, "left_disks", disk)
+}
+
+fn left_in(name: &str, key: &str) -> io::Result<BTreeMap<String, serde_json::Value>> {
+    Ok(registered()?
+        .remove(name)
+        .and_then(|e| e.rest.get(key).and_then(|l| l.as_object()).cloned())
+        .map(|l| l.into_iter().collect())
+        .unwrap_or_default())
+}
+
+fn leave_in(name: &str, key: &str, item: &str, about: serde_json::Value) -> io::Result<()> {
     let mut registry = registry()?;
     let entry = registry
         .runners
@@ -163,23 +195,22 @@ pub fn leave(name: &str, machine: &str, about: serde_json::Value) -> io::Result<
     }
     let left = entry
         .rest
-        .entry("left")
+        .entry(key)
         .or_insert_with(|| serde_json::json!({}));
     if let Some(left) = left.as_object_mut() {
-        left.insert(machine.into(), about);
+        left.insert(item.into(), about);
     }
     write_registry(&registry)
 }
 
-/// Machine `machine`, left on runner `name`, no longer: deleted, or bottle's again.
-pub fn unleave(name: &str, machine: &str) -> io::Result<()> {
+fn unleave_in(name: &str, key: &str, item: &str) -> io::Result<()> {
     let mut registry = registry()?;
     if let Some(entry) = registry.runners.get_mut(name)
-        && let Some(left) = entry.rest.get_mut("left").and_then(|l| l.as_object_mut())
+        && let Some(left) = entry.rest.get_mut(key).and_then(|l| l.as_object_mut())
     {
-        left.remove(machine);
+        left.remove(item);
         if left.is_empty() {
-            entry.rest.remove("left");
+            entry.rest.remove(key);
         }
     }
     write_registry(&registry)

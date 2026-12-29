@@ -113,7 +113,7 @@ fn given_one_while_it_runs_it_has_it_at_once() {
         "32G",
     ]);
     assert!(
-        out.contains("Set thread fix-it's sidecar: features [], memory 32G (overridden), runner desktop (overridden)"),
+        out.contains("Set thread fix-it's sidecar: features [], memory 32G (overridden), disks [/:64G], runner desktop (overridden)"),
         "{out}"
     );
     assert!(out.contains("It's there now, as `ssh sidecar`"), "{out}");
@@ -323,7 +323,10 @@ fn it_starts_with_the_thread() {
 fn a_repos_sidecars_have_what_it_says_but_for_what_a_thread_says_itself() {
     let s = Sidecar::new();
     let configure = |args: &[&str]| s.f.ok(&[&["sidecar", "configure"][..], args].concat());
-    assert_eq!(configure(&[]).trim(), "features [], memory 2G, runner none");
+    assert_eq!(
+        configure(&[]).trim(),
+        "features [], memory 2G, disks [/:64G], runner none"
+    );
     // With no runner of the repo's for them, one has to be said.
     let refused = s.f.bottle(&["sidecar", "add", "fix-it"]);
     assert!(
@@ -340,7 +343,8 @@ fn a_repos_sidecars_have_what_it_says_but_for_what_a_thread_says_itself() {
         "tools",
     ]);
     configure(&["--nested-virtualization"]);
-    let repos = "features [tools], memory 32G, nested virtualization, runner desktop";
+    let repos =
+        "features [tools], memory 32G, disks [/:64G], nested virtualization, runner desktop";
     assert_eq!(configure(&[]).trim(), repos);
     // Kept, whatever else of the repo's is changed.
     s.f.ok(&["configure", "--memory", "3G"]);
@@ -366,7 +370,7 @@ fn a_repos_sidecars_have_what_it_says_but_for_what_a_thread_says_itself() {
     configure(&["--feature", "jvm:version=21"]);
     let shown = configure(&["fix-it"]);
     assert!(
-        shown.starts_with("features [jvm:version=21, tools], memory 64G (overridden), no nested virtualization (overridden), runner desktop;"),
+        shown.starts_with("features [jvm:version=21, tools], memory 64G (overridden), disks [/:64G], no nested virtualization (overridden), runner desktop;"),
         "{shown}"
     );
     assert_eq!(made()["nested"], false);
@@ -409,13 +413,13 @@ fn configured_as_the_repos_spec_is_shown_and_removed() {
         "--memory",
         "64G",
         "--disk",
-        "100G",
+        "/:100G",
     ]);
     assert_eq!(
         s.f.ok(&["sidecar", "configure", "fix-it"]).trim(),
         format!(
             "features [jvm:version=21 (overridden), tools (overridden)], memory 64G (overridden), \
-             disk 100G (overridden), runner desktop (overridden); bottle {}, running",
+             disks [/:100G (overridden)], runner desktop (overridden); bottle {}, running",
             s.sidecar
         )
     );
@@ -427,6 +431,7 @@ fn configured_as_the_repos_spec_is_shown_and_removed() {
         "--no-feature",
         "jvm",
         "--no-disk",
+        "/",
         "--runner",
         "big",
     ]);
@@ -590,7 +595,8 @@ fn its_runner_turned_off_holds_nothing_up() {
     let s = Sidecar::with_one();
     s.desktop.power(false);
     let row = s.f.table("THREAD").remove(0);
-    assert_eq!(row["SIDECAR"], "desktop (unreachable)", "{row:?}");
+    // Its root's there, how much of it is used unknown.
+    assert_eq!(row["SIDECAR"], "desktop (unreachable) ?/64G", "{row:?}");
     let out = s.f.bottle(&["claude", "fix-it"]);
     assert!(out.stderr.contains("didn't start"), "{}", out.stderr);
     // A pause leaves it there, and a resume goes on without it.
@@ -629,7 +635,10 @@ fn its_runner_turned_off_holds_nothing_up() {
     s.f.ok(&["claude", "fix-it"]);
     assert_eq!(s.grants(), json!({"sidecar": s.sidecar}));
     assert_eq!(gone(&s), before + 1);
-    assert_eq!(s.f.table("THREAD")[0]["SIDECAR"], "desktop (running)");
+    assert_eq!(
+        s.f.table("THREAD")[0]["SIDECAR"],
+        "desktop (running) 0B/64G"
+    );
 }
 
 #[test]
@@ -797,4 +806,95 @@ fn one_a_thread_hasnt_got_is_neither_stopped_nor_started() {
         assert_ne!(out.code, 0);
         assert!(out.stderr.contains(why), "{}", out.stderr);
     }
+}
+
+/// The disks of images on desktop.
+fn images_on_desktop(s: &Sidecar) -> usize {
+    let disks = s.desktop.cli()["disks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    disks
+        .iter()
+        .filter(|d| d["labels"].get("bottle.inputs").is_some())
+        .count()
+}
+
+#[test]
+fn its_image_is_kept_while_its_thread_is_paused_and_goes_when_its_taken_away() {
+    let s = Sidecar::with_one();
+    s.f.ok(&["pause", "fix-it"]);
+    // Anything built there sweeps.
+    let mut state = s.desktop.cli();
+    state["disks"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+        "name": "stale", "created": 1, "size_gib": 64, "used": 0,
+        "labels": {"bottle.inputs": "old"}}));
+    harness::write_json(&s.desktop.state_path(), &state);
+    let before = images_on_desktop(&s);
+    s.f.ok(&["claude", "fix-it"]);
+    s.f.ok(&["pause", "fix-it"]);
+    assert_eq!(images_on_desktop(&s), before - 1);
+    s.f.ok(&["sidecar", "remove", "fix-it"]);
+    // It goes with the next sweep there.
+    s.f.ok(&["runner", "attach", "desktop"]);
+    assert_eq!(images_on_desktop(&s), 0);
+}
+
+/// Whether bottle has a record of fix-it's sidecar, a machine of it on desktop, and its root there.
+fn sidecar_is_there(s: &Sidecar) -> (bool, bool, bool) {
+    let record =
+        s.f.thread_dir("fix-it")
+            .join("bottles")
+            .join(format!("{}.json", s.sidecar));
+    let state = s.desktop.cli();
+    (
+        record.exists(),
+        state["machines"].get(&s.sidecar).is_some(),
+        (state["disks"].as_array().unwrap())
+            .iter()
+            .any(|d| d["name"] == s.sidecar.as_str()),
+    )
+}
+
+/// Left on desktop by a pause while desktop was off.
+fn left_by_a_pause() -> Sidecar {
+    let s = Sidecar::with_one();
+    s.desktop.power(false);
+    let out = s.f.bottle(&["pause", "fix-it"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("is left on runner desktop"),
+        "{}",
+        out.stderr
+    );
+    s.desktop.power(true);
+    assert_eq!(sidecar_is_there(&s), (true, true, true));
+    s
+}
+
+#[test]
+fn one_left_by_a_pause_goes_when_its_runner_is_attached() {
+    let s = left_by_a_pause();
+    let out = s.f.bottle(&["runner", "attach", "desktop"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let said = format!(
+        "Deleted {}, thread fix-it's sidecar, left on runner desktop",
+        s.sidecar
+    );
+    assert!(out.stderr.contains(&said), "{}", out.stderr);
+    assert_eq!(sidecar_is_there(&s), (false, false, false));
+    // The thread resumes as any paused one does, with a sidecar made again.
+    s.f.ok(&["claude", "fix-it"]);
+    assert_eq!(sidecar_is_there(&s), (true, true, true));
+}
+
+#[test]
+fn one_left_by_a_pause_goes_with_the_next_sweep_on_its_runner() {
+    let s = left_by_a_pause();
+    // Another thread's bottle there: an image built for it, and a sweep.
+    s.f.ok(&["new", "other", "--runner", "desktop"]);
+    assert_eq!(sidecar_is_there(&s), (false, false, false));
 }

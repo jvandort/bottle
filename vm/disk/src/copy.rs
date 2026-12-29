@@ -41,23 +41,35 @@ fn shared(source: &File, to: &Path) -> io::Result<bool> {
 fn used(mut source: &File, mut to: &File) -> io::Result<()> {
     let bytes = source.metadata()?.len();
     to.set_len(bytes)?;
-    let mut at = 0;
-    while at < bytes {
-        let data = match rustix::fs::seek(source, rustix::fs::SeekFrom::Data(at)) {
-            Ok(data) => data,
-            // Nothing but a hole is left.
-            Err(Errno::NXIO) => break,
-            Err(e) => return Err(e.into()),
-        };
-        let hole = rustix::fs::seek(source, rustix::fs::SeekFrom::Hole(data))?;
+    for (data, hole) in extents(source, bytes)? {
         source.seek(SeekFrom::Start(data))?;
         to.seek(SeekFrom::Start(data))?;
         if io::copy(&mut source.take(hole - data), &mut to)? != hole - data {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        at = hole;
     }
     Ok(())
+}
+
+/// The stretches of `file`'s first `size` bytes that have data, start to end, by SEEK_DATA and
+/// SEEK_HOLE: all of it, where the filesystem can't say.
+pub fn extents(file: &File, size: u64) -> io::Result<Vec<(u64, u64)>> {
+    use rustix::fs::{SeekFrom as At, seek};
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < size {
+        let data = match seek(file, At::Data(at)) {
+            Ok(data) => data,
+            // Nothing but a hole is left.
+            Err(Errno::NXIO) => break,
+            Err(Errno::INVAL) if at == 0 => return Ok(vec![(0, size)]),
+            Err(e) => return Err(e.into()),
+        };
+        let hole = seek(file, At::Hole(data))?.min(size);
+        found.push((data, hole));
+        at = hole;
+    }
+    Ok(found)
 }
 
 #[cfg(test)]

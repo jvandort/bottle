@@ -16,7 +16,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use bottle_formats::image::{On, Recipe, Step};
+use bottle_formats::image;
 use bottle_formats::policy::{Cached, HTTP_PORT, HTTPS_PORT};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -65,13 +65,6 @@ fi
 "#;
 /// What runs a feature's install.sh ($1 and on), saying whose ($0) it is.
 const INSTALLING: &str = r#"echo "Installing feature $0"; exec "$@""#;
-/// The label an image with features records them in: the ones bottle ships.
-pub const FEATURES_LABEL: &str = "bottle.features";
-/// The label an image with a repo's feature records the repo's key in.
-pub const REPO_LABEL: &str = "bottle.repo";
-/// The label an image with repos' features records them in: git's id for each one's directory, in
-/// the order REPO_LABEL has the repos, as words.
-pub const REPO_FEATURE_LABEL: &str = "bottle.repo-feature";
 /// The label every image has its packages in, as dpkg-query lists them (see `record`).
 pub const PACKAGES_LABEL: &str = "bottle.packages";
 /// The label an image that was updated has what for in (updates::Update::tried).
@@ -81,11 +74,88 @@ const REMOTE_USER: &str = "genie";
 
 type Result<T> = std::result::Result<T, String>;
 
+/// What builds one of an image's disks: what it's on, its steps, and labels it's given.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Recipe {
+    pub on: On,
+    pub steps: Vec<Step>,
+    pub labels: BTreeMap<String, String>,
+}
+
+/// What a disk is built on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum On {
+    /// A registry's image, pulled onto a disk of its own first.
+    Pull(String),
+    /// A disk, by its name: the new one is on it.
+    Disk(String),
+    /// A disk, by its name, to update: the steps run on a copy of it, on the same disk.
+    Update(String),
+}
+
+/// One thing a build does. Env sets variables for the steps after it, and for every machine on the
+/// image, which bottle gives them as it makes one.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Step {
+    Run {
+        run: Vec<String>,
+        env: BTreeMap<String, String>,
+        cwd: Option<String>,
+    },
+    Env {
+        env: BTreeMap<String, String>,
+    },
+    Label {
+        label: String,
+        run: Vec<String>,
+    },
+}
+
+/// `steps` as bottle-runner runs them, each with `env` and what the Env steps before it set, under
+/// its own; and that environment after them all.
+pub fn wire(
+    steps: &[Step],
+    mut env: BTreeMap<String, String>,
+) -> (Vec<image::Step>, BTreeMap<String, String>) {
+    let mut wired = Vec::new();
+    for step in steps {
+        match step {
+            Step::Env { env: set } => env.extend(set.clone()),
+            Step::Run { run, env: own, cwd } => {
+                let mut all = env.clone();
+                all.extend(own.clone());
+                wired.push(image::Step::Run {
+                    run: run.clone(),
+                    env: all,
+                    cwd: cwd.clone(),
+                });
+            }
+            Step::Label { label, run } => wired.push(image::Step::Label {
+                label: label.clone(),
+                run: run.clone(),
+                env: env.clone(),
+            }),
+        }
+    }
+    (wired, env)
+}
+
+/// What a bottle runs as it starts: ENTRYPOINT, then CMD.
+pub fn run() -> Vec<String> {
+    ENTRYPOINT
+        .iter()
+        .chain(&CMD)
+        .map(|s| s.to_string())
+        .collect()
+}
+
 pub fn tag(name: &str) -> String {
     format!("{REPOSITORY}/{name}:latest")
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -184,41 +254,73 @@ pub fn packages_tag(features: &[Feature], repos: &[&str]) -> String {
     format!("{REPOSITORY}/{PACKAGES}:{name}")
 }
 
-/// What the base image is built from: Debian's reference, what it runs, the base feature's
-/// directory, and how its packages are installed.
-pub fn base_inputs() -> Result<String> {
-    let mut digest = Sha256::new();
-    digest.update(json!([DEBIAN, ENTRYPOINT, CMD]).to_string().as_bytes());
-    digest.update(tree_hash(&features::dir().join(BASE))?.as_bytes());
-    // Which packages, its directory says.
-    digest.update(install_script(&[], &[], &[]).as_bytes());
-    Ok(hex(&digest.finalize()))
+/// The hashes of what images are built from, each file and directory read once: for as long as
+/// what's under them can be taken not to change, as for one command.
+#[derive(Default)]
+pub struct Hashes {
+    base: std::cell::OnceCell<String>,
+    /// tree_hash's, and those of single files (a repository's key), by path.
+    trees: std::cell::RefCell<BTreeMap<PathBuf, String>>,
+    files: std::cell::RefCell<BTreeMap<PathBuf, Vec<u8>>>,
 }
 
-/// What the base image with `features` is built from: base's inputs, and each feature's directory
-/// and options.
-pub fn inputs_hash(features: &[Feature]) -> Result<String> {
-    let mut digest = Sha256::new();
-    digest.update(base_inputs()?.as_bytes());
-    for f in features {
-        digest.update(format!("\0{}\0{}", f.spec(), tree_hash(&f.path)?).as_bytes());
+impl Hashes {
+    fn tree(&self, path: &Path) -> Result<String> {
+        if let Some(hash) = self.trees.borrow().get(path) {
+            return Ok(hash.clone());
+        }
+        let hash = tree_hash(path)?;
+        self.trees.borrow_mut().insert(path.into(), hash.clone());
+        Ok(hash)
     }
-    Ok(hex(&digest.finalize()))
-}
 
-/// What the packages of `features` are built from: base's inputs, and what's installed how, with the
-/// repositories' keys. Not the features' directories, so an install.sh that changes changes nothing
-/// here.
-pub fn packages_hash(features: &[Feature]) -> Result<String> {
-    let mut digest = Sha256::new();
-    digest.update(base_inputs()?.as_bytes());
-    digest.update(packages_script(features)?.as_bytes());
-    for (f, r) in repositories(features) {
-        let key = f.path.join(&r.key);
-        let key = fs::read(&key).map_err(|e| format!("{}: {e}", key.display()))?;
-        digest.update(Sha256::digest(key));
+    fn file(&self, path: &Path) -> Result<Vec<u8>> {
+        if let Some(hash) = self.files.borrow().get(path) {
+            return Ok(hash.clone());
+        }
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let hash = Sha256::digest(bytes).to_vec();
+        self.files.borrow_mut().insert(path.into(), hash.clone());
+        Ok(hash)
     }
-    Ok(hex(&digest.finalize()))
+
+    /// What the base image is built from: Debian's reference, what it runs, the base feature's
+    /// directory, and how its packages are installed.
+    pub fn base_inputs(&self) -> Result<String> {
+        if let Some(base) = self.base.get() {
+            return Ok(base.clone());
+        }
+        let mut digest = Sha256::new();
+        digest.update(json!([DEBIAN, ENTRYPOINT, CMD]).to_string().as_bytes());
+        digest.update(self.tree(&features::dir().join(BASE))?.as_bytes());
+        // Which packages, its directory says.
+        digest.update(install_script(&[], &[], &[]).as_bytes());
+        Ok(self.base.get_or_init(|| hex(&digest.finalize())).clone())
+    }
+
+    /// What the base image with `features` is built from: base's inputs, and each feature's
+    /// directory and options.
+    pub fn inputs_hash(&self, features: &[Feature]) -> Result<String> {
+        let mut digest = Sha256::new();
+        digest.update(self.base_inputs()?.as_bytes());
+        for f in features {
+            digest.update(format!("\0{}\0{}", f.spec(), self.tree(&f.path)?).as_bytes());
+        }
+        Ok(hex(&digest.finalize()))
+    }
+
+    /// What the packages of `features` are built from: base's inputs, and what's installed how, with
+    /// the repositories' keys. Not the features' directories, so an install.sh that changes changes
+    /// nothing here.
+    pub fn packages_hash(&self, features: &[Feature]) -> Result<String> {
+        let mut digest = Sha256::new();
+        digest.update(self.base_inputs()?.as_bytes());
+        digest.update(packages_script(features)?.as_bytes());
+        for (f, r) in repositories(features) {
+            digest.update(self.file(&f.path.join(&r.key))?);
+        }
+        Ok(hex(&digest.finalize()))
+    }
 }
 
 fn step_env() -> BTreeMap<String, String> {
@@ -344,10 +446,8 @@ pub fn base() -> Result<Recipe> {
     all.extend(steps(&base)?);
     Ok(Recipe {
         on: On::Pull(DEBIAN.into()),
-        entrypoint: Some(ENTRYPOINT.map(String::from).to_vec()),
-        cmd: Some(CMD.map(String::from).to_vec()),
         steps: all,
-        ..Recipe::default()
+        labels: BTreeMap::new(),
     })
 }
 
@@ -358,12 +458,11 @@ pub fn packages_with(
     features: &[Feature],
     repos: &[(Feature, &RepoFeature)],
 ) -> Result<Recipe> {
-    let (all, labels) = labelled(features, repos);
+    let all = with_repos(features, repos);
     Ok(Recipe {
-        on: On::Image(base.into()),
+        on: On::Disk(base.into()),
         steps: vec![script(&packages_script(&all)?), record()],
-        labels,
-        ..Recipe::default()
+        labels: BTreeMap::new(),
     })
 }
 
@@ -379,7 +478,6 @@ pub fn update(image: &str, features: &[Feature], tried: &str) -> Recipe {
         on: On::Update(image.into()),
         steps: vec![script(&update_script(&theirs)), record()],
         labels: BTreeMap::from([(TRIED_LABEL.into(), tried.into())]),
-        ..Recipe::default()
     }
 }
 
@@ -396,41 +494,24 @@ pub fn apt_repositories(features: &[Feature]) -> Vec<Repository> {
 
 /// What builds the base image with `features` on `packages`, their packages' image (tagged
 /// `image_tag(features)`, built from `inputs_hash(features)`). With repos' features (each extracted, and as it was
-/// found) installed after the rest, in order. Its labels say which repos', and their trees, apart from
-/// the features bottle ships, which the features label lists alone (see builds::expected_inputs).
+/// found) installed after the rest, in order.
 pub fn image_with(
     packages: &str,
     features: &[Feature],
     repos: &[(Feature, &RepoFeature)],
 ) -> Result<Recipe> {
-    let (all, labels) = labelled(features, repos);
     Ok(Recipe {
-        on: On::Image(packages.into()),
-        steps: steps(&all)?,
-        labels,
-        ..Recipe::default()
+        on: On::Disk(packages.into()),
+        steps: steps(&with_repos(features, repos))?,
+        labels: BTreeMap::new(),
     })
 }
 
-/// `features` and the repos', and the labels that say which they are.
-fn labelled(
-    features: &[Feature],
-    repos: &[(Feature, &RepoFeature)],
-) -> (Vec<Feature>, BTreeMap<String, String>) {
-    let mut specs: Vec<String> = features.iter().map(Feature::spec).collect();
-    specs.sort();
-    let mut labels = BTreeMap::from([(FEATURES_LABEL.into(), specs.join(" "))]);
+/// `features`, then the repos'.
+fn with_repos(features: &[Feature], repos: &[(Feature, &RepoFeature)]) -> Vec<Feature> {
     let mut all = features.to_vec();
-    if !repos.is_empty() {
-        let words = |of: fn(&RepoFeature) -> &str| {
-            let each: Vec<&str> = repos.iter().map(|(_, found)| of(found)).collect();
-            each.join(" ")
-        };
-        labels.insert(REPO_LABEL.into(), words(|f| &f.repo));
-        labels.insert(REPO_FEATURE_LABEL.into(), words(|f| &f.tree));
-        all.extend(repos.iter().map(|(feature, _)| feature.clone()));
-    }
-    (all, labels)
+    all.extend(repos.iter().map(|(feature, _)| feature.clone()));
+    all
 }
 
 // --- apt ------------------------------------------------------------------------
@@ -744,9 +825,13 @@ mod tests {
     #[test]
     fn images_are_named_in_full_and_base_is_the_base_feature_on_debian() {
         assert_eq!(tag("base"), "localhost/bottle/base:latest");
-        let recipe = serde_json::to_value(base().unwrap()).unwrap();
-        assert_eq!(recipe["on"]["pull"], DEBIAN);
-        let steps = recipe["steps"].as_array().unwrap();
+        let recipe = base().unwrap();
+        assert_eq!(recipe.on, On::Pull(DEBIAN.into()));
+        assert!(matches!(&recipe.steps[4], Step::Env { env } if env["LANG"] == "C.UTF-8"));
+        let (wired, env) = wire(&recipe.steps, BTreeMap::new());
+        assert_eq!(env["LANG"], "C.UTF-8");
+        let wired = serde_json::to_value(wired).unwrap();
+        let steps = wired.as_array().unwrap();
         assert!(steps[0]["run"][2].as_str().unwrap().contains(
             "dist-upgrade -y --no-install-recommends ca-certificates git openssh-server sudo tini"
         ));
@@ -763,11 +848,53 @@ mod tests {
                 "./install.sh"
             ])
         );
+        // Its environment is the next steps', under their own.
         assert_eq!(steps[4]["env"]["LANG"], "C.UTF-8");
         assert_eq!(
             steps.last().unwrap()["run"],
             json!(["/bin/sh", "-c", DISTRUST_BUILD_CA])
         );
+    }
+
+    #[test]
+    fn an_env_step_is_the_environment_of_the_steps_after_it_under_their_own() {
+        let vars = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let run = |env: BTreeMap<String, String>| Step::Run {
+            run: vec!["true".into()],
+            env,
+            cwd: None,
+        };
+        let steps = [
+            run(vars(&[("A", "own")])),
+            Step::Env {
+                env: vars(&[("A", "set"), ("B", "set")]),
+            },
+            run(vars(&[("B", "own")])),
+            Step::Label {
+                label: "l".into(),
+                run: vec!["true".into()],
+            },
+        ];
+        let (wired, env) = wire(&steps, vars(&[("A", "given"), ("C", "given")]));
+        let envs: Vec<_> = (wired.iter())
+            .map(|s| match s {
+                image::Step::Run { env, .. } | image::Step::Label { env, .. } => env.clone(),
+            })
+            .collect();
+        assert_eq!(
+            envs,
+            [
+                vars(&[("A", "own"), ("C", "given")]),
+                vars(&[("A", "set"), ("B", "own"), ("C", "given")]),
+                vars(&[("A", "set"), ("B", "set"), ("C", "given")]),
+            ]
+        );
+        assert_eq!(env, vars(&[("A", "set"), ("B", "set"), ("C", "given")]));
     }
 
     #[test]

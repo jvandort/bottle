@@ -1,4 +1,4 @@
-//! `bottle-cli serve`, end to end: started as bottle starts it, on sockets of its own, driven as
+//! `bottle serve`, end to end: started as bottle starts it, on sockets of its own, driven as
 //! bottle-runner drives it (a PROXY header, then the bottle's bytes) and as bottle does (JSON lines on its
 //! control socket). bottle-runner itself is a stand-in, for ssh and messages. Credentials are
 //! tests/credentials.rs'.
@@ -445,7 +445,8 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
             .collect();
         let after = argv.iter().position(|a| a == "--").unwrap() + 1;
         let stdin = fs::read_to_string(dir.join("stdin")).unwrap();
-        Some((argv[1].clone(), argv[after..].to_vec(), stdin))
+        // bottle-runner vm exec MACHINE ...
+        Some((argv[2].clone(), argv[after..].to_vec(), stdin))
     };
 
     // A bottle that may message any sends by name, as an address the recipient can answer.

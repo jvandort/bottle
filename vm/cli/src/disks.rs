@@ -1,152 +1,264 @@
-//! Disks kept apart from any machine, for machines to be made on: read-only under a machine's own
-//! (`New::disks`), or copied to start its own (`New::from`).
+//! The disks machines mount: bottle-disk's store, in $BOTTLE_VM_HOME/disks, told what machines have
+//! mounted, so it changes and deletes none from under them.
 //!
-//! A disk is $BOTTLE_VM_HOME/stages/DISK.ext4, and DISK.json its labels, which are its keeper's and
-//! not read here, and when it was kept.
+//!     bottle-vm disk create NAME --size GIB [--parent DISK] [--label NAME=VALUE]...
+//!     bottle-vm disk label NAME [NAME=VALUE]... [--unset NAME]...
+//!     bottle-vm disk grow NAME --size GIB
+//!     bottle-vm disk rm NAME...
+//!     bottle-vm disk ls [--json]
+//!     bottle-vm disk send NAME > STREAM
+//!     bottle-vm disk receive NAME < STREAM
+//!
+//! A disk is an ext4 filesystem, a sparse file: its size is how big it can grow, and it takes up only
+//! what's written to it. What's deleted in it is given back as it goes, as the guest mounts every
+//! disk with `discard` and trims it as it mounts and unmounts it (bottle-agent's mount_disk). It
+//! only grows: `grow` makes the file bigger, and the guest grows the filesystem to fit the next time
+//! it mounts it. One `create` makes is empty, its root directory its machine's user's (UID 1000,
+//! which bottle's base image gives genie).
+//!
+//! A disk made with `--parent` is on that disk: mounted at / in a machine, it's overlayfs's upper,
+//! over its parent's chain, read-only under it. A disk with children never changes, so no machine
+//! can mount it, and none is deleted, grown or renamed. Labels are their maker's: kept with the disk,
+//! and never read here.
+//!
+//! A machine's disks are there before it and after it: deleting it deletes none. `rm` refuses one a
+//! machine has mounted, as `send` does one whose machine runs. `send` writes a disk as a
+//! stream, for `receive` to make it again elsewhere (bottle_disk::stream).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
-use std::{fs, io};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-use serde::{Deserialize, Serialize};
+use bottle_disk::store::{InUse, Store, User};
+use bottle_formats::listing;
 
+use crate::FAILED;
 use crate::machine::{self, other};
 
-/// A kept disk.
-#[derive(Clone, Debug)]
-pub struct Disk {
-    pub name: String,
-    /// When it was kept, in milliseconds since 1970: 0 if that isn't known.
-    pub made: u64,
-    /// Whether a machine is on it, running or not.
-    pub used: bool,
-    /// Its keeper's.
-    pub labels: BTreeMap<String, String>,
+pub const USAGE: &str = "disk create NAME --size GIB [--parent DISK] [--label NAME=VALUE]... \
+                         | disk label NAME [NAME=VALUE]... [--unset NAME]... \
+                         | disk grow NAME --size GIB | disk rm NAME... | disk ls [--json] \
+                         | disk send NAME | disk receive NAME";
+
+/// Where disks are.
+pub(crate) fn dir() -> PathBuf {
+    crate::home().join("disks")
 }
 
-/// What's kept beside a disk. One from when bottle-vm built images has more, which isn't read.
-#[derive(Default, Serialize, Deserialize)]
-struct Note {
-    #[serde(default)]
+/// The store of disks here.
+pub fn store() -> Store {
+    Store::new(dir())
+}
+
+/// Held while what's mounted is looked at and acted on: a machine made, or a disk changed or
+/// deleted. Released as it's dropped.
+pub fn lock() -> io::Result<File> {
+    std::fs::create_dir_all(crate::home())?;
+    let file = File::create(crate::home().join(".disks.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Makes disk `name`, empty, able to grow to `gib`, on `parent` if it's given (see the store's
+/// create).
+pub fn create(
+    name: &str,
+    gib: u64,
+    parent: Option<&str>,
     labels: BTreeMap<String, String>,
-    /// Milliseconds since 1970.
-    #[serde(default)]
-    made: u64,
+) -> io::Result<()> {
+    let mke2fs = crate::mke2fs()?;
+    let _held = lock()?;
+    store().create(&mke2fs, name, gib, parent, labels, &in_use()?)
 }
 
-fn dir() -> PathBuf {
-    crate::home().join("stages")
+/// Makes disk `name` a copy of `from`, on its parent, with no labels.
+pub fn copy(from: &str, name: &str) -> io::Result<()> {
+    let _held = lock()?;
+    store().copy(from, name, &in_use()?)
 }
 
-fn note_of(disk: &Path) -> PathBuf {
-    disk.with_extension("json")
+/// Renames disk `from` to `to`, which no machine has mounted, or is on.
+pub fn rename(from: &str, to: &str) -> io::Result<()> {
+    let _held = lock()?;
+    store().rename(from, to, &in_use()?)
 }
 
-/// Disk `name`'s file, whether it's there or not.
-fn named(name: &str) -> io::Result<PathBuf> {
-    if !machine::is_name(name) {
-        return Err(other(format!(
-            "{name:?}: not a disk's name (letters, digits, . _ -)"
-        )));
-    }
-    Ok(dir().join(format!("{name}.ext4")))
+/// Deletes disk `name`, unless a machine has it mounted, or another disk is on it.
+pub fn remove(name: &str) -> io::Result<()> {
+    let _held = lock()?;
+    store().remove(name, &in_use()?)
 }
 
-/// The file of `disk`, a kept one's name or a path to one.
-pub fn find(disk: &str) -> io::Result<PathBuf> {
-    if disk.contains('/') {
-        return fs::canonicalize(disk).map_err(|e| other(format!("{disk}: {e}")));
-    }
-    let path = named(disk)?;
-    if !path.exists() {
-        return Err(other(format!("no disk {disk}")));
-    }
-    Ok(path)
+/// The disks machines have mounted, running or not, by name.
+pub fn in_use() -> io::Result<InUse> {
+    Ok(machine::mounted_disks()?
+        .into_iter()
+        .map(|(disk, (machine, _))| {
+            let user = User {
+                by: format!("machine {machine}"),
+                running: machine::is_running(&machine),
+            };
+            (disk, user)
+        })
+        .collect())
 }
 
-/// What a machine's disk at `path` is called: its name, if it's kept here, else the path.
-pub fn name_of(path: &Path) -> String {
-    match (path.parent(), path.file_stem()) {
-        (Some(parent), Some(stem)) if parent == dir() => stem.to_string_lossy().into_owned(),
-        _ => path.display().to_string(),
-    }
+/// Every disk here, by name, with the machine that has it mounted, if one does.
+pub fn list() -> io::Result<Vec<listing::Disk>> {
+    let mounted = machine::mounted_disks()?;
+    let disks = store().list()?;
+    Ok(disks
+        .into_iter()
+        .map(|d| {
+            let (machine, target) = match mounted.get(&d.name) {
+                Some((machine, target)) => (Some(machine.clone()), Some(target.clone())),
+                None => (None, None),
+            };
+            listing::Disk {
+                name: d.name,
+                parent: d.meta.parent,
+                labels: d.meta.labels,
+                created: d.meta.created,
+                size_gib: d.size_gib,
+                used: d.used,
+                machine,
+                target,
+            }
+        })
+        .collect())
 }
 
-/// Makes machine `machine`'s own disk a kept one, `disk`, with `labels`, and the machine is gone: what
-/// the machine changed, to put under others with the disks it was on. It's stopped first, if it runs,
-/// and refused unless its disk was left clean.
-pub fn keep(machine: &str, disk: &str, labels: BTreeMap<String, String>) -> io::Result<()> {
-    let path = named(disk)?;
-    if path.exists() {
-        return Err(other(format!("there's a disk {disk} already")));
-    }
-    let made = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
-    let note = serde_json::to_vec_pretty(&Note { labels, made }).map_err(io::Error::other)?;
-    machine::give_up(machine, |own| {
-        fs::create_dir_all(dir())?;
-        // The note first: a disk is there once it has both.
-        let note_path = note_of(&path);
-        let partial = path.with_file_name(format!(".{disk}.json.{}", std::process::id()));
-        fs::write(&partial, note)?;
-        fs::rename(&partial, &note_path)?;
-        fs::rename(own, &path)
-    })
+/// What `disk` commands' options say, and bottle-runner's `build` and `oci pull`: a size, a parent
+/// or a disk to copy, labels to set, and ones to unset.
+#[derive(Default)]
+pub struct Options {
+    pub gib: Option<u64>,
+    pub parent: Option<String>,
+    pub copy: Option<String>,
+    pub labels: BTreeMap<String, String>,
+    pub unset: Vec<String>,
 }
 
-/// The kept disks, oldest first.
-pub fn kept() -> io::Result<Vec<Disk>> {
-    let entries = match fs::read_dir(dir()) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        entries => entries?,
-    };
-    let used = in_use()?;
-    let mut disks = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        let name = path.file_stem().and_then(|n| n.to_str()).map(String::from);
-        let Some(name) = name.filter(|n| machine::is_name(n)) else {
-            continue;
-        };
-        if path.extension().is_none_or(|e| e != "ext4") {
-            continue;
+impl Options {
+    /// `args`, which may be only the options `allowed`, and bare NAME=VALUEs if that has "=".
+    pub fn given(args: &[&str], allowed: &[&str]) -> io::Result<Options> {
+        let mut options = Options::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next()
+                    .map(|v| v.to_string())
+                    .ok_or_else(|| other(format!("{arg} needs a value")))
+            };
+            let pair = |v: &str| match v.split_once('=') {
+                Some((k, v)) if !k.is_empty() => Ok((k.to_string(), v.to_string())),
+                _ => Err(other(format!("{v}: not NAME=VALUE"))),
+            };
+            let may = |flag: &str| allowed.contains(&flag);
+            match *arg {
+                "--size" if may("--size") => {
+                    let given = value()?;
+                    let gib = (given
+                        .strip_suffix(['G', 'g'])
+                        .unwrap_or(&given)
+                        .parse::<u64>())
+                    .map_err(|_| other(format!("--size {given}: not a number of GiB")))?;
+                    options.gib = Some(gib);
+                }
+                "--parent" if may("--parent") => options.parent = Some(value()?),
+                "--copy" if may("--copy") => options.copy = Some(value()?),
+                "--label" if may("--label") => options.labels.extend([pair(&value()?)?]),
+                "--unset" if may("--unset") => options.unset.push(value()?),
+                bare if may("=") && !bare.starts_with('-') => options.labels.extend([pair(bare)?]),
+                flag => return Err(other(format!("unknown option {flag}"))),
+            }
         }
-        // One being removed has none, or is gone itself.
-        let Ok(note) = fs::read(note_of(&path)) else {
-            continue;
-        };
-        if !path.exists() {
-            continue;
+        Ok(options)
+    }
+
+    pub fn size(&self) -> io::Result<u64> {
+        self.gib
+            .ok_or_else(|| other("--size GIB is needed: how big the disk can grow"))
+    }
+}
+
+/// `disk ...`: one of the commands above.
+pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
+    let args: Vec<String> = args.collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let store = store();
+    let done = (|| match words.as_slice() {
+        ["create", name, rest @ ..] => {
+            let o = Options::given(rest, &["--size", "--parent", "--label"])?;
+            create(name, o.size()?, o.parent.as_deref(), o.labels)
         }
-        let note: Note = serde_json::from_slice(&note)
-            .map_err(|e| other(format!("{}: {e}", note_of(&path).display())))?;
-        disks.push(Disk {
-            used: used.contains(&fs::canonicalize(&path).unwrap_or(path)),
+        ["label", name, rest @ ..] => {
+            let o = Options::given(rest, &["--unset", "="])?;
+            store.label(name, o.labels, &o.unset)
+        }
+        ["grow", name, rest @ ..] => {
+            let o = Options::given(rest, &["--size"])?;
+            let _held = lock()?;
+            store.grow(name, o.size()?)
+        }
+        ["rm", names @ ..] if !names.is_empty() => {
+            let _held = lock()?;
+            let in_use = in_use()?;
+            names
+                .iter()
+                .try_for_each(|name| store.remove(name, &in_use))
+        }
+        ["ls", "--json"] => {
+            println!(
+                "{}",
+                serde_json::to_string(&list()?).map_err(io::Error::other)?
+            );
+            Ok(())
+        }
+        ["ls"] => {
+            let mut table = vec![
+                ["NAME", "PARENT", "SIZE", "USED", "MOUNTED"]
+                    .map(String::from)
+                    .to_vec(),
+            ];
+            for d in list()? {
+                let mounted = match (&d.machine, &d.target) {
+                    (Some(machine), Some(target)) => format!("{machine}:{target}"),
+                    _ => String::new(),
+                };
+                table.push(vec![
+                    d.name,
+                    d.parent.unwrap_or_default(),
+                    format!("{}G", d.size_gib),
+                    bottle_formats::listing::short_size(d.used),
+                    mounted,
+                ]);
+            }
+            machine::print_table(&table);
+            Ok(())
+        }
+        ["send", name] => store.send(
             name,
-            made: note.made,
-            labels: note.labels,
-        });
+            &in_use()?,
+            &mut io::BufWriter::with_capacity(1 << 20, io::stdout().lock()),
+        ),
+        ["receive", name] => store.receive(name, io::stdin().lock()),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
+    })();
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+            eprintln!("bottle-vm: usage: bottle-vm {USAGE}");
+            ExitCode::from(FAILED)
+        }
+        // Whoever read it stopped, and says why.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(FAILED),
+        Err(e) => {
+            eprintln!("bottle-vm: {e}");
+            ExitCode::from(FAILED)
+        }
     }
-    disks.sort_by(|a, b| (a.made, &a.name).cmp(&(b.made, &b.name)));
-    Ok(disks)
-}
-
-/// The disks machines are on, running or not.
-fn in_use() -> io::Result<BTreeSet<PathBuf>> {
-    let disks = machine::disks_in_use()?.into_iter();
-    Ok(disks.map(|d| fs::canonicalize(&d).unwrap_or(d)).collect())
-}
-
-/// Deletes kept disk `disk`, unless a machine is on it.
-pub fn remove(disk: &str) -> io::Result<()> {
-    let path = named(disk)?;
-    if !path.exists() {
-        return Err(other(format!("no disk {disk}")));
-    }
-    if in_use()?.contains(&fs::canonicalize(&path)?) {
-        return Err(other(format!("a machine is on disk {disk}")));
-    }
-    fs::remove_file(&path)?;
-    let _ = fs::remove_file(note_of(&path));
-    Ok(())
 }

@@ -138,7 +138,7 @@ fn image(specs: &[&str]) -> Value {
     let (tag, inputs, recipe, packages) = if specs.is_empty() {
         (
             images::tag(crate::features::BASE),
-            images::base_inputs().unwrap(),
+            images::Hashes::default().base_inputs().unwrap(),
             images::base().unwrap(),
             None,
         )
@@ -146,7 +146,7 @@ fn image(specs: &[&str]) -> Value {
         let features = resolve(&strings(specs)).unwrap();
         (
             images::image_tag(&features, &[]),
-            images::inputs_hash(&features).unwrap(),
+            images::Hashes::default().inputs_hash(&features).unwrap(),
             images::image_with("the-packages", &features, &[]).unwrap(),
             Some(images::packages_with("the-base", &features, &[]).unwrap()),
         )
@@ -1504,8 +1504,8 @@ fn a_recipe() {
     f.feature("jvm", json!({"dependsOn": {"tools": {}}, "options": {"version": {"type": "string", "default": "21"}},
                             "containerEnv": {"JAVA_HOME": "/opt/jdk", "JDK": "21"}}));
     let recipe = image(&["jvm"])["recipe"].clone();
-    assert_eq!(recipe["on"], json!({"image": "the-packages"}));
-    assert_eq!(recipe["labels"], json!({"bottle.features": "jvm tools"}));
+    assert_eq!(recipe["on"], json!({"disk": "the-packages"}));
+    assert_eq!(recipe["labels"], json!({}));
     let steps = recipe["steps"].as_array().unwrap();
     let [trust, tools, editor, _, jvm, java_env, mirror, distrust] = &steps[..] else {
         panic!("{steps:?}")
@@ -1610,7 +1610,7 @@ fn one_step_first_every_repository_then_every_package_once() {
         json!({"dependsOn": {"tools": {}}}),
     );
     let built = image(&["claude"]);
-    assert_eq!(built["packages"]["on"], json!({"image": "the-base"}));
+    assert_eq!(built["packages"]["on"], json!({"disk": "the-base"}));
     let steps = built["packages"]["steps"].as_array().unwrap();
     let [apt_step, record] = &steps[..] else {
         panic!("{steps:?}")

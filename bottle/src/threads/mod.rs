@@ -37,6 +37,7 @@ use crate::repos::{Repo, Which};
 mod archive;
 mod busy;
 mod checkouts;
+pub mod disks;
 mod lifecycle;
 mod lock;
 mod others;
@@ -46,6 +47,7 @@ mod sessions;
 mod sidecar;
 mod state;
 mod takeover;
+mod wanted;
 
 pub use archive::{archive, archive_now, unarchive};
 pub use checkouts::{places, unchanged, working};
@@ -61,9 +63,12 @@ pub use record::{
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, copy, exec, start, stop};
-pub use sidecar::{Reaches, set_sidecar, sidecar_shell, sidecar_start, sidecar_stop};
+pub use sidecar::{
+    Reaches, delete_left_sidecars, set_sidecar, sidecar_shell, sidecar_start, sidecar_stop,
+};
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{clear_left, takeover, takeover_plan};
+pub use wanted::wanted;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than
 /// one, where its own is.

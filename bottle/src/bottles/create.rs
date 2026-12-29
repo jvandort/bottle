@@ -26,7 +26,8 @@ use super::state::Known;
 use super::{Bottle, CONTEXT_FILE, Mount, NETWORK, ORIGIN, SshGrant, USER, load};
 
 /// A bottle to make: named `name`, from `spec`, with `mounts`, its creator's `context` for
-/// ~/BOTTLE.md, on `runner` (None: this machine), that may ssh to its `sidecar`, if it's given one;
+/// ~/BOTTLE.md, on `runner` (None: this machine), that may ssh to its `sidecar`, if it's given one,
+/// with `disks` (each by its name, at a path its spec gives a disk: there already, on `runner`);
 /// its record kept in `owner`, its creator's directory. What's to be at the `restored` paths of its
 /// mounts is its creator's to put there, from a snapshot: nothing is checked out at them.
 #[derive(Clone, Copy)]
@@ -39,6 +40,7 @@ pub struct Order<'a> {
     pub context: &'a str,
     pub runner: Option<&'a str>,
     pub sidecar: Option<&'a str>,
+    pub disks: &'a [(String, String)],
 }
 
 /// A mount as create is asked for one: the repo, checked out at `path`, from `checkout`, served
@@ -89,6 +91,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         context,
         runner,
         sidecar,
+        disks,
     } = *order;
     let runner = runner.unwrap_or(runners::LOCAL);
     let on = runners::get(runner)?;
@@ -101,18 +104,21 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         ));
     }
     let grants = plan_sidecar(sidecar, &existing)?;
+    check_disks(disks, mounts)?;
     let planned = plan_mounts(mounts)?;
-    let (wanted, repo_features) = with_repo_features(&spec.features, mounts, &planned)?;
+    let (wanted, repo_features) = with_repo_features(&spec.features, mounts, &planned, true)?;
     let installed: Vec<String> = features::resolve(&wanted)?
         .iter()
         .map(|f| f.spec())
         .collect();
+    // From finding its image until its machine is on it, and that's recorded: the sweep waits.
+    let held = builds::hold()?;
     let image = || {
         step("Checking its image", || {
             builds::ensure_built(&installed, &repo_features, &on)
         })
     };
-    let found = image()?;
+    let (found, mut built) = image()?;
     known.warn_unset(name, &installed)?;
 
     let now = now();
@@ -131,14 +137,25 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         network_version: 0,
         last_active: now,
         stopped: false,
+        disks: disks.to_vec(),
     };
     let repos: Vec<Repo> = planned.into_iter().map(|(_, r)| r).collect();
-    let bring_up = |image: &str| bring_up(known, bottle.clone(), &repos, restored, image, owner);
+    let bring_up =
+        |image: &builds::Image| bring_up(known, bottle.clone(), &repos, restored, image, owner);
     let bottle = match bring_up(&found) {
         // Another bottle process found it stale, and deleted it, since this one found it.
-        Err(e) if builds::is_gone(&e) => bring_up(&image()?)?,
+        Err(e) if builds::is_gone(&e) => {
+            let (found, rebuilt) = image()?;
+            built |= rebuilt;
+            bring_up(&found)?
+        }
         made => made?,
     };
+    drop(held);
+    // What's stale now that a bottle's on what was built. Best effort: the bottle is made.
+    if built {
+        builds::sweep(&on);
+    }
     let mounts: Vec<String> = bottle
         .mounts
         .iter()
@@ -170,6 +187,23 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     Ok(bottle)
 }
 
+/// Refused if one of `disks` is at a repo's path, or within one, or one a repo's path is within.
+fn check_disks(disks: &[(String, String)], mounts: &[MountRequest]) -> Result<(), String> {
+    use crate::specs::within;
+    for (_, path) in disks {
+        if let Some(mount) = mounts
+            .iter()
+            .find(|m| within(path, &m.path) || within(&m.path, path))
+        {
+            return Err(format!(
+                "a disk can't be at {path}: {} is there",
+                mount.path
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `specs`, the features a spec asks for, with those its repos' own features need, and those
 /// features: of the repos `asked` says to, each at the commit it starts at. In their repos' order by
 /// key, so bottles for the same repos share an image whichever each is for.
@@ -177,6 +211,7 @@ fn with_repo_features(
     specs: &[String],
     asked: &[MountRequest],
     planned: &[(Mount, Repo)],
+    say: bool,
 ) -> Result<(Vec<String>, Vec<features::repo::RepoFeature>), String> {
     let (mut wanted, mut all) = (specs.to_vec(), Vec::new());
     for (ask, (mount, repo)) in asked.iter().zip(planned) {
@@ -195,6 +230,7 @@ fn with_repo_features(
                 all.push(found);
             }
             (Err(e), Needed::Must) => return Err(e),
+            (Err(_), Needed::May) if !say => {}
             (Err(e), Needed::May) => {
                 crate::log::say!(
                     "bottles",
@@ -208,7 +244,17 @@ fn with_repo_features(
     Ok((wanted, all))
 }
 
-pub(super) fn uuid() -> String {
+/// The features a bottle with `specs` and `mounts` is made with, as create works them out: with
+/// those the mounted repos' own need, and those. Nothing's made, or said.
+pub fn features_with(
+    specs: &[String],
+    mounts: &[MountRequest],
+) -> Result<(Vec<String>, Vec<features::repo::RepoFeature>), String> {
+    let planned = plan_mounts(mounts)?;
+    with_repo_features(specs, mounts, &planned, false)
+}
+
+pub fn uuid() -> String {
     let mut bytes = [0u8; 16];
     if let Ok(mut random) = fs::File::open("/dev/urandom") {
         let _ = std::io::Read::read_exact(&mut random, &mut bytes);
@@ -285,7 +331,7 @@ pub(super) fn bring_up(
     bottle: Bottle,
     mounted: &[Repo],
     restored: &[String],
-    image: &str,
+    image: &builds::Image,
     owner: &Path,
 ) -> Result<Bottle, String> {
     // Never build on a name something else is using: rollback would then be cleaning up after it.
@@ -388,7 +434,7 @@ pub(super) fn run_machine(
     mut bottle: Bottle,
     mounted: &[Repo],
     restored: &[String],
-    image: &str,
+    image: &builds::Image,
 ) -> Result<Bottle, String> {
     let runner = runner_of(&bottle)?;
     // The bottle gets stand-ins, never credentials (see auth.rs), and no proxy: its flows are
@@ -423,12 +469,13 @@ pub(super) fn run_machine(
                     mounts,
                     env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
                     memory_mib: Some(memory_mib(bottle.memory())?),
-                    disk_gib: bottle.spec.disk_gib(),
+                    root_gib: bottle.spec.root_gib(),
                     nested: bottle.spec.nested,
                     // What bottle-runner's exec uses unless told, and what its ls shows.
                     user: Some(USER),
                     workdir: Some(bottle.workdir()),
                     labels: bottle.spec.labels.clone(),
+                    disks: bottle.disks.clone(),
                 },
                 &network(&bottle)?,
             )

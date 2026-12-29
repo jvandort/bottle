@@ -1,6 +1,6 @@
 //! The ssh service: ssh to the bottles a bottle may reach: a flow to port 22 of an address it was granted is joined
 //! to `sshd -i` in the bottle granted there, run by bottle-runner's exec as root, wherever that bottle
-//! runs (here, or on a runner, through bottle-cli on), until sshd is done. Only ever that: an address
+//! runs (here, or on a runner, over ssh), until sshd is done. Only ever that: an address
 //! granted to nothing, or to a bottle gone or made again since, reaches nothing.
 
 use std::io::{Read, Write};
@@ -71,7 +71,13 @@ fn join(
         );
         return ("no-ssh".into(), 0, 0);
     };
-    let command = exec_command(&there, &["sh", "-c", SSHD], "root");
+    let command = match exec_command(&there, &["sh", "-c", SSHD], "root") {
+        Ok(command) => crate::machines::argv(&command),
+        Err(e) => {
+            log!("bottle.daemon", "{}: sshd at {address}: {e}", bottle.name);
+            return ("error".into(), 0, 0);
+        }
+    };
     // In a process of its own, given the connection, which outlives this one: a bottle serve
     // restarted for a rebuilt bottle takes no one's ssh with it.
     let relayed = Command::new(std::env::current_exe().unwrap_or_else(|_| "bottle".into()))

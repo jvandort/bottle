@@ -17,10 +17,56 @@ pub(super) fn changes_spec(matches: &ArgMatches) -> bool {
         || !args(matches, "no-feature").is_empty()
         || arg(matches, "memory").is_some()
         || flag(matches, "no-memory")
-        || arg(matches, "disk").is_some()
-        || flag(matches, "no-disk")
         || nested_given(matches).is_some()
         || flag(matches, "no-nested-virtualization")
+        || !args(matches, "disk").is_empty()
+        || !args(matches, "no-disk").is_empty()
+}
+
+/// A configure command's disks to add, by path, and paths to take away, refused as a usage error
+/// if one isn't PATH:SIZE, or a path's both, or given twice.
+/// `disks`, as `--disk` and `--no-disk` change them: each taken away, the root to its default, then
+/// each given. Refused, as `absent` says of it and of those there are, if one's taken away that isn't
+/// there.
+fn change_disks(
+    matches: &ArgMatches,
+    command: &str,
+    disks: &mut std::collections::BTreeMap<String, String>,
+    absent: impl Fn(&str, &str) -> String,
+) -> Result<(), String> {
+    let mut given = std::collections::BTreeMap::new();
+    for disk in args(matches, "disk") {
+        let Some((path, size)) = disk.rsplit_once(':') else {
+            // What --disk was before disks were one thing: its root's size.
+            let root = match disk.ends_with(['G', 'g']) {
+                true => format!(", or --disk /:{disk} for its root"),
+                false => String::new(),
+            };
+            usage_error(
+                command,
+                &format!("--disk takes PATH:SIZE, e.g. /data:100G{root}, not {disk}"),
+            );
+        };
+        if given
+            .insert(path.to_string(), size.to_uppercase())
+            .is_some()
+        {
+            usage_error(command, &format!("--disk gives {path} twice"));
+        }
+    }
+    let taken = args(matches, "no-disk");
+    if let Some(both) = taken.iter().find(|p| given.contains_key(*p)) {
+        usage_error(command, &format!("--disk and --no-disk both name {both}"));
+    }
+    let had = listed(&disks.keys().map(String::as_str).collect::<Vec<_>>());
+    for path in &taken {
+        // The root's size, the default again: a bottle always has one.
+        if disks.remove(path).is_none() && path != crate::specs::ROOT {
+            return Err(absent(path, &had));
+        }
+    }
+    disks.extend(given);
+    Ok(())
 }
 
 /// Whether it's to have nested virtualization, if a configure command says.
@@ -69,18 +115,15 @@ pub(super) fn changed(spec: &Spec, matches: &ArgMatches, command: &str) -> Resul
     if flag(matches, "no-memory") {
         spec.memory = repos::DEFAULT_MEMORY.into();
     }
-    if let Some(disk) = arg(matches, "disk") {
-        spec.disk = Some(disk.into());
-    }
-    if flag(matches, "no-disk") {
-        spec.disk = None;
-    }
     if let Some(nested) = nested_given(matches) {
         spec.nested = nested;
     }
     if flag(matches, "no-nested-virtualization") {
         spec.nested = false;
     }
+    change_disks(matches, command, &mut spec.disks, |path, had| {
+        format!("there's no disk at {path} to take away (disks: {had})")
+    })?;
     Ok(spec)
 }
 
@@ -141,6 +184,8 @@ pub(super) fn thread_first(matches: &ArgMatches, command: &str) {
         "no-runner",
         "nested-virtualization",
         "no-nested-virtualization",
+        "disk",
+        "no-disk",
     ];
     let first = options
         .iter()
@@ -309,6 +354,13 @@ pub(super) fn settings_changed(
         .filter(|f| !taken.iter().any(|t| t == repos::name_of(f)))
         .cloned()
         .collect();
+    // The root's size, taken away, is the repo's again.
+    let mut disks = current.disks.clone();
+    change_disks(matches, command, &mut disks, |path, had| {
+        format!(
+            "{whose} doesn't give a disk at {path} (its own: {had}); one the repo gives can't be taken away"
+        )
+    })?;
     let given_or = |value: &str, none: &str, now: &Option<String>| match arg(matches, value) {
         Some(v) => Some(v.to_string()),
         None if flag(matches, none) => None,
@@ -317,13 +369,13 @@ pub(super) fn settings_changed(
     Ok(Settings {
         features: repos::merge_features(&kept, &given),
         memory: given_or("memory", "no-memory", &current.memory),
-        disk: given_or("disk", "no-disk", &current.disk),
         runner: given_or("runner", "no-runner", &current.runner),
         nested: match nested_given(matches) {
             Some(nested) => Some(nested),
             None if flag(matches, "no-nested-virtualization") => None,
             None => current.nested,
         },
+        disks,
     })
 }
 
@@ -340,18 +392,14 @@ fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<Strin
             format!("{f}{mine}")
         })
         .collect();
-    let disk = spec
-        .disk
-        .as_ref()
-        .map(|d| format!(", disk {d}{}", own(settings.disk.is_some())))
-        .unwrap_or_default();
+    let disks = disks_text(&spec, &|path| own(settings.disks.contains_key(path)));
     let nested = match (spec.nested, settings.nested) {
         (true, mine) => format!(", nested virtualization{}", own(mine.is_some())),
         (false, Some(_)) => ", no nested virtualization (overridden)".into(),
         (false, None) => String::new(),
     };
     Ok(format!(
-        "features [{}], memory {}{}{disk}{nested}, runner {}{}",
+        "features [{}], memory {}{}{disks}{nested}, runner {}{}",
         features.join(", "),
         spec.memory,
         own(settings.memory.is_some()),
@@ -627,19 +675,27 @@ fn runner_text(repo: &Repo, which: Which) -> Result<String, String> {
 }
 
 pub(super) fn spec_text(spec: &Spec) -> String {
-    let disk = spec
-        .disk
-        .as_ref()
-        .map(|d| format!(", disk {d}"))
-        .unwrap_or_default();
     format!(
-        "features [{}], memory {}{disk}{}",
+        "features [{}], memory {}{}{}",
         spec.features.join(", "),
         spec.memory,
+        disks_text(spec, &|_| ""),
         if spec.nested {
             ", nested virtualization"
         } else {
             ""
-        }
+        },
     )
+}
+
+/// A spec's disks, as configure says them: each `PATH:SIZE` and what `note` says of its path, its
+/// root first, the default's if it doesn't say.
+fn disks_text(spec: &Spec, note: &dyn Fn(&str) -> &'static str) -> String {
+    let root = crate::specs::ROOT;
+    let size = format!("{}G", spec.root_gib());
+    let disks: Vec<String> = std::iter::once((root, size.as_str()))
+        .chain(spec.mounted().map(|(p, s)| (p.as_str(), s.as_str())))
+        .map(|(path, size)| format!("{path}:{size}{}", note(path)))
+        .collect();
+    format!(", disks [{}]", disks.join(", "))
 }

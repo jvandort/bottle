@@ -745,7 +745,7 @@ fn a_bottle_has_the_features_of_every_repo_its_thread_works_in() {
     // The other's alone is the image the other's own threads have.
     f.ok(&["new", "one"]);
     let (tag, _) = builds(&f).last().unwrap().clone();
-    assert!(tag.ends_with(&format!(".repo-{tool_key}")), "{tag}");
+    assert!(tag.ends_with(&format!("-repo-{tool_key}")), "{tag}");
     let before = builds(&f).len();
     f.ok_in(&tool, &["new", "its-own"]);
     assert_eq!(builds(&f).len(), before);
@@ -757,10 +757,9 @@ fn a_bottle_has_the_features_of_every_repo_its_thread_works_in() {
     let mut keys = [f.key(), tool_key];
     keys.sort();
     assert!(
-        tag.ends_with(&format!(".repo-{}.repo-{}", keys[0], keys[1])),
+        tag.ends_with(&format!("-repo-{}-repo-{}", keys[0], keys[1])),
         "{tag}"
     );
-    assert_eq!(recipe["labels"]["bottle.repo"], keys.join(" "));
     // What they install with apt is in the stage under it.
     let made = builds(&f);
     let (under, packages) = &made[made.len() - 2];

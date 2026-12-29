@@ -35,9 +35,10 @@ const CHUNK: usize = 64 * 1024;
 const VEOF: u8 = 0x04;
 
 /// Serves connections on `listener`, each on a thread of its own, until accepting fails, or a
-/// Stop. `upper` is the bottle's own disk, made clean on a Stop, if there is one (see init).
-pub fn serve(listener: Listener, reaper: Reaper, upper: Option<File>) -> io::Result<()> {
-    let upper = Arc::new(upper);
+/// Stop. `disks` are the bottle's own disk and those mounted in it, made clean on a Stop, if it has them
+/// (see init).
+pub fn serve(listener: Listener, reaper: Reaper, disks: Option<init::Disks>) -> io::Result<()> {
+    let upper = Arc::new(disks);
     loop {
         let conn = match listener.accept() {
             Ok(conn) => conn,
@@ -106,7 +107,7 @@ struct Input {
     pidfd: OwnedFd,
 }
 
-fn handle(conn: Socket, reaper: &Reaper, upper: &Option<File>) -> io::Result<()> {
+fn handle(conn: Socket, reaper: &Reaper, upper: &Option<init::Disks>) -> io::Result<()> {
     let mut incoming = conn.try_clone()?;
     let outgoing = Arc::new(Mutex::new(conn.try_clone()?));
     let send =
@@ -207,17 +208,17 @@ pub fn said(message: &str) {
 
 /// How long what's running gets to end after SIGTERM, before SIGKILL.
 const GRACE: std::time::Duration = std::time::Duration::from_secs(3);
-/// How long a stop waits for what's ended to let go of the upper disk.
+/// How long a stop waits for what's ended to let go of a disk.
 const RELEASE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Stops everything but this process and pid 1 (libkrun's init, in a VM), then syncs and remounts
-/// `upper`, the root of the bottle's disk, read-only: ext4 is then clean on the disk, nothing left
-/// in its journal to recover. (Freezing would do as well, but a frozen filesystem outlives its
-/// mounts, holding its disk, until thawed.)
+/// Stops everything but this process and pid 1 (libkrun's init, in a VM), then trims each disk
+/// and syncs and remounts it and the bottle's own disk read-only: ext4 is then clean on each disk,
+/// nothing left in its journal to recover. (Freezing would do as well, but a frozen filesystem
+/// outlives its mounts, holding its disk, until thawed.)
 /// Whether a stop has begun: held for reading while a command starts, so none starts after.
 static STOPPING: std::sync::RwLock<bool> = std::sync::RwLock::new(false);
 
-fn stop(upper: Option<&File>) -> io::Result<()> {
+fn stop(disks: Option<&init::Disks>) -> io::Result<()> {
     *STOPPING.write().unwrap_or_else(|e| e.into_inner()) = true;
     use rustix::process::{Pid, Signal, kill_process};
     for (signal, wait) in [(Signal::TERM, GRACE), (Signal::KILL, GRACE)] {
@@ -237,12 +238,36 @@ fn stop(upper: Option<&File>) -> io::Result<()> {
             thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    let Some(upper) = upper else {
+    let Some(disks) = disks else {
         rustix::fs::sync();
         return Ok(());
     };
-    // The mount is covered, so it's reached through the descriptor.
-    let path = format!("/proc/self/fd/{}", upper.as_raw_fd());
+    // The mounted disks first: they're mounted in the upper disk's root.
+    let all = disks
+        .mounted
+        .iter()
+        .map(|v| (v, "a mounted disk"))
+        .chain([(&disks.upper, "the upper disk")]);
+    let mut done = Ok(());
+    for (disk, what) in all {
+        // What discard didn't give back as it went.
+        if let Err(e) = init::trim(disk) {
+            crate::say!("bottle-agent: stop: trimming {what}: {e}");
+        }
+        if let Err(e) = read_only(disk, what)
+            && done.is_ok()
+        {
+            done = Err(e);
+        }
+    }
+    done
+}
+
+/// Syncs and remounts the filesystem whose root `root` is read-only, as soon as nothing holds it
+/// for writing. `what` is it, as it's said.
+fn read_only(root: &File, what: &str) -> io::Result<()> {
+    // The mount may be covered, so it's reached through the descriptor.
+    let path = format!("/proc/self/fd/{}", root.as_raw_fd());
     // A process gone can still have files open for writing a while: those of its io_uring (Node's
     // libuv uses one) are let go by a kernel worker after it ends. Until then it's EBUSY.
     let deadline = std::time::Instant::now() + RELEASE;
@@ -253,7 +278,7 @@ fn stop(upper: Option<&File>) -> io::Result<()> {
         let ret = rustix::mount::mount_remount(&path, rustix::mount::MountFlags::RDONLY, "");
         if ret.is_ok() {
             if tries > 1 {
-                crate::say!("bottle-agent: stop: the upper disk read-only after {tries} tries");
+                crate::say!("bottle-agent: stop: {what} read-only after {tries} tries");
             }
             return Ok(());
         }
@@ -261,7 +286,7 @@ fn stop(upper: Option<&File>) -> io::Result<()> {
         if e.raw_os_error() != Some(libc::EBUSY) || std::time::Instant::now() > deadline {
             let left = still_running();
             crate::say!(
-                "bottle-agent: stop: the upper disk still busy after {tries} tries: {e}; running: {left:?}"
+                "bottle-agent: stop: {what} still busy after {tries} tries: {e}; running: {left:?}"
             );
             return Err(if left.is_empty() {
                 e
@@ -277,7 +302,7 @@ fn stop(upper: Option<&File>) -> io::Result<()> {
             // still holds of it, cached, deleted files overlayfs or the dentry cache hasn't let go
             // of among them, is let go of. What came of it is on the console (console.log.1,
             // once the machine's started again).
-            crate::say!("bottle-agent: stop: the upper disk busy ({e}); dropping caches");
+            crate::say!("bottle-agent: stop: {what} busy ({e}); dropping caches");
             let _ = std::fs::write("/proc/sys/vm/drop_caches", "3");
         }
         thread::sleep(std::time::Duration::from_millis(50));

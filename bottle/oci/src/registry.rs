@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Deserialize;
 
-use crate::oci::{self, Image, Layer, sha256};
+use crate::manifest::{self as oci, Image, Layer, sha256};
 use crate::other;
 
 const INDEX_TYPES: [&str; 2] = [

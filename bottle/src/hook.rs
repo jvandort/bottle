@@ -6,7 +6,7 @@
 //! bottle serve writes in bottle's home that run this program's `hook` (hooks_dir). The repo's
 //! own hooks never run.
 //!
-//!     bottle-cli hook pre-receive|post-receive
+//!     bottle hook pre-receive|post-receive
 //!
 //! pre-receive is bottle's rules for a push. It has a namespace: what confines a push is
 //! GIT_NAMESPACE, not this hook, since receive-pack reads and writes only refs/namespaces/<it>/, so

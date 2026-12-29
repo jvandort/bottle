@@ -144,6 +144,15 @@ pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<To
     Ok((mounts, told))
 }
 
+/// The thread's mounts of the repos it works in that are there: those whose own features its
+/// bottle has.
+pub(super) fn work_mounts(repo: &Repo, thread: &Thread) -> Vec<Mount> {
+    let mut all = checkouts(repo, thread);
+    all.retain(|c| c.is_there() && matches!(c.of, Of::Work { .. }));
+    // A work checkout's mount is made of what's recorded: it can't fail.
+    all.into_iter().filter_map(|c| c.mount().ok()).collect()
+}
+
 /// A repo the thread works in, with its lane there, and where a snapshot has what it's to lose.
 #[derive(Debug, PartialEq)]
 pub struct Working {

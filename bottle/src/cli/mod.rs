@@ -27,7 +27,6 @@ mod thread_commands;
 pub(crate) use thread_commands::{archive_asking, claude, delete_asking, thread_table};
 
 const PICK: &str = "choose one from a list";
-const DISK_HELP: &str = "the disk it writes to, in G, e.g. 50G (default: 20G)";
 const RUNNER_HELP: &str = "the runner to make its bottle on (default: the repo's, from `bottle configure`, else this machine)";
 
 type Outcome = Result<i32, String>;
@@ -40,12 +39,13 @@ pub fn main(args: Vec<String>) -> ExitCode {
         Err(e) => e.exit(),
     };
     // bottle-runner's, as they are: nothing of bottle's runs first.
-    if let Some(("vm", sub)) = matches.subcommand() {
+    if let Some((command @ ("vm" | "disk"), sub)) = matches.subcommand() {
         let args = sub
             .get_many::<String>("arguments")
             .map(|a| a.cloned().collect())
             .unwrap_or_default();
-        return crate::machines::exec_here(args);
+        // `bottle vm` is bottle-runner's `vm`, and `bottle disk` its `disk`.
+        return crate::machines::passthrough(Some(command), args);
     }
     // Runners' commands are runner.rs's, and so are their signals: a forward ends on SIGTERM.
     if matches.subcommand_name() != Some("runner") {

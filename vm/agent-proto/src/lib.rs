@@ -498,6 +498,20 @@ pub mod init {
         /// tmpfs, say, so they're there each boot as given and on no disk.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub files: Vec<File>,
+        /// Disks of their own, each mounted read-write at its target, kept beyond the bottle: what
+        /// the bottle deletes on one is given back to the host (`discard`), and it's grown to its
+        /// disk's size as it's mounted.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub mounted: Vec<MountedDisk>,
+    }
+
+    /// A disk mounted at `target`: ext4, read-write.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct MountedDisk {
+        /// Its virtio serial; or, out of a VM, a path to its device.
+        pub source: String,
+        pub target: String,
     }
 
     /// A file, written by init: `content` at `path`, readable by everyone, its directories made.

@@ -1,4 +1,5 @@
-//! The disks a machine boots from: ext4 files, made empty (mke2fs), copied (copy), and looked at
+//! The disks machines boot from and mount: ext4 files, kept by name with their parents and labels
+//! (store), made empty (mke2fs), copied (copy), sent elsewhere as a stream (stream), and looked at
 //! without mounting them (clean). What's on them is written in a VM, never here.
 
 use std::fs::File;
@@ -8,9 +9,11 @@ use std::path::Path;
 
 pub mod copy;
 pub mod mke2fs;
+pub mod store;
+pub mod stream;
 
-fn other(message: String) -> io::Error {
-    io::Error::other(message)
+fn other(message: impl Into<String>) -> io::Error {
+    io::Error::other(message.into())
 }
 
 /// Whether the filesystem on `disk` was made clean by what last wrote it: its journal has nothing

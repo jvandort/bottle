@@ -203,10 +203,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bottle-build"
+version = "0.1.0"
+dependencies = [
+ "bottle-disk",
+ "bottle-formats",
+ "bottle-vm",
+ "rustix",
+]
+
+[[package]]
 name = "bottle-disk"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -216,19 +229,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
-]
-
-[[package]]
-name = "bottle-image"
-version = "0.1.0"
-dependencies = [
- "bottle-formats",
- "bottle-vm",
- "flate2",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -248,11 +248,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bottle-oci"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "bottle-runner"
 version = "0.1.0"
 dependencies = [
+ "bottle-build",
  "bottle-formats",
- "bottle-image",
+ "bottle-oci",
  "bottle-vm",
  "flate2",
  "rustix",
@@ -269,7 +280,6 @@ dependencies = [
  "bottle-formats",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]

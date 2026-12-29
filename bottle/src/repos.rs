@@ -26,6 +26,9 @@ pub const REQUIRED_FEATURES: [(&str, &str); 1] =
     [("tools", "shpool, which every thread's sessions run in")];
 /// What a new repo's bottles get until `bottle configure` says otherwise.
 pub const DEFAULT_MEMORY: &str = "2G";
+/// A bottle's root's size, unless its spec says: bottle's to give every machine it makes, as bottle-vm has
+/// none of its own. Sparse: it takes up only what's written to it.
+pub const DEFAULT_DISK: &str = "64G";
 /// Under bottle's home, the repos bottle owns (owned_path).
 const OWNED: &str = "repos";
 /// What a repo's spec can't say: a thread's bottle never has permissions, and bottle labels each
@@ -71,6 +74,19 @@ pub fn check_repo_spec(spec: Spec, which: Which) -> Result<Spec, String> {
              are bottle's, saying which thread it is",
             given.join(" or ")
         ));
+    }
+    let checkouts = [
+        crate::threads::WORKSPACE,
+        crate::notes::MOUNT,
+        crate::notes::REPO_MOUNT,
+        crate::notes::GLOBAL_MOUNT,
+    ];
+    for (path, _) in spec.mounted() {
+        if let Some(dir) = checkouts.iter().find(|dir| crate::specs::within(path, dir)) {
+            return Err(format!(
+                "a disk can't be at {path}: a thread's bottle has its checkouts at {dir}"
+            ));
+        }
     }
     let there = feature_names(&spec);
     for (feature, why) in REQUIRED_FEATURES {
@@ -205,9 +221,9 @@ impl Repo {
             Which::Sidecar => self.save_sidecar(&Settings {
                 features: spec.features.clone(),
                 memory: Some(spec.memory.clone()),
-                disk: spec.disk.clone(),
                 nested: spec.nested.then_some(true),
                 runner: self.sidecar()?.runner,
+                disks: spec.disks.clone(),
             }),
         }
     }

@@ -39,7 +39,9 @@ mod machine;
 mod state;
 
 pub use bind::bindings;
-pub use create::{MountRequest, Needed, Order, add_mounts, create, join, tracks};
+pub use create::{
+    MountRequest, Needed, Order, add_mounts, create, features_with, join, tracks, uuid,
+};
 pub use machine::{
     abandon, delete, ensure_running, exec_command, readopt, refit, runner_of, start, stop,
 };
@@ -147,6 +149,7 @@ mod tests {
             network_version: 0,
             last_active: 0.0,
             stopped: false,
+            disks: vec![],
         };
         let context_of = |b: &Bottle| context(b).unwrap();
         let text = context_of(&bottle(&["jvm:version=21", "tools"], json!({})));

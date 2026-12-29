@@ -249,6 +249,35 @@ pub fn durable(checkouts: &[Told]) -> String {
     DURABLE.replace("{kept}", &kept.join(", "))
 }
 
+const DISKS: &str = r#"
+## Disks
+
+{each} a disk of this thread's own, mounted there. Unlike the rest of the
+bottle outside the checkouts, a disk is kept as it is through pauses, on the
+runner the bottle is on, and is deleted only with the thread. Disks aren't
+snapshotted, so they're the place for what's expensive to make again and
+doesn't belong in git, such as downloads, datasets, and computed databases.
+
+{sizes}
+"#;
+
+/// What a bottle's agent is told about its disks (`spec`'s) but its root, if it has any.
+pub fn disks(spec: &Spec) -> String {
+    let paths: Vec<String> = spec.mounted().map(|(p, _)| format!("`{p}`")).collect();
+    let each = match paths.as_slice() {
+        [] => return String::new(),
+        [one] => format!("{one} is"),
+        [first @ .., last] => format!("{} and {last} are each", first.join(", ")),
+    };
+    let sizes: Vec<String> = spec
+        .mounted()
+        .map(|(path, size)| format!("- `{path}` can grow to {size}."))
+        .collect();
+    DISKS
+        .replace("{each}", &each)
+        .replace("{sizes}", &sizes.join("\n"))
+}
+
 /// What a thread's agent, whose repo is at `workspace`, is told about its sidecar.
 pub fn sidecar(runner: &str, spec: &Spec, workspace: &str) -> String {
     let features: Vec<String> = spec.features.iter().map(|f| format!("`{f}`")).collect();
@@ -316,7 +345,7 @@ pub fn advice(thread: &str, repo: &str, checkouts: &[Told], sidecar: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     /// As bottle says it, word for word: tests/fixtures/advice*.txt are what an agent is told,
     /// kept as files, so a change to the wording shows in review. A thread's is checked with its
@@ -337,5 +366,16 @@ mod tests {
                 + &sidecar("box", &spec, "/workspace"),
             include_str!("../tests/fixtures/advice-sidecar.txt")
         );
+    }
+
+    #[test]
+    fn a_bottle_is_told_of_its_disks() {
+        let spec = |disks: Value| Spec::of(json!({"features": [], "memory": "2G", "disks": disks}));
+        assert_eq!(disks(&spec(json!({}))), "");
+        assert_eq!(
+            disks(&spec(json!({"/data": "100G", "/cache": "5G"}))),
+            include_str!("../tests/fixtures/advice-disks.txt")
+        );
+        assert!(disks(&spec(json!({"/data": "1G"}))).contains("\n`/data` is a disk"));
     }
 }

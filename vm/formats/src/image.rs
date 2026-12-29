@@ -1,9 +1,9 @@
-//! Images, as bottle-runner is asked for one (`image build`) and says which there are (`images`).
+//! A build, as bottle-runner is asked for one (`build NAME ...`), which makes disk NAME.
 //!
-//! `image build`'s stdin is a [`Build`], as a line of JSON, then the tar its steps are given, if
-//! there's one ([`Build::write`] writes both). It's kept open: closed before the build is done, whoever
-//! asked is gone, and the build ends. What its steps say is on its stderr, and the [`Image`] it made,
-//! or found made, is on its stdout.
+//! `build`'s stdin is a [`Build`], as a line of JSON, then the tar its steps are given, if there's
+//! one ([`Build::write`] writes both). It's kept open: closed before the build is done, whoever
+//! asked is gone, and the build ends. What its steps say is on its stderr, and the disk it made is
+//! on its stdout, as `disk ls --json` has it.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
@@ -12,14 +12,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::policy::Policy;
 
-/// An image to build. One that's there already, made of the same, isn't built again.
+/// The label `oci pull` gives the disk it makes: its image's environment, a JSON object of each
+/// variable's value by name.
+pub const OCI_ENV_LABEL: &str = "oci.env";
+
+/// What a build does: its steps, run in a machine on the disk it makes, given what's in its context.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Build {
-    /// Its maker's name for what it's for. There can be several of one, and which of them counts is
-    /// its maker's to say.
-    pub tag: String,
-    pub recipe: Recipe,
+    pub steps: Vec<Step>,
     /// What its steps are given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Context>,
@@ -28,7 +29,7 @@ pub struct Build {
 }
 
 /// A tar, sent after the build, whose content its steps have at `target`. One under /run is
-/// in memory, and leaves nothing on the image's disk.
+/// in memory, and leaves nothing on the disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Context {
@@ -48,93 +49,26 @@ pub enum Network {
     None,
 }
 
-/// What a build does, on what.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Recipe {
-    pub on: On,
-    pub steps: Vec<Step>,
-    /// What runs as a machine of it starts: what it's on's, if it's None.
-    #[serde(default)]
-    pub entrypoint: Option<Vec<String>>,
-    #[serde(default)]
-    pub cmd: Option<Vec<String>>,
-    /// Added to those of the image it's on.
-    #[serde(default)]
-    pub labels: BTreeMap<String, String>,
-}
-
-/// What a build starts from.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum On {
-    /// A registry's image (`debian:trixie-slim`, `name@sha256:...`), imported first.
-    Pull(String),
-    /// An image, by its name: the new one is a disk on it.
-    Image(String),
-    /// An image, by its name, to update: the steps run on a copy of its last disk, which the
-    /// new image has instead, on the same disks below. The old one stays as it was, for what uses
-    /// it.
-    Update(String),
-    #[default]
-    Nothing,
-}
-
-/// One thing a build does.
+/// One thing a build does: a command, as root, with `env` alone in its environment. It must exit 0.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Step {
-    /// A command, as root, in `cwd` (`/` if None), with the image's environment so far and `env`.
-    /// It must exit 0.
+    /// A label of the disk's: what the command says on its stdout, trimmed.
+    Label {
+        label: String,
+        run: Vec<String>,
+        env: BTreeMap<String, String>,
+    },
+    /// In `cwd` (`/` if None).
     Run {
         run: Vec<String>,
         env: BTreeMap<String, String>,
         cwd: Option<String>,
     },
-    /// Variables set in the image, for the steps after and for what runs in it.
-    Env { env: BTreeMap<String, String> },
-    /// A label of the image's: what a command, run as Run's are, says on its stdout, trimmed.
-    Label { label: String, run: Vec<String> },
-}
-
-/// An image there is: a row of `bottle-runner images --json` (oldest first), and what a build says it made.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Image {
-    /// Its own, and its last disk's: a hash of what it was made from.
-    pub name: String,
-    /// What it's for. An imported one has none.
-    pub tag: String,
-    /// Its disks, bottom first, it last.
-    pub disks: Vec<String>,
-    /// What everything in a machine of it has in its environment.
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    #[serde(default)]
-    pub entrypoint: Vec<String>,
-    #[serde(default)]
-    pub cmd: Vec<String>,
-    /// Its maker's.
-    #[serde(default)]
-    pub labels: BTreeMap<String, String>,
-    /// In milliseconds since 1970.
-    #[serde(default)]
-    pub made: u64,
-}
-
-impl Image {
-    /// The disks it's on.
-    pub fn below(&self) -> &[String] {
-        &self.disks[..self.disks.len() - 1]
-    }
-
-    /// What a machine of it runs as it starts.
-    pub fn run(&self) -> Vec<String> {
-        self.entrypoint.iter().chain(&self.cmd).cloned().collect()
-    }
 }
 
 impl Build {
-    /// Writes it, with the tar its context is, as `image build` reads them.
+    /// Writes it, with the tar its context is, as `build` reads them.
     pub fn write(&self, tar: &[u8], mut to: impl Write) -> io::Result<()> {
         debug_assert_eq!(
             tar.len() as u64,
@@ -171,25 +105,19 @@ mod tests {
         let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         let vars = BTreeMap::from([("A".to_string(), "1".to_string())]);
         let build = Build {
-            tag: "t".into(),
-            recipe: Recipe {
-                on: On::Image("below".into()),
-                // Each told from the others by what it has.
-                steps: vec![
-                    Step::Run {
-                        run: words(&["true"]),
-                        env: BTreeMap::new(),
-                        cwd: None,
-                    },
-                    Step::Env { env: vars },
-                    Step::Label {
-                        label: "l".into(),
-                        run: words(&["date"]),
-                    },
-                ],
-                cmd: Some(vec![]),
-                ..Recipe::default()
-            },
+            // Each told from the other by what it has.
+            steps: vec![
+                Step::Run {
+                    run: words(&["true"]),
+                    env: vars.clone(),
+                    cwd: None,
+                },
+                Step::Label {
+                    label: "l".into(),
+                    run: words(&["date"]),
+                    env: vars,
+                },
+            ],
             context: Some(Context {
                 target: "/run/x".into(),
                 bytes: 3,
@@ -205,5 +133,9 @@ mod tests {
         assert_eq!(from, b"more");
         assert!(Build::read(&sent[..sent.len() - 5]).is_err());
         assert!(Build::read(&b"{\"tags\": []}\n"[..]).is_err());
+        let (read, _) =
+            Build::read(&b"{\"steps\": [{\"label\": \"l\", \"run\": [], \"env\": {}}]}\n"[..])
+                .unwrap();
+        assert!(matches!(read.steps[0], Step::Label { .. }));
     }
 }

@@ -6,6 +6,12 @@
 //! - the bottle's own disk, read-write: its `rootfs/` overlayfs's upper directory over the stages'
 //!   `rootfs/`s, its `work/` overlayfs's work directory.
 //!
+//! Then the disks mounted in it, if it has any, each at its target in the bottle's root. The
+//! bottle's own disk and those are the same to the agent (mount_disk). Each is ext4, read-write, and mounted
+//! with `discard`, so what's deleted on one is given back to the host as it goes. Each is grown to
+//! its disk's size (the host grows the disk, never the filesystem), and trimmed, for whatever a VM
+//! killed before it could left.
+//!
 //! A disk is named by its virtio serial (the block id libkrun was given for it), or by a path to
 //! its device; a lower may also be a directory, used as it is (out of a VM, to try this on). With
 //! `--config FILE`, the bottle's environment, mounts (read-only, unless writable), network and what its image runs come
@@ -14,6 +20,7 @@
 
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -37,7 +44,14 @@ pub struct Stack {
     pub config: Config,
 }
 
-pub use bottle_agent_proto::init::{Config, File, Mount};
+pub use bottle_agent_proto::init::{Config, File, Mount, MountedDisk};
+
+/// The bottle's disks, open, for a Stop to make clean: its own disk's root (unreachable by path once
+/// moved), and each mounted disk's.
+pub struct Disks {
+    pub upper: fs::File,
+    pub mounted: Vec<fs::File>,
+}
 
 /// Init's options, taken from `args`; what's left there is how to serve.
 pub fn parse(args: &mut Vec<String>) -> Result<Stack, String> {
@@ -82,9 +96,9 @@ pub fn early() -> io::Result<()> {
     crate::net::loopback_up()
 }
 
-/// Stacks the disks and moves into them: after this, `/` is the bottle's root. Returns the
-/// bottle's own disk's root, open, for a Stop to make clean: unreachable by path once moved.
-pub fn stack(stack: &Stack) -> io::Result<fs::File> {
+/// Stacks the disks and moves into them, and mounts the mounted disks: after this, `/` is the bottle's
+/// root. Returns its disks, open, for a Stop to make clean.
+pub fn stack(stack: &Stack) -> io::Result<Disks> {
     mount("tmpfs", RUN, "tmpfs", MountFlags::empty(), "mode=0755")?;
     let mut lowers = Vec::new();
     for (i, disk) in stack.lowers.iter().enumerate() {
@@ -106,7 +120,7 @@ pub fn stack(stack: &Stack) -> io::Result<fs::File> {
     }
     let rw = format!("{RUN}/rw");
     fs::create_dir(&rw)?;
-    mount(&device(&stack.upper)?, &rw, "ext4", MountFlags::empty(), "")?;
+    mount_disk(&device(&stack.upper)?, &rw, "the upper disk")?;
     for dir in ["rootfs", "work"] {
         fs::create_dir_all(format!("{rw}/{dir}"))?;
     }
@@ -139,6 +153,10 @@ pub fn stack(stack: &Stack) -> io::Result<fs::File> {
     for m in under_run {
         mount_share(m, &m.target)?;
     }
+    let mut mounted = Vec::new();
+    for disk in &stack.config.mounted {
+        mounted.push(mount_at(disk).map_err(|e| failed(&disk.target, e))?);
+    }
     for file in &stack.config.files {
         write_file(file).map_err(|e| failed(&file.path, e))?;
     }
@@ -157,7 +175,70 @@ pub fn stack(stack: &Stack) -> io::Result<fs::File> {
     if let Some(argv) = stack.config.run.as_deref().filter(|a| !a.is_empty()) {
         run(argv);
     }
-    Ok(upper)
+    Ok(Disks { upper, mounted })
+}
+
+/// Mounts `disk` at its target, as mount_disk does: its root, open.
+fn mount_at(disk: &MountedDisk) -> io::Result<fs::File> {
+    fs::create_dir_all(&disk.target)?;
+    mount_disk(&device(&disk.source)?, &disk.target, &disk.target)
+}
+
+/// Mounts the ext4 disk `device` read-write at `at`, as the upper disk and every mounted one are: with
+/// `discard`, so what's deleted on it is given back to the host as it goes. Then grows its
+/// filesystem to the disk's size, and trims it, for whatever a VM killed before it could left.
+/// Neither is fatal: the disk's there as it was. Its root, open. `what` is it, as it's said.
+fn mount_disk(device: &str, at: &str, what: &str) -> io::Result<fs::File> {
+    mount(device, at, "ext4", MountFlags::empty(), "discard")?;
+    let root = fs::File::open(at)?;
+    if let Err(e) = grow(&root, device) {
+        crate::say!("bottle-agent init: growing {what}: {e}");
+    }
+    if let Err(e) = trim(&root) {
+        crate::say!("bottle-agent init: trimming {what}: {e}");
+    }
+    Ok(root)
+}
+
+/// Grows the ext4 filesystem whose root is `root`, mounted, to the size of its disk, `device`: a
+/// no-op if it's that size already. ext4 can't shrink.
+fn grow(root: &fs::File, device: &str) -> io::Result<()> {
+    use std::io::Seek;
+    let bytes = fs::File::open(device)?.seek(io::SeekFrom::End(0))?;
+    let block = rustix::fs::fstatvfs(root)?.f_bsize;
+    let blocks: u64 = bytes / block;
+    // EXT4_IOC_RESIZE_FS, _IOW('f', 16, __u64): the filesystem's new size, in its blocks.
+    const EXT4_IOC_RESIZE_FS: libc::c_ulong = 0x4008_6610;
+    // SAFETY: the descriptor is open, and the argument a u64 the call reads.
+    let ret = unsafe { libc::ioctl(root.as_raw_fd(), EXT4_IOC_RESIZE_FS as _, &blocks) };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives back to the host every free block of the filesystem whose root is `root` (fstrim's
+/// FITRIM).
+pub fn trim(root: &fs::File) -> io::Result<()> {
+    #[repr(C)]
+    struct Range {
+        start: u64,
+        len: u64,
+        minlen: u64,
+    }
+    let mut range = Range {
+        start: 0,
+        len: u64::MAX,
+        minlen: 0,
+    };
+    // FITRIM, _IOWR('X', 121, struct fstrim_range).
+    const FITRIM: libc::c_ulong = 0xC018_5879;
+    // SAFETY: the descriptor is open, and the argument a fstrim_range the call reads and writes.
+    let ret = unsafe { libc::ioctl(root.as_raw_fd(), FITRIM as _, &mut range) };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// One of the config's files, written in place, readable by everyone.

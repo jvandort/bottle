@@ -384,8 +384,8 @@ fn the_menu_without_a_terminal_lists_the_threads_for_a_program_to_read() {
     assert_eq!(
         header.split('\t').collect::<Vec<_>>(),
         [
-            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "RUNNER", "SIDECAR",
-            "PATH"
+            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "DISK", "RUNNER",
+            "SIDECAR", "PATH"
         ]
     );
     // Its branches aren't listed: a thread can have a great many. Its lane holds nothing your
@@ -565,7 +565,7 @@ fn configure_without_options_shows_the_default_until_set() {
     let f = Bottle::new();
     assert_eq!(
         f.ok(&["configure"]),
-        "features [tools], memory 2G (the default; nothing set yet)\n"
+        "features [tools], memory 2G, disks [/:64G] (the default; nothing set yet)\n"
     );
 }
 
@@ -574,7 +574,7 @@ fn features_added_given_options_and_taken_away_memory_and_disk_set() {
     let f = Bottle::new();
     assert_eq!(
         f.ok(&["configure", "--feature", "jvm:version=17", "--memory", "8G"]),
-        "Set project's spec: features [jvm:version=17, tools], memory 8G\n"
+        "Set project's spec: features [jvm:version=17, tools], memory 8G, disks [/:64G]\n"
     );
     f.ok(&[
         "configure",
@@ -593,15 +593,29 @@ fn features_added_given_options_and_taken_away_memory_and_disk_set() {
         Some(json!({"features": ["claude", "python", "tools"], "memory": "8G"}))
     );
     assert_eq!(
-        f.ok(&["configure", "--disk", "50G"]),
-        "Set project's spec: features [claude, python, tools], memory 8G, disk 50G\n"
+        f.ok(&["configure", "--disk", "/:50G"]),
+        "Set project's spec: features [claude, python, tools], memory 8G, disks [/:50G]\n"
     );
     assert_eq!(
         f.ok(&["configure"]),
-        "features [claude, python, tools], memory 8G, disk 50G\n"
+        "features [claude, python, tools], memory 8G, disks [/:50G]\n"
     );
-    f.ok(&["configure", "--no-disk"]);
-    assert!(f.repo_spec().unwrap().get("disk").is_none());
+    assert_eq!(f.repo_spec().unwrap()["disks"], json!({"/": "50G"}));
+    // Its root's size the default again: every bottle has one.
+    assert_eq!(
+        f.ok(&["configure", "--no-disk", "/"]),
+        "Set project's spec: features [claude, python, tools], memory 8G, disks [/:64G]\n"
+    );
+    assert!(f.repo_spec().unwrap().get("disks").is_none());
+    f.ok(&["configure", "--disk", "/:50G"]);
+    // What --disk was, before disks were one thing.
+    let out = f.bottle(&["configure", "--disk", "50G"]);
+    assert_eq!(out.code, 2);
+    assert!(
+        out.stderr.contains("or --disk /:50G for its root"),
+        "{}",
+        out.stderr
+    );
 }
 
 #[test]
@@ -617,10 +631,10 @@ fn a_feature_taken_away_is_named_alone_and_must_be_there() {
             "both name tools",
         ),
         // A usage error names what's wrong, in the argument parser's own words.
-        (&["--disk", "50G", "--no-disk"], "--no-disk"),
+        (&["--memory", "8G", "--no-memory"], "--no-memory"),
         // A thread comes first: a word after a flag that takes none isn't one.
         (
-            &["--no-disk", "50G"],
+            &["--no-memory", "50G"],
             "unexpected argument '50G': the thread comes first",
         ),
         (
@@ -823,7 +837,7 @@ fn a_threads_configure_without_options_shows_what_its_next_bottle_gets_and_whats
     let mut f = started();
     assert_eq!(
         f.ok(&["configure", "fix-it"]),
-        "features [tools], memory 2G, runner this machine; thread fix-it, running\n"
+        "features [tools], memory 2G, disks [/:64G], runner this machine; thread fix-it, running\n"
     );
     f.add_runner("desktop");
     f.ok(&["configure", "--runner", "desktop"]);
@@ -844,7 +858,7 @@ fn one_threads_memory_and_features_its_own_and_the_repos_changes_still_reach_it(
             "--feature",
             "jvm:version=21"
         ]),
-        "Set thread fix-it: features [tools, jvm:version=21 (overridden)], memory 4G (overridden), runner this machine\n"
+        "Set thread fix-it: features [tools, jvm:version=21 (overridden)], memory 4G (overridden), disks [/:64G], runner this machine\n"
     );
     assert_eq!(
         settings(&f),
@@ -865,18 +879,24 @@ fn one_threads_memory_and_features_its_own_and_the_repos_changes_still_reach_it(
         "--feature",
         "jvm:version=17",
         "--disk",
-        "50G",
+        "/:50G",
     ]);
     assert_eq!(
         f.ok(&["configure", "fix-it"]).split(';').next().unwrap(),
-        "features [jvm:version=21 (overridden), python, tools], memory 4G (overridden), disk 50G, runner this machine"
+        "features [jvm:version=21 (overridden), python, tools], memory 4G (overridden), disks [/:50G], runner this machine"
     );
 }
 
 #[test]
 fn no_takes_its_own_away_and_it_has_the_repos_again() {
     let f = started();
-    f.ok(&["configure", "--feature", "jvm:version=17", "--disk", "50G"]);
+    f.ok(&[
+        "configure",
+        "--feature",
+        "jvm:version=17",
+        "--disk",
+        "/:50G",
+    ]);
     f.ok(&[
         "configure",
         "fix-it",
@@ -887,7 +907,7 @@ fn no_takes_its_own_away_and_it_has_the_repos_again() {
         "--memory",
         "8G",
         "--disk",
-        "100G",
+        "/data:10G",
         "--runner",
         "local",
     ]);
@@ -898,12 +918,13 @@ fn no_takes_its_own_away_and_it_has_the_repos_again() {
         "jvm",
         "--no-memory",
         "--no-disk",
+        "/data",
         "--no-runner",
     ]);
     assert_eq!(settings(&f), json!({"features": ["python"]}));
     assert_eq!(
         f.ok(&["configure", "fix-it"]).split(';').next().unwrap(),
-        "features [jvm:version=17, tools, python (overridden)], memory 2G, disk 50G, runner this machine"
+        "features [jvm:version=17, tools, python (overridden)], memory 2G, disks [/:50G], runner this machine"
     );
 }
 
@@ -977,10 +998,10 @@ fn its_memory_and_nested_virtualization_come_as_its_started() {
 #[test]
 fn a_change_to_a_thread_with_a_bottle_comes_with_its_next() {
     let f = started();
-    assert!(f.ok(&["configure", "fix-it", "--disk", "100G"]).contains(
+    assert!(f.ok(&["configure", "fix-it", "--disk", "/:100G"]).contains(
         "It comes with the thread's next bottle: `bottle pause fix-it`, then `bottle claude fix-it`"
     ));
-    assert!(f.record("fix-it")["spec"]["disk"].is_null());
+    assert!(f.record("fix-it")["spec"]["disks"].is_null());
     // Nothing made.
     assert_eq!(f.calls("create").len(), 1);
 }
@@ -1005,7 +1026,7 @@ fn a_paused_threads_runner_is_set_without_starting_it() {
     f.ok(&["pause", "fix-it"]);
     assert_eq!(
         f.ok(&["configure", "fix-it", "--runner", "desktop"]),
-        "Set thread fix-it: features [tools], memory 2G, runner desktop (overridden)\n"
+        "Set thread fix-it: features [tools], memory 2G, disks [/:64G], runner desktop (overridden)\n"
     );
     assert!(desktop.machine("fix-it").is_null());
     assert!(f.machine("fix-it").is_null());

@@ -328,11 +328,7 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
     );
     let repos = [(feature, &found)];
     let recipe = images::image_with("the-packages", &features, &repos).unwrap();
-    assert_eq!(recipe.labels[images::FEATURES_LABEL], "cc rust");
-    assert_eq!(recipe.labels[images::REPO_LABEL], "r-1234");
-    assert_eq!(recipe.labels[images::REPO_FEATURE_LABEL], found.tree);
     let packages = images::packages_with("the-base", &features, &repos).unwrap();
-    assert_eq!(packages.labels, recipe.labels);
     let steps = serde_json::to_value(&packages.steps).unwrap();
     let script = steps[0]["run"][2].as_str().unwrap();
     assert!(script.contains("dpkg --add-architecture amd64"), "{script}");

@@ -344,7 +344,7 @@ pub fn exec_command(
     name: &str,
     argv: &[String],
     tty: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<std::process::Command, String> {
     known.warn_unset(name, &get(name)?.features)?;
     let bottle = ensure_running(known, name)?;
     let how = Exec {
@@ -353,7 +353,7 @@ pub fn exec_command(
         tty,
         ..Default::default()
     };
-    Ok(runner_of(&bottle)?.exec_command(bottle.machine(), argv, &how))
+    runner_of(&bottle)?.exec_command(bottle.machine(), argv, &how)
 }
 
 /// Remove every part of the bottle that exists, then its record, and any images gone stale.
@@ -387,12 +387,8 @@ pub fn delete(known: &Known, name: &str) -> Result<(), String> {
     }
     forget(name);
     crate::log::log!("bottles", "{name}: deleted");
-    // Images whose features or base have changed since they were built, if no bottle uses one. An
-    // image that's still current is kept, even with nothing using it: it's a cache, and the next
-    // bottle with those features starts without a build. Best effort: the bottle is already gone.
-    if let Err(e) = builds::remove_stale(&runner) {
-        crate::log::say!("bottles", "bottle: couldn't remove stale images: {e}");
-    }
+    // Images no machine is on, and no bottle made now would be.
+    builds::sweep(&runner);
     Ok(())
 }
 

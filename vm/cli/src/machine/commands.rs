@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{Receiver, channel};
 use std::{fs, io, thread};
@@ -14,18 +14,15 @@ use bottle_formats::policy::Policy;
 use crate::FAILED;
 
 use super::lifecycle::Machine;
-use super::{Config, STOP_TIMEOUT, USAGE, machines, other};
+use super::{Config, USAGE, machines, other};
 
 /// A machine to make: what `create` is told.
 pub struct New {
-    /// The disks it's on, bottom first: kept ones by name, or paths.
-    pub disks: Vec<String>,
-    /// The disk its own starts as a copy of.
-    pub from: Option<String>,
+    /// Its disks, by name, each where it's mounted: its root at /.
+    pub disks: Vec<(String, String)>,
     /// All of this machine's, unless it says: boot sees to it that the hypervisor has as many.
     pub cpus: u64,
     pub mem_mib: u32,
-    pub storage_gib: u64,
     pub env: Vec<(String, String)>,
     pub mounts: Vec<Mount>,
     /// What's run at each start.
@@ -51,10 +48,8 @@ impl Default for New {
     fn default() -> New {
         New {
             disks: Vec::new(),
-            from: None,
             cpus: info_of().cpus,
             mem_mib: 2048,
-            storage_gib: 64,
             env: Vec::new(),
             mounts: Vec::new(),
             run: Vec::new(),
@@ -88,10 +83,17 @@ impl New {
                 None => Err(other(format!("{arg} {v}: not NAME=VALUE"))),
             };
             match arg.as_str() {
-                "--disk" => new.disks.push(value()?),
+                "--disk" => {
+                    let given = value()?;
+                    match given.split_once(':') {
+                        Some((name, target)) if !name.is_empty() && target.starts_with('/') => {
+                            new.disks.push((name.into(), target.into()));
+                        }
+                        _ => return Err(other(format!("--disk {given}: not DISK:TARGET"))),
+                    }
+                }
                 "--cpus" => new.cpus = number(value()?)?,
                 "--mem" => new.mem_mib = number(value()?)? as u32,
-                "--storage" => new.storage_gib = number(value()?)?,
                 "-e" => new.env.push(pair(value()?)?),
                 "--user" => new.user = Some(value()?),
                 "--workdir" => new.workdir = Some(value()?),
@@ -122,16 +124,14 @@ impl New {
     }
 }
 
-/// Makes machine `name`, stopped. What it can't be is refused now, not when it's started.
+/// Makes machine `name`, stopped, on disks that are there. What it can't be is refused now, not
+/// when it's started.
 pub fn make(name: &str, new: New) -> io::Result<()> {
     let machine = Machine::new(name)?;
-    let disks = new.disks.iter().map(|d| crate::disks::find(d));
-    let from = new.from.as_deref().map(crate::disks::find).transpose()?;
     let mut config = Config {
-        disks: disks.collect::<io::Result<_>>()?,
+        disks: BTreeMap::new(),
         cpus: new.cpus.min(255) as u8,
         mem_mib: new.mem_mib,
-        storage_gib: new.storage_gib,
         env: new.env,
         mounts: Vec::new(),
         writable: Vec::new(),
@@ -150,18 +150,42 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
         }
         config.mounts.push((source, mount.target));
     }
+    // No other machine is made, or disk deleted, while this one's disks are looked at.
+    let _held = crate::disks::lock()?;
     if machine.exists() {
         return Err(other(format!("there's a machine {name} already")));
     }
-    crate::boot::room_for(config.mounts.len(), config.disks.len())?;
-    let mke2fs = crate::mke2fs()?;
+    let store = crate::disks::store();
+    let in_use = crate::disks::in_use()?;
+    for (disk, target) in &new.disks {
+        let given = format!("--disk {disk}:{target}");
+        store.existing(disk)?;
+        if config.disks.contains_key(target) || config.disks.values().any(|d| d == disk) {
+            return Err(other(format!("{given}: given twice")));
+        }
+        if let Some(user) = in_use.get(disk) {
+            return Err(other(format!("disk {disk} is mounted by {}", user.by)));
+        }
+        if let Some(child) = store.children(disk)?.first() {
+            return Err(other(format!(
+                "disk {disk} is disk {child}'s parent, so it can't be mounted: it'd change under \
+                 {child}. Make a disk on it instead"
+            )));
+        }
+        if target != "/" && store.meta(disk)?.parent.is_some() {
+            return Err(other(format!(
+                "{given}: only the disk at / can be on others"
+            )));
+        }
+        config.disks.insert(target.clone(), disk.clone());
+    }
+    let Some(root) = config.disks.get("/") else {
+        return Err(other("a machine needs a disk at /: --disk DISK:/"));
+    };
+    let under = store.chain(root)?.len() - 1;
+    crate::boot::room_for(config.mounts.len(), under + config.disks.len())?;
     fs::create_dir_all(&machine.dir)?;
     let made = (|| {
-        match &from {
-            Some(disk) => bottle_disk::copy::disk(disk, &machine.disk())
-                .map_err(|e| other(format!("copying {}: {e}", disk.display())))?,
-            None => bottle_disk::mke2fs::empty(&mke2fs, &machine.disk(), config.storage_gib << 30)?,
-        }
         if let Some(network) = &new.network {
             fs::write(machine.network(), serde_json::to_vec(network)?)?;
         }
@@ -247,11 +271,17 @@ pub(super) fn start(machine: &Machine, args: &[String]) -> io::Result<()> {
     machine.start(&net)
 }
 
-/// The disks every machine is on, running or not.
-pub fn disks_in_use() -> io::Result<Vec<PathBuf>> {
-    let mut disks = Vec::new();
+/// Whether machine `name` is there and running.
+pub fn is_running(name: &str) -> bool {
+    Machine::new(name).is_ok_and(|m| m.exists() && m.running())
+}
+
+/// The disks mounted in machines, running or not, their roots too: each one's machine and where
+/// it's mounted there, by the disk's name.
+pub fn mounted_disks() -> io::Result<BTreeMap<String, (String, String)>> {
+    let mut mounted = BTreeMap::new();
     let Ok(entries) = fs::read_dir(machines()) else {
-        return Ok(disks);
+        return Ok(mounted);
     };
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(String::from) else {
@@ -260,10 +290,12 @@ pub fn disks_in_use() -> io::Result<Vec<PathBuf>> {
         if let Ok(machine) = Machine::new(&name)
             && machine.exists()
         {
-            disks.extend(machine.config()?.disks);
+            for (target, disk) in machine.config()?.disks {
+                mounted.insert(disk, (name.clone(), target));
+            }
         }
     }
-    Ok(disks)
+    Ok(mounted)
 }
 
 pub(super) fn delete(machine: &Machine, args: &[String]) -> io::Result<()> {
@@ -274,7 +306,8 @@ pub(super) fn delete(machine: &Machine, args: &[String]) -> io::Result<()> {
     delete_now(&machine.name, !args.is_empty())
 }
 
-/// Deletes machine `name`, stopped first, or with `kill`, its VM killed.
+/// Deletes machine `name`, stopped first, or with `kill`, its VM killed. Its disks stay, for whoever
+/// made them to delete.
 pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
     let machine = Machine::new(name)?;
     machine.must_exist()?;
@@ -284,30 +317,13 @@ pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
         machine.kill(pid);
     }
     let _ = fs::remove_file(machine.socket());
+    // Its config first: once that's gone, it's no machine. Its disks stay.
+    let held = crate::disks::lock()?;
+    fs::remove_file(machine.dir.join("config.json"))?;
+    drop(held);
     fs::remove_dir_all(&machine.dir)?;
     // Its caching CA too (see bottle-net's ca): another machine of its name gets a new one.
     bottle_net::ca::forget(&machine.name)
-}
-
-/// Machine `name`'s own disk, for `take` to put elsewhere, and the machine gone after: stopped first,
-/// if it runs, and refused, the machine as it was, unless the disk was left clean.
-pub fn give_up(name: &str, take: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    let machine = Machine::new(name)?;
-    machine.must_exist()?;
-    if machine.running() {
-        bottle_agent_client::stop(&machine.socket())
-            .map_err(|e| other(format!("stopping {name}: {e}")))?;
-        if !machine.ends(STOP_TIMEOUT) {
-            return Err(other(format!("{name} hasn't stopped")));
-        }
-    }
-    if !bottle_disk::clean(&machine.disk())? {
-        return Err(other(format!(
-            "{name}'s disk wasn't left clean: its VM was killed, or crashed"
-        )));
-    }
-    take(&machine.disk())?;
-    delete_now(name, false)
 }
 
 /// `configure NAME [--network FILE|-] [--mem MIB] [--nested|--no-nested]`: what a stopped machine

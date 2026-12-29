@@ -1,11 +1,12 @@
 //! `bottle-vm machine` end to end, out of a VM: $BOTTLE_BOOT is a stand-in for `bottle-vm boot`
 //! (stand_in_boot.py) that runs the agent in PID, mount and UTS namespaces of its own on loop
-//! devices, its socket linked to where boot's would be. The machines are on a kept disk, "host",
+//! devices, its socket linked to where boot's would be. Each machine's root is on a disk, "host",
 //! which the stand-in takes to be this machine's own root.
 //!
 //! Needs root, loop devices, mke2fs and python3, so it's skipped otherwise; to run it, as root but
 //! built as you: `cargo xtask test --root`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -44,13 +45,7 @@ impl Fixture {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = PathBuf::from(format!("/tmp/bcm{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("home/stages")).unwrap();
-        fs::write(dir.join("home/stages/host.ext4"), "").unwrap();
-        fs::write(
-            dir.join("home/stages/host.json"),
-            r#"{"labels":{"whose":"the test's"},"made":1}"#,
-        )
-        .unwrap();
+        fs::create_dir_all(dir.join("home/disks")).unwrap();
         fs::create_dir_all(dir.join("share")).unwrap();
         fs::write(dir.join("share/f"), "shared\n").unwrap();
         let stand_in = dir.join("boot");
@@ -60,10 +55,17 @@ impl Fixture {
             .arg(&stand_in)
             .status()
             .unwrap();
-        Fixture {
+        let f = Fixture {
             dir,
             agent: agent(),
-        }
+        };
+        f.ok(&["disk", "create", "host", "--size", "1"]);
+        f
+    }
+
+    /// Makes disk `name`, on "host", for a machine's root.
+    fn root(&self, name: &str) {
+        self.ok(&["disk", "create", name, "--size", "1", "--parent", "host"]);
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -116,13 +118,12 @@ fn machines_are_made_started_used_stopped_and_deleted() {
     }
     let f = Fixture::new();
     let share = format!("{}:/mnt/share:ro", f.dir.join("share").display());
+    f.root("m1");
     f.ok(&[
         "create",
         "m1",
         "--disk",
-        "host",
-        "--storage",
-        "1",
+        "m1:/",
         "-e",
         "GREETING=hello there",
         "-v",
@@ -151,9 +152,9 @@ fn machines_are_made_started_used_stopped_and_deleted() {
             &serde_json::json!({"thread": "fix-it"})
         )
     );
-    assert_eq!(listed[0]["disks"], serde_json::json!(["host"]));
+    assert_eq!(listed[0]["disks"], serde_json::json!({"/": "m1"}));
     assert!(f.ok(&["ls"]).contains("thread=fix-it"));
-    assert!(!f.cli(&["create", "m1", "--disk", "host"]).status.success());
+    assert!(!f.cli(&["create", "m1", "--disk", "m1:/"]).status.success());
 
     f.ok(&["start", "m1"]);
     assert_eq!(
@@ -210,7 +211,7 @@ fn machines_are_made_started_used_stopped_and_deleted() {
         "stop killed what the pid file named"
     );
     fs::write(&pid_file, other.id().to_string()).unwrap();
-    let disk = f.dir.join("home/krun/machines/m1/disk.ext4");
+    let disk = f.dir.join("home/disks/m1.ext4");
     let fsck = Command::new("e2fsck")
         .arg("-fn")
         .arg(&disk)
@@ -238,6 +239,8 @@ fn machines_are_made_started_used_stopped_and_deleted() {
     let _ = other.kill();
     let _ = other.wait();
     assert!(!f.dir.join("home/krun/machines/m1").exists());
+    // Its disks outlive it.
+    assert!(f.dir.join("home/disks/m1.ext4").exists());
     assert!(!f.cli(&["status", "m1"]).status.success());
     assert_eq!(f.ok(&["ls", "--json"]), "[]\n");
 }
@@ -251,13 +254,14 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     let f = Fixture::new();
     let bad = f.dir.join("bad.json");
     fs::write(&bad, r#"{"routes": [{"host": "x.example"}]}"#).unwrap();
-    let refused = f.cli(&["create", "m2", "--disk", "host", "--network"]);
+    f.root("m2");
+    let refused = f.cli(&["create", "m2", "--disk", "m2:/", "--network"]);
     assert!(!refused.status.success());
     let refused = f.cli(&[
         "create",
         "m2",
         "--disk",
-        "host",
+        "m2:/",
         "--network",
         &bad.display().to_string(),
     ]);
@@ -273,9 +277,7 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
         "create",
         "m2",
         "--disk",
-        "host",
-        "--storage",
-        "1",
+        "m2:/",
         "--network",
         &policy.display().to_string(),
     ]);
@@ -348,4 +350,149 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     f.ok(&["start", "m2"]);
     assert_eq!(f.ok(&["status", "m2"]), "running\n");
     f.ok(&["delete", "m2", "-f"]);
+}
+
+#[test]
+fn a_mounted_disk_outlives_its_machine_grows_gives_back_what_is_deleted_and_moves() {
+    if !root() {
+        eprintln!("skipped: needs root (see the top of vm/cli/tests/machine.rs)");
+        return;
+    }
+    let f = Fixture::new();
+    let image = f.dir.join("home/disks/v1.ext4");
+    let used = || {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&image).unwrap().blocks() * 512
+    };
+    let listed = || -> BTreeMap<String, serde_json::Value> {
+        let all: Vec<serde_json::Value> =
+            serde_json::from_str(&f.ok(&["disk", "ls", "--json"])).unwrap();
+        all.into_iter()
+            .map(|d| (d["name"].as_str().unwrap().to_string(), d))
+            .collect()
+    };
+    f.ok(&["disk", "create", "v1", "--size", "1"]);
+    assert!(
+        !f.cli(&["disk", "create", "v1", "--size", "1"])
+            .status
+            .success()
+    );
+    let disks = listed();
+    assert_eq!(disks["v1"]["size_gib"], 1);
+    assert!(disks["v1"].get("machine").is_none() && disks["v1"].get("parent").is_none());
+    assert!(
+        used() < 64 << 20,
+        "a new disk takes up next to nothing: {}",
+        used()
+    );
+
+    f.root("m1");
+    f.ok(&["create", "m1", "--disk", "m1:/", "--disk", "v1:/data"]);
+    // What's refused of disks and machines is disks.rs's, but for what the CLI is given.
+    let refused = |args: &[&str], said: &str| {
+        let out = f.cli(args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(said),
+            "{args:?}: {stderr}"
+        );
+    };
+    f.root("m2");
+    refused(
+        &["create", "m2", "--disk", "m2:/", "--disk", "nope:/data"],
+        "no disk nope",
+    );
+    refused(&["create", "m2", "--disk", "m2"], "not DISK:TARGET");
+    f.ok(&["disk", "rm", "m2"]);
+
+    f.ok(&["start", "m1"]);
+    let exec = |script: &str| f.ok(&["exec", "m1", "-u", "genie", "--", "sh", "-c", script]);
+    // Its root is the bottle's user's: genie's, UID 1000.
+    assert_eq!(exec("stat -c %u /data"), "1000\n");
+    assert!(exec("grep ' /data ' /proc/mounts").contains("discard"));
+    // The machine's root is mounted as every read-write disk is.
+    let mounts = exec("cat /proc/mounts");
+    assert!(
+        mounts
+            .lines()
+            .filter(|l| l.contains(" ext4 ") && !l.contains(" ro,") && !l.contains(" /data "))
+            .all(|l| l.contains("discard")),
+        "{mounts}"
+    );
+    exec("echo kept > /data/kept; head -c 200000000 /dev/urandom > /data/big; sync");
+    assert!(used() > 190 << 20, "{}", used());
+    // Not while it's running: it's changing.
+    assert!(!f.cli(&["disk", "send", "v1"]).status.success());
+    // What's deleted is given back, as it goes.
+    exec("rm /data/big; sync");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while used() > 100 << 20 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not given back: {}",
+            used()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    f.ok(&["stop", "m1"]);
+    let fsck = Command::new("e2fsck")
+        .arg("-fn")
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        fsck.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fsck.stdout)
+    );
+
+    // It only grows; its filesystem grows to fit as it's mounted.
+    let refused = f.cli(&["disk", "grow", "v1", "--size", "0"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("only grows"));
+    f.ok(&["disk", "grow", "v1", "--size", "2"]);
+    // A root grows the same way.
+    f.ok(&["disk", "grow", "m1", "--size", "2"]);
+    let refused = f.cli(&["disk", "grow", "host", "--size", "2"]);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("never changes"));
+    f.ok(&["start", "m1"]);
+    let size: u64 = exec("df -k --output=size /data | tail -1")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(size > 1800 * 1024, "{size} KiB");
+    let size: u64 = exec("df -k --output=size / | tail -1")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(size > 1800 * 1024, "the root: {size} KiB");
+    assert_eq!(exec("cat /data/kept"), "kept\n");
+    f.ok(&["delete", "m1"]);
+    // Its disks outlive it, mounted by none.
+    let disks = listed();
+    assert!(disks["m1"].get("machine").is_none());
+    assert!(disks["v1"].get("machine").is_none());
+    f.ok(&["disk", "rm", "m1"]);
+
+    // Its machine gone, it's still there, and moves as a stream.
+    let stream = f.dir.join("stream");
+    let sent = f
+        .command(&["disk", "send", "v1"])
+        .stdout(fs::File::create(&stream).unwrap())
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    assert!(fs::metadata(&stream).unwrap().len() < 64 << 20);
+    let received = f
+        .command(&["disk", "receive", "v2"])
+        .stdin(fs::File::open(&stream).unwrap())
+        .status()
+        .unwrap();
+    assert!(received.success());
+    f.root("m2");
+    f.ok(&["create", "m2", "--disk", "m2:/", "--disk", "v2:/data"]);
+    f.ok(&["start", "m2"]);
+    assert_eq!(f.ok(&["exec", "m2", "--", "cat", "/data/kept"]), "kept\n");
+    f.ok(&["delete", "m2"]);
+    f.ok(&["disk", "rm", "v1", "v2", "m2"]);
+    assert_eq!(listed().keys().collect::<Vec<_>>(), ["host"]);
 }

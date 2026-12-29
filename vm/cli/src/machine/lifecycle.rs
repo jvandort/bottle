@@ -51,10 +51,6 @@ impl Machine {
         serde_json::from_slice(&json).map_err(|e| other(format!("{}: {e}", path.display())))
     }
 
-    pub(super) fn disk(&self) -> PathBuf {
-        self.dir.join("disk.ext4")
-    }
-
     /// Its network policy, if it was made with one.
     pub(super) fn network(&self) -> PathBuf {
         self.dir.join("network.json")
@@ -126,6 +122,16 @@ impl Machine {
             return Err(other(format!("{} is running already", self.name)));
         }
         let config = self.config()?;
+        // Its root, and the disks it's on, bottom first.
+        let store = crate::disks::store();
+        let root = config
+            .disks
+            .get("/")
+            .ok_or_else(|| other(format!("{} has no disk at /", self.name)))?;
+        let mut chain = store.chain(root)?;
+        let upper = store.existing(&chain.remove(0))?;
+        chain.reverse();
+        let lowers = (chain.iter().map(|d| store.existing(d))).collect::<io::Result<Vec<_>>>()?;
         let own;
         let net = if self.network().exists() {
             if *net != crate::boot::Net::None {
@@ -180,15 +186,14 @@ impl Machine {
                 _ => vec![],
             })
             .arg(&socket)
-            .arg(self.disk())
-            .args(&config.disks)
+            .arg(upper)
+            .args(lowers)
             .args([
                 "--cpus",
                 &config.cpus.to_string(),
                 "--mem",
                 &config.mem_mib.to_string(),
             ])
-            .args(["--size", &config.storage_gib.to_string()])
             .arg("--console")
             .arg(self.dir.join("console.log"));
         if config.nested {
@@ -209,6 +214,13 @@ impl Machine {
             };
             boot.arg("--mount")
                 .arg(format!("{}:{target}{rw}", source.display()));
+        }
+        for (target, disk) in config.disks.iter().filter(|(t, _)| *t != "/") {
+            let path = store
+                .existing(disk)
+                .map_err(|_| other(format!("no disk {disk}, which {} mounts", self.name)))?;
+            boot.arg("--mounted")
+                .arg(format!("{}:{target}", path.display()));
         }
         if let Some(run) = &config.run {
             boot.arg("--run").arg(serde_json::to_string(run).unwrap());
