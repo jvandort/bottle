@@ -1,4 +1,4 @@
-//! `bottle-vm cp`, end to end, out of a VM and without root: a machine's boot is a stand-in running
+//! bottle-runner's `vm cp`, end to end, out of a VM and without root: a machine's boot is a stand-in running
 //! bottle-agent on the machine's socket, so exec, which cp is a shorthand for, reaches it.
 //!
 //! Linux only: bottle-agent is Linux's.
@@ -7,6 +7,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+/// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
+/// machine's, under `vm`.
+fn bottle_vm(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-runner"));
+    if !matches!(args.first(), Some(&"disk" | &"boot")) {
+        command.arg("vm");
+    }
+    command.args(args);
+    command
+}
 
 /// boot's arguments taken, bottle-agent serving its socket in the VM's place.
 const FAKE_BOOT: &str = r#"#!/usr/bin/env bash
@@ -39,8 +50,8 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-vm"));
-        command.args(args).envs(self.env());
+        let mut command = bottle_vm(args);
+        command.envs(self.env());
         command
     }
 

@@ -30,17 +30,5 @@ serde_json.workspace = true
 integration = []
 
 [[test]]
-name = "copy"
-required-features = ["integration"]
-
-[[test]]
-name = "exec"
-required-features = ["integration"]
-
-[[test]]
-name = "machine"
-required-features = ["integration"]
-
-[[test]]
 name = "disks"
 required-features = ["integration"]

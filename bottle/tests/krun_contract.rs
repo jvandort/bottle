@@ -799,7 +799,7 @@ fn soon(what: &str, done: impl Fn() -> bool) {
 
 /// A disk mounted in a machine of its own: mounted, as the machine's root is, with discard, so
 /// what's deleted on either is given back here, and grown as it's mounted. Sending and receiving
-/// one, and who owns it, are bottle-vm's tests' (machine.rs), as they're the same on any VM.
+/// one, and who owns it, are bottle-runner's tests' (machine.rs), as they're the same on any VM.
 fn a_mounted_disk(c: &Contract, image: &str) {
     let name = format!("{}-mounted", c.machine);
     let volume = format!("{}-v", c.machine);

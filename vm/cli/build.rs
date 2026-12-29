@@ -9,13 +9,6 @@ use std::fs;
 use std::path::Path;
 
 fn main() {
-    // On Linux with glibc, libkrun (linked in) loads libkrunfw, the kernel, beside this program,
-    // where the distribution has it.
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
-        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
-    {
-        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
-    }
     // Static on Linux, with musl: libkrun's libloading asks for libdl, which is musl's libc; Rust's
     // own musl has no libdl.a to say so, so an empty one is linked.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {

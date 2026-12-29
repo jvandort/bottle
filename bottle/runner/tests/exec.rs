@@ -1,7 +1,5 @@
-//! `bottle-vm exec` end to end, against the agent listening on a unix socket.
-//!
-//! The agent is another package's binary, which cargo doesn't hand a test: it's built here (cargo
-//! does nothing if it's up to date), and found beside this test's own profile directory.
+//! bottle-runner's `vm exec` end to end, against the agent listening on a unix socket. The agent is
+//! another package's program, so `cargo xtask test` builds it and says where.
 //!
 //! Linux only: the agent is Linux's.
 #![cfg(target_os = "linux")]
@@ -20,6 +18,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::termios::LocalModes;
+
+/// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
+/// machine's, under `vm`.
+fn bottle_vm(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-runner"));
+    if !matches!(args.first(), Some(&"disk" | &"boot")) {
+        command.arg("vm");
+    }
+    command.args(args);
+    command
+}
 
 /// bottle-agent, as `cargo xtask test` built it.
 fn agent_binary() -> PathBuf {
@@ -86,12 +95,8 @@ impl Agent {
 
     /// `bottle-vm exec`, for this agent, with `args` after the socket.
     fn exec(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-vm"));
-        command
-            .arg("exec")
-            .arg("--socket")
-            .arg(self.socket())
-            .args(args);
+        let mut command = bottle_vm(&["exec", "--socket"]);
+        command.arg(self.socket()).args(args);
         command
     }
 
@@ -190,17 +195,13 @@ fn exits_255_saying_why_when_the_command_cant_run() {
         text(&out.stderr)
     );
 
-    let out = Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
-        .args(["exec", "--socket", "/no/such/socket", "true"])
+    let out = bottle_vm(&["exec", "--socket", "/no/such/socket", "true"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(255));
     assert!(text(&out.stderr).starts_with("bottle-vm: "));
 
-    let out = Command::new(env!("CARGO_BIN_EXE_bottle-vm"))
-        .args(["exec", "--socket", "/s"])
-        .output()
-        .unwrap();
+    let out = bottle_vm(&["exec", "--socket", "/s"]).output().unwrap();
     assert_eq!(out.status.code(), Some(255));
     assert!(text(&out.stderr).contains("bottle-vm exec --socket SOCKET"));
 }

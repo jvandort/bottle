@@ -1,5 +1,5 @@
 //! bottle-runner's builds: disks pulled from a registry, built on each other, and updated in
-//! copies, and machines made on them, out of a VM: its $BOTTLE_BOOT is bottle-vm's tests' stand-in,
+//! copies, and machines made on them, out of a VM: its $BOTTLE_BOOT is the stand-in of machine.rs,
 //! the agent in namespaces of its own on loop devices. The disk "host" is empty, and a machine on
 //! it has this machine's own root under it, so a build has something to run on.
 //!
@@ -58,7 +58,7 @@ impl Runner {
         let dir = PathBuf::from(format!("/tmp/bi{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("disks")).unwrap();
-        let boot = include_str!("../../../vm/cli/tests/stand_in_boot.py");
+        let boot = include_str!("stand_in_boot.py");
         fs::write(dir.join("boot"), boot).unwrap();
         fs::set_permissions(dir.join("boot"), fs::Permissions::from_mode(0o755)).unwrap();
         let runner = Runner { dir };

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`bottle-vm boot` for tests, out of a VM: the agent in PID, mount and UTS namespaces of its own, on
 loop devices, its socket linked to where boot's would be. A disk named host.ext4 is this machine's own
-root, as is the bottom of every machine started with $BOTTLE_TEST_HOST_UNDER set, so it has a shell. $BOTTLE_TEST_AGENT is the agent. For $BOTTLE_BOOT, of bottle-vm's tests and bottle-image's.
+root, as is the bottom of every machine started with $BOTTLE_TEST_HOST_UNDER set, so it has a shell. $BOTTLE_TEST_AGENT is the agent. For $BOTTLE_BOOT, in bottle-runner's tests.
 """
 import ctypes, json, os, signal, subprocess, sys, time
 args = sys.argv[1:]

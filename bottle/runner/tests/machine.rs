@@ -1,4 +1,4 @@
-//! `bottle-vm machine` end to end, out of a VM: $BOTTLE_BOOT is a stand-in for `bottle-vm boot`
+//! bottle-runner's machine commands (`vm ...`) end to end, out of a VM: $BOTTLE_BOOT is a stand-in for `boot`
 //! (stand_in_boot.py) that runs the agent in PID, mount and UTS namespaces of its own on loop
 //! devices, its socket linked to where boot's would be. Each machine's root is on a disk, "host",
 //! which the stand-in takes to be this machine's own root.
@@ -10,6 +10,17 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+
+/// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
+/// machine's, under `vm`.
+fn bottle_vm(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-runner"));
+    if !matches!(args.first(), Some(&"disk" | &"boot")) {
+        command.arg("vm");
+    }
+    command.args(args);
+    command
+}
 
 /// boot's arguments taken, the agent run in namespaces in a VM's place.
 const STAND_IN: &str = include_str!("stand_in_boot.py");
@@ -69,9 +80,8 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_bottle-vm"));
+        let mut command = bottle_vm(args);
         command
-            .args(args)
             .env("BOTTLE_VM_HOME", self.dir.join("home"))
             .env("BOTTLE_BOOT", self.dir.join("boot"))
             .env("BOTTLE_TEST_AGENT", &self.agent)
@@ -113,7 +123,7 @@ impl Drop for Fixture {
 #[test]
 fn machines_are_made_started_used_stopped_and_deleted() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of vm/cli/tests/machine.rs)");
+        eprintln!("skipped: needs root (see the top of bottle/runner/tests/machine.rs)");
         return;
     }
     let f = Fixture::new();
@@ -248,7 +258,7 @@ fn machines_are_made_started_used_stopped_and_deleted() {
 #[test]
 fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of vm/cli/tests/machine.rs)");
+        eprintln!("skipped: needs root (see the top of bottle/runner/tests/machine.rs)");
         return;
     }
     let f = Fixture::new();
@@ -355,7 +365,7 @@ fn a_machine_made_with_a_network_policy_starts_with_it_and_its_caching_ca() {
 #[test]
 fn a_mounted_disk_outlives_its_machine_grows_gives_back_what_is_deleted_and_moves() {
     if !root() {
-        eprintln!("skipped: needs root (see the top of vm/cli/tests/machine.rs)");
+        eprintln!("skipped: needs root (see the top of bottle/runner/tests/machine.rs)");
         return;
     }
     let f = Fixture::new();
