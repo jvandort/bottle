@@ -37,6 +37,10 @@ rcgen.workspace = true
 integration = []
 
 [[test]]
+name = "archive"
+required-features = ["integration"]
+
+[[test]]
 name = "broker"
 required-features = ["integration"]
 
