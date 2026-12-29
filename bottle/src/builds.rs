@@ -16,7 +16,7 @@
 //! built from now, and the top one on the packages it should be on. Nothing else about images is
 //! kept on a runner, or here: its disks' labels say all of it. After a build or a deletion, the sweep
 //! works out the images bottles made now would be on, there: each thread's that isn't archived, its
-//! sidecar's, and each repo's next thread's (crate::threads::wanted). It deletes the rest of bottle's
+//! sidecar's, and each repo's next thread's (threads::wanted, through Sweeping). It deletes the rest of bottle's
 //! disks that no machine is on. A paused thread whose image is stale loses nothing by it: it'd be on
 //! a new one.
 
@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use bottle_formats::image::{Build, Context, Network, OCI_ENV_LABEL};
@@ -511,9 +512,26 @@ fn tops(there: &[Disk], wanted: &[&Wanted]) -> Vec<String> {
     tops.into_iter().collect()
 }
 
+/// What the sweep asks of what's above it, threads, which knows what's wanted. main gives it once,
+/// before anything's done, as bottle serve's needs are given.
+pub struct Sweeping {
+    /// The images bottles made now would be on, each on the runner it'd be made on.
+    pub wanted: fn() -> Result<Vec<Wanted>, String>,
+    /// What's deleted on the runner named before the images: the sidecars left by threads that have
+    /// no bottle, so what they were on can go too.
+    pub first: fn(&str),
+}
+
+static SWEEPING: OnceLock<Sweeping> = OnceLock::new();
+
+/// Gives the sweep what it asks of threads. Without it, sweep deletes nothing.
+pub fn sweeping(given: Sweeping) {
+    let _ = SWEEPING.set(given);
+}
+
 /// Deletes the sidecars left on `runner` by threads that have no bottle, then bottle's disks there
-/// that nothing wants: neither a machine there, nor a bottle that'd be made there now
-/// (crate::threads::wanted), nor what either is on. Best effort, and says what fails: it's skipped
+/// that nothing wants: neither a machine there, nor a bottle that'd be made there now (Sweeping's
+/// wanted), nor what either is on. Best effort, and says what fails: it's skipped
 /// while the runner's detached, or a bottle's being made on an image, and the next one catches up.
 pub fn sweep(runner: &Runner) {
     if crate::runner::detached().is_ok_and(|d| d.get(&runner.name).copied().unwrap_or(false)) {
@@ -529,6 +547,9 @@ pub fn sweep(runner: &Runner) {
 }
 
 fn try_sweep(runner: &Runner) -> Result<(), String> {
+    let Some(sweeping) = SWEEPING.get() else {
+        return Ok(());
+    };
     let file = lock_file()?;
     match file.try_lock() {
         Ok(()) => {}
@@ -537,14 +558,14 @@ fn try_sweep(runner: &Runner) -> Result<(), String> {
     }
     // First, so what they were on can go too. Each one's deletion sweeps again, which finds the lock
     // held, and leaves it to this one.
-    crate::threads::delete_left_sidecars(&runner.name);
+    (sweeping.first)(&runner.name);
     let mut there: Vec<Disk> = machines::disks(&runner.cli)?.into_values().collect();
     // Else they'd be found by nothing, so wanted by nothing.
     convert_old(&mut there, &runner.cli)?;
     if unwanted(&there, &[]).is_empty() {
         return Ok(());
     }
-    let wanted = crate::timing::span("which images are wanted", crate::threads::wanted)?;
+    let wanted = crate::timing::span("which images are wanted", sweeping.wanted)?;
     let here: Vec<&Wanted> = wanted.iter().filter(|w| w.runner == runner.name).collect();
     let gone = unwanted(&there, &tops(&there, &here));
     if gone.is_empty() {

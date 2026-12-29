@@ -100,6 +100,9 @@ pub fn disks_of(root: Option<String>, disks: BTreeMap<String, String>) -> BTreeM
 
 /// Where a bottle's root is, as its disks say it.
 pub const ROOT: &str = "/";
+/// A bottle's root's size, unless its spec says: bottle's to give every machine it makes, as bottle-vm has
+/// none of its own. Sparse: it takes up only what's written to it.
+pub const DEFAULT_DISK: &str = "64G";
 
 /// Where a thread's bottle has its checkouts, so no disk may be: its repos (threads.rs), its notes
 /// and the shared notes (notes.rs).
@@ -124,12 +127,9 @@ impl Spec {
         )
     }
 
-    /// Its root's size in GiB: bottle's default (repos::DEFAULT_DISK) unless it says.
+    /// Its root's size in GiB: bottle's default (DEFAULT_DISK) unless it says.
     pub fn root_gib(&self) -> u64 {
-        gib(self
-            .disks
-            .get(ROOT)
-            .map_or(crate::repos::DEFAULT_DISK, String::as_str))
+        gib(self.disks.get(ROOT).map_or(DEFAULT_DISK, String::as_str))
     }
 
     /// Its disks but its root, each one's size by its path.

@@ -27,9 +27,6 @@ pub const REQUIRED_FEATURES: [(&str, &str); 1] =
     [("tools", "shpool, which every thread's sessions run in")];
 /// What a new repo's bottles get until `bottle configure` says otherwise.
 pub const DEFAULT_MEMORY: &str = "2G";
-/// A bottle's root's size, unless its spec says: bottle's to give every machine it makes, as bottle-vm has
-/// none of its own. Sparse: it takes up only what's written to it.
-pub const DEFAULT_DISK: &str = "64G";
 /// Under bottle's home, the repos bottle owns (owned_path).
 const OWNED: &str = "repos";
 /// What a repo's spec can't say: a thread's bottle never has permissions, and bottle labels each

@@ -67,6 +67,11 @@ const FAILED: u8 = 255;
 fn main() -> ExitCode {
     let all: Vec<String> = env::args().collect();
     let mut args = all.iter().skip(1).cloned();
+    // What image sweeps ask of threads, which know what's wanted.
+    builds::sweeping(builds::Sweeping {
+        wanted: threads::wanted,
+        first: threads::delete_left_sidecars,
+    });
     match all.get(1).map(String::as_str) {
         // bottle serve itself, as bottle starts it; `serve start|restart|stop` are bottle's commands.
         Some("serve")
