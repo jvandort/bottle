@@ -229,6 +229,17 @@ pub fn run(
         .map_err(|e| other(e.to_string()))
 }
 
+/// `argv`, to run in machine `name` as the user, and in the directory, it was made with.
+pub fn as_its_user(name: &str, argv: Vec<String>) -> io::Result<Start> {
+    let config = Machine::new(name)?.config()?;
+    Ok(Start {
+        argv,
+        user: config.user,
+        cwd: config.workdir,
+        ..Start::default()
+    })
+}
+
 /// What puts the tar on its stdin in `dir`, run in a machine: its agent, by whatever name, as it's
 /// what starts this. As itself, root, not by that name, which a machine on nothing has no
 /// /etc/passwd to find.

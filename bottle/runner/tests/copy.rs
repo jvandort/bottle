@@ -1,5 +1,5 @@
 //! bottle-runner's `vm cp`, end to end, out of a VM and without root: a machine's boot is a stand-in running
-//! bottle-agent on the machine's socket, so exec, which cp is a shorthand for, reaches it.
+//! bottle-agent on the machine's socket, so what cp runs in a machine reaches it.
 //!
 //! Linux only: bottle-agent is Linux's.
 #![cfg(target_os = "linux")]
@@ -7,6 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// bottle-runner, run as bottle-vm's command line `args` would be: its own (disk, boot), or a
 /// machine's, under `vm`.
@@ -130,6 +132,16 @@ fn cp_copies_into_out_of_and_between_machines() {
     fs::write(out.join("tree/sub/f"), "a file").unwrap();
     let tree = out.join("tree").display().to_string();
     f.ok(&["start", "here"]);
+    // Both must be running: cp starts neither.
+    for (src, dst) in [
+        (tree.as_str(), "there:b"),
+        ("there:b", "here:a"),
+        ("here:a", "there:b"),
+    ] {
+        let failed = f.cli(&["cp", src, dst]);
+        assert!(!failed.status.success());
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("there isn't running"));
+    }
     f.ok(&["start", "there"]);
 
     // In: started machines, relative to their workdir.
@@ -208,6 +220,37 @@ fn cp_copies_into_out_of_and_between_machines() {
     assert!(!f.cli(&["cp", "x", "y"]).status.success());
     assert_eq!(fs::read_dir(&back).unwrap().count(), 2);
 
+    // More than any pipe between holds, so each side waits for the other.
+    let big: Vec<u8> = (0..5_000_000u32).map(|i| (i / 7) as u8).collect();
+    fs::write(work.join("big"), &big).unwrap();
+    f.ok(&["cp", "here:big", "there:big2"]);
+    assert!(fs::read(work.join("big2")).unwrap() == big);
+    let failed = f.cli(&["cp", "here:big", "there:none/big"]);
+    assert!(!failed.status.success());
+
+    // Interrupted, it leaves nothing in the machine.
+    let into = work.join("into");
+    fs::create_dir(&into).unwrap();
+    let entries = || fs::read_dir(&into).unwrap().count();
+    let mut copying = f
+        .command(&["cp", "-", "here:into"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("it's unpacking", || entries() == 1);
+    copying.kill().unwrap();
+    copying.wait().unwrap();
+    until("what it unpacked is removed", || entries() == 0);
+
     f.ok(&["stop", "here"]);
     f.ok(&["stop", "there"]);
+}
+
+/// Waits for `so`, which `what` says.
+fn until(what: &str, so: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !so() {
+        assert!(Instant::now() < deadline, "not in 10 seconds: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
 }

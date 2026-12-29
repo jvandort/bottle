@@ -2,20 +2,23 @@
 //! cp -r would: into DST if it's a directory, else as DST. MACHINE:PATH is a path in that machine
 //! (a relative one from its workdir, as `exec` runs there); `-` is a tar of it on stdin (SRC) or
 //! stdout (DST), as another's cp makes or takes it (another machine's bottle-vm's, over ssh); any
-//! other is a path here. One side at least is in a machine, or `-`. A shorthand,
-//! for what `exec` does: a tar, packed by tar on one side and unpacked by it on the other, by way
-//! of this machine.
+//! other is a path here. One side at least is in a machine, or `-`, and a machine must be running:
+//! cp starts none. It's a tar, packed by tar on one side and unpacked by it on the other, by way of
+//! this machine.
 //!
 //! In a machine, it's its tar's, as `exec`'s user there. Here, it's unpacked by this machine's tar,
 //! which keeps it to where it's unpacked. Either way it's unpacked beside DST first, so nothing is
 //! there until all of it is: a copy that fails leaves DST as it was. Says where it went.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::mpsc::channel;
+use std::thread::{self, JoinHandle};
 
 use crate::FAILED;
+use crate::machine;
 
 pub const USAGE: &str =
     "cp SRC DST    (either MACHINE:PATH, - for a tar on stdin or stdout, or a path here)";
@@ -24,8 +27,11 @@ pub const USAGE: &str =
 const PACK: &str = r#"p=$(realpath -e -- "$1") && exec tar -C "$(dirname -- "$p")" -cf - -- "$(basename -- "$p")""#;
 
 /// In a machine, the tar on stdin, of one thing, as cp -r would put it: into $1 if it's a
-/// directory, else as $1; unpacked beside it first. Says where it went, absolute.
+/// directory, else as $1; unpacked beside it first. Says where it went, absolute. A signal (the agent's
+/// SIGHUP, when a copy is interrupted here) exits, so what's unpacked beside it is removed: sh alone
+/// would end without its EXIT trap.
 const UNPACK: &str = r#"umask 022
+trap 'exit 1' HUP INT TERM
 d=$1
 if [ -d "$d" ]; then into=$d; else into=$(dirname -- "$d"); fi
 s=$(mktemp -d -- "$into/.bottle-cp-XXXXXX") || exit 1
@@ -60,7 +66,7 @@ impl Side {
             return Side::Stream;
         }
         match arg.split_once(':') {
-            Some((name, path)) if crate::machine::is_machine(name) => Side::In(
+            Some((name, path)) if machine::is_machine(name) => Side::In(
                 name.to_string(),
                 if path.is_empty() { "." } else { path }.to_string(),
             ),
@@ -95,35 +101,34 @@ fn other(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
-/// Where a copy comes from: a tar, packed by a process here (this machine's tar, or a machine's by
-/// `exec`), or on stdin.
-enum Source {
-    Packed(Child),
+/// What packing or unpacking in a machine came to: whether it did it, and what it said.
+struct Ran {
+    done: bool,
+    said: String,
+}
+
+/// What packs the tar a copy is: this machine's tar, or a machine's, run on a thread that writes it
+/// to a pipe; or whoever sends it on stdin.
+enum Packing {
+    Here(Child),
+    In(JoinHandle<Ran>),
     Stdin,
 }
 
-impl Source {
-    /// It, as what's unpacked by a process reads it.
-    fn stdio(&mut self) -> Stdio {
-        match self {
-            Source::Packed(pack) => Stdio::from(pack.stdout.take().unwrap()),
-            Source::Stdin => Stdio::inherit(),
-        }
-    }
-
-    /// It, as this process reads it.
-    fn reader(&mut self) -> Box<dyn Read> {
-        match self {
-            Source::Packed(pack) => Box::new(pack.stdout.take().unwrap()),
-            Source::Stdin => Box::new(io::stdin()),
-        }
-    }
-
+impl Packing {
     /// Whether it packed what it was asked, and what it said: so, for stdin, whoever's sent it.
     fn finish(self) -> io::Result<(bool, String)> {
         match self {
-            Source::Packed(pack) => finish(pack).map(|(sent, (_, said))| (sent, said)),
-            Source::Stdin => Ok((true, String::new())),
+            Packing::Here(tar) => {
+                let out = tar.wait_with_output()?;
+                let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                Ok((out.status.success(), said))
+            }
+            Packing::In(packing) => {
+                let ran = packing.join().unwrap();
+                Ok((ran.done, ran.said))
+            }
+            Packing::Stdin => Ok((true, String::new())),
         }
     }
 }
@@ -141,16 +146,34 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
         }
         _ => {}
     }
-    let mut source = match &src {
-        Side::Here(from) => Source::Packed(pack_here(from, src_arg)?),
-        Side::In(machine, from) => Source::Packed(in_machine(machine, PACK, from, Stdio::null())?),
-        Side::Stream => Source::Stdin,
+    // Before anything's packed.
+    for side in [&src, &dst] {
+        if let Side::In(name, _) = side
+            && !machine::is_running(name)
+        {
+            return Err(other(format!("{name} isn't running")));
+        }
+    }
+    let (mut reader, packing): (Box<dyn Read + Send>, Packing) = match &src {
+        Side::Here(from) => {
+            let mut tar = pack_here(from, src_arg)?;
+            (Box::new(tar.stdout.take().unwrap()), Packing::Here(tar))
+        }
+        Side::In(machine, from) => {
+            let (reader, mut writer) = io::pipe()?;
+            let (machine, from) = (machine.clone(), from.clone());
+            // The pipe's end is dropped as this ends, which is the tar's end.
+            let packing =
+                thread::spawn(move || in_machine(&machine, PACK, &from, io::empty(), &mut writer));
+            (Box::new(reader), Packing::In(packing))
+        }
+        Side::Stream => (Box::new(io::stdin()), Packing::Stdin),
     };
     match dst {
         Side::In(machine, to) => {
-            let unpack = in_machine(&machine, UNPACK, &to, source.stdio())?;
-            let (taken, (out, said)) = finish(unpack)?;
-            let (sent, sent_said) = source.finish()?;
+            let mut out = Vec::new();
+            let unpacked = in_machine(&machine, UNPACK, &to, reader, &mut out);
+            let (sent, sent_said) = packing.finish()?;
             // What sent it says why first, but for this machine's tar, which ends when what it
             // sends to does.
             let first = matches!(src, Side::Here(_));
@@ -160,10 +183,10 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
                     or(&sent_said, "it sent nothing")
                 )));
             }
-            if !taken {
+            if !unpacked.done {
                 return Err(other(format!(
                     "couldn't copy {src_arg} to {dst_arg}: {}",
-                    or(&said, "it failed")
+                    or(&unpacked.said, "it failed")
                 )));
             }
             if !sent {
@@ -172,13 +195,15 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
                     or(&sent_said, "tar failed")
                 )));
             }
-            Ok(format!("{machine}:{}", out.trim()))
+            Ok(format!(
+                "{machine}:{}",
+                String::from_utf8_lossy(&out).trim()
+            ))
         }
         Side::Here(to) => {
-            let mut reader = source.reader();
             let unpacked = unpack_here(&mut reader, &to, src_arg);
             drop(reader);
-            let (sent, said) = source.finish()?;
+            let (sent, said) = packing.finish()?;
             match unpacked {
                 Ok(target) if sent => Ok(target),
                 Err(e) if sent => Err(e),
@@ -189,10 +214,9 @@ fn copy(src: Side, dst: Side, src_arg: &str, dst_arg: &str) -> io::Result<String
             }
         }
         Side::Stream => {
-            let mut reader = source.reader();
             io::copy(&mut reader, &mut io::stdout())?;
             drop(reader);
-            let (sent, said) = source.finish()?;
+            let (sent, said) = packing.finish()?;
             if !sent {
                 return Err(other(format!(
                     "couldn't copy {src_arg}: {}",
@@ -297,27 +321,27 @@ fn unpack_here(reader: &mut dyn Read, to: &Path, src_arg: &str) -> io::Result<St
     Ok(target.display().to_string())
 }
 
-/// `script` run in `machine` by `vm exec`, with `path` as its $1 and `stdin`: its stdout and
-/// stderr piped here. This program is bottle-runner, which has machines' commands under `vm`.
-fn in_machine(machine: &str, script: &str, path: &str, stdin: Stdio) -> io::Result<Child> {
-    Command::new(std::env::current_exe()?)
-        .args(["vm", "exec", machine, "--", "sh", "-c", script, "sh", path])
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-}
-
-/// Whether `child` succeeded, with its stdout (what's left of it) and stderr.
-fn finish(child: Child) -> io::Result<(bool, (String, String))> {
-    let out = child.wait_with_output()?;
-    Ok((
-        out.status.success(),
-        (
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ),
-    ))
+/// `script` run in machine `name`, as its user and in its workdir, with `path` as its $1, `stdin`,
+/// and its stdout to `stdout`.
+fn in_machine(
+    name: &str,
+    script: &str,
+    path: &str,
+    stdin: impl Read + Send + 'static,
+    stdout: &mut impl Write,
+) -> Ran {
+    let argv = ["sh", "-c", script, "sh", path].map(String::from).into();
+    let (mut said, (_, controls)) = (Vec::new(), channel());
+    let ran = machine::as_its_user(name, argv)
+        .and_then(|start| machine::run(name, start, stdin, stdout, &mut said, controls));
+    let mut said = String::from_utf8_lossy(&said).trim().to_string();
+    if let Err(e) = &ran {
+        said = format!("{said}\n{e}").trim().to_string();
+    }
+    Ran {
+        done: matches!(ran, Ok(0)),
+        said,
+    }
 }
 
 fn or<'a>(said: &'a str, otherwise: &'a str) -> &'a str {

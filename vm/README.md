@@ -121,8 +121,8 @@ bottle vm exec foo -- cat /workspace/report.json | jq .failures
 Copies SRC, a file or a directory, to DST, as `cp -r` would: into DST if it's
 a directory, else as DST. `MACHINE:PATH` is a path in that machine (a relative
 one is from its workdir); any other is a path here (`./a:b` is one). One side at least is in a machine: out of one, into
-one, or between two, by way of this machine. A shorthand for `exec`, as
-`shell` is: tar packs it on one side and unpacks it on the other, as the
+one, or between two, by way of this machine. A machine must be running: `cp`
+starts none. Tar packs it on one side and unpacks it on the other, as the
 machine's user there, and this machine's tar, which keeps it to where it's
 unpacked, here. Either way it's unpacked beside DST first, so a copy that
 fails leaves DST as it was.

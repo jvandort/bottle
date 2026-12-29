@@ -55,8 +55,8 @@ mod lifecycle;
 mod ls;
 
 pub use commands::{
-    Mount, New, delete_now, info, info_of, is_running, logs_of, make, mounted_disks, run,
-    start_now, unpack_from,
+    Mount, New, as_its_user, delete_now, info, info_of, is_running, logs_of, make, mounted_disks,
+    run, start_now, unpack_from,
 };
 pub use ls::{all, print_table};
 
