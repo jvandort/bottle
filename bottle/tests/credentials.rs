@@ -204,15 +204,27 @@ fn answer(
     }
     let mut body = vec![0; length];
     let _ = tls.read_exact(&mut body);
-    let upgrade = head.to_lowercase().contains("upgrade: websocket");
+    let asked = head.to_lowercase();
+    let upgrade =
+        asked.contains("\r\nupgrade: websocket") && asked.contains("\r\nconnection: upgrade");
     let mut whole = head.into_bytes();
     whole.extend(&body);
     let _ = sent
         .lock()
         .unwrap()
         .send(String::from_utf8_lossy(&whole).into_owned());
+    let ignores = whole.starts_with(b"GET /ignores ");
     let tls = tls.get_mut();
-    if upgrade {
+    if ignores {
+        // An upgrade ignored, as a host may: the answer, and the connection kept for more.
+        let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        let _ = tls.flush();
+        let mut buf = [0; 1024];
+        while let Ok(n @ 1..) = tls.read(&mut buf) {
+            let more = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let _ = sent.lock().unwrap().send(more);
+        }
+    } else if upgrade {
         let _ = tls.write_all(
             b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
         );
@@ -738,9 +750,83 @@ fn a_websocket_upgrade_keeps_its_connection() {
     reader.read_exact(&mut echoed).unwrap();
     assert_eq!(&echoed, b"ping");
     drop((s, reader));
+    // What's sent before the host agrees gets there once it has.
+    let mut s = host.serve.connect(
+        "credentials",
+        CONNECTED_TO,
+        host.port,
+        Some("upstream.test"),
+        true,
+        "m1",
+    );
+    s.write_all(b"GET /socket HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nearly")
+        .unwrap();
+    let mut got = String::new();
+    let mut buf = [0; 1024];
+    while !got.ends_with("early") {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0, "{got}");
+        got.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    let sent = host.received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!sent.contains("early"), "{sent}");
+    drop(s);
+    // One with a body isn't asked to upgrade.
+    let sent = host.sent_for(
+        b"POST / HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 2\r\n\r\nhi",
+    );
+    assert!(
+        sent.contains("\r\nConnection: close\r\n") && sent.ends_with("hi"),
+        "{sent}"
+    );
     // Anything else, the connection closes after it.
     let sent = host.sent_for(b"GET / HTTP/1.1\r\nConnection: keep-alive\r\n\r\n");
     assert!(sent.contains("\r\nConnection: close\r\n"), "{sent}");
+}
+
+#[test]
+fn nothing_follows_an_upgrade_the_host_ignored() {
+    let host = Host::start("h", "tok", json!({"forbid": ["POST /api/auth/token"]}));
+    let upgrade =
+        b"GET /ignores HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n".to_vec();
+    let forbidden = b"POST /api/auth/token HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
+    // Sent with it, and once it's answered: neither leaves, and the connection ends.
+    for at_once in [true, false] {
+        let mut s = host.serve.connect(
+            "credentials",
+            CONNECTED_TO,
+            host.port,
+            Some("upstream.test"),
+            true,
+            "m1",
+        );
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(&upgrade).unwrap();
+        if at_once {
+            s.write_all(forbidden).unwrap();
+        }
+        let mut got = String::new();
+        let mut buf = [0; 1024];
+        while !got.ends_with("hello") {
+            let n = s.read(&mut buf).unwrap();
+            assert!(n > 0, "{got}");
+            got.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+        if !at_once {
+            s.write_all(forbidden).unwrap();
+        }
+        let ended = std::time::Instant::now();
+        let last = s.read(&mut buf);
+        assert!(
+            matches!(last, Ok(0)),
+            "{at_once}: {last:?} after {:?}",
+            ended.elapsed()
+        );
+        let sent = host.received.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(sent.starts_with("GET /ignores "), "{sent}");
+        assert!(host.nothing_sent());
+    }
 }
 
 #[test]

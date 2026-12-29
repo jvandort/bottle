@@ -27,6 +27,8 @@ pub(super) struct Request {
     upstream: Vec<u8>,
     path: String,
     injected: bool,
+    /// It asks to keep the connection as something else.
+    upgrade: bool,
 }
 
 /// Is the far end of `stream`, a flow bottle-vm gave here unwrapped, for `injection`'s host.
@@ -70,14 +72,22 @@ pub fn serve(bottle: &Bottle, injection: &Injection, header: &Header, stream: Un
         let mut peek = Vec::new();
         // What the bottle sent past the head, already read: the start of the rest.
         let buffered = reader.buffer().to_vec();
-        let (up, down) = relay_tls(&stream, conn, tcp, &request.upstream, &buffered, &mut peek)
-            .map_err(|_| Refused {
-                status: None,
-                reason: String::new(),
-                outcome: "error",
-                body: None,
-                content_type: "",
-            })?;
+        let (up, down) = relay_tls(
+            &stream,
+            conn,
+            tcp,
+            &request.upstream,
+            &buffered,
+            request.upgrade,
+            &mut peek,
+        )
+        .map_err(|_| Refused {
+            status: None,
+            reason: String::new(),
+            outcome: "error",
+            body: None,
+            content_type: "",
+        })?;
         served.up = up;
         served.down = down;
         served.status = status_of(&peek);
@@ -259,7 +269,12 @@ pub(super) fn inside(
         lines.push(format!("Content-Length: {}", body.len()));
     }
     // A WebSocket (Develocity's test distribution) asks to keep the connection, as something else.
-    let upgrade = headers.contains_key("upgrade")
+    // One with a body isn't asked for (a WebSocket's has none): what follows an upgrade's head waits
+    // for the host to agree (relay_tls), and a host may want the body first.
+    let bodiless = !headers.contains_key("transfer-encoding")
+        && headers.get("content-length").is_none_or(|l| l == "0");
+    let upgrade = bodiless
+        && headers.contains_key("upgrade")
         && http::tokens(headers.get("connection").map_or("", String::as_str))
             .iter()
             .any(|t| t == "upgrade");
@@ -284,6 +299,7 @@ pub(super) fn inside(
         upstream,
         path,
         injected: value.is_some() || !rewritten.is_empty() || in_body,
+        upgrade,
     })
 }
 

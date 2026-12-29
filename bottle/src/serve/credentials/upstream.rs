@@ -175,19 +175,32 @@ pub(super) fn open(
 /// still being sent, to a bottle that reads the answer only once it's sent it all, gets all of it,
 /// as directly. What waits is bounded: rustls keeps at most 64 KiB unsent, and the bottle's side
 /// at most what one read of the host brings.
+///
+/// With `upgrade`, what the bottle sends past the head waits until the host has switched protocols
+/// (101). A host that hasn't is still speaking HTTP, on a connection it wasn't asked to close, and
+/// would take it as another request, which nothing here has read: it's dropped, and the bottle's side
+/// is done.
 pub(super) fn relay_tls(
     client: &UnixStream,
     mut conn: rustls::ClientConnection,
     mut tcp: TcpStream,
     head: &[u8],
     buffered: &[u8],
+    upgrade: bool,
     peek: &mut Vec<u8>,
 ) -> io::Result<(u64, u64)> {
     let mut client = client.try_clone()?;
     client.set_nonblocking(true)?;
     tcp.set_nonblocking(true)?;
     // For the host, not yet given to rustls; for the bottle, not yet taken.
-    let mut to_host: VecDeque<u8> = head.iter().chain(buffered).copied().collect();
+    let mut to_host: VecDeque<u8> = head.iter().copied().collect();
+    // What waits for the host to switch, and its answer so far, while that's not known.
+    let mut held = buffered.to_vec();
+    let mut switching = upgrade.then(Vec::new);
+    let mut refused = false;
+    if switching.is_none() {
+        to_host.extend(held.drain(..));
+    }
     let mut to_bottle: VecDeque<u8> = VecDeque::new();
     let (mut up, mut down) = (to_host.len() as u64, 0u64);
     let (mut client_open, mut closing, mut host_done) = (true, false, false);
@@ -233,7 +246,11 @@ pub(super) fn relay_tls(
 
         // More from the bottle once what it sent before is with rustls, and rustls has sent it
         // (the host may take its time); more from the host once the bottle's taken the last.
-        let reading_bottle = client_open && !host_done && to_host.is_empty() && !conn.wants_write();
+        let reading_bottle = client_open
+            && !host_done
+            && to_host.is_empty()
+            && held.is_empty()
+            && !conn.wants_write();
         let reading_host = !host_done && to_bottle.is_empty();
         let mut host_events = PollFlags::empty();
         if reading_host {
@@ -277,6 +294,8 @@ pub(super) fn relay_tls(
         if reading_bottle && bottle.intersects(readable) {
             match client.read(&mut buf[..16 * 1024]) {
                 Ok(0) => client_open = false,
+                Ok(_) if refused => client_open = false,
+                Ok(n) if switching.is_some() => held.extend(&buf[..n]),
                 Ok(n) => {
                     to_host.extend(&buf[..n]);
                     up += n as u64;
@@ -307,6 +326,23 @@ pub(super) fn relay_tls(
                             peek.extend_from_slice(&buf[..take]);
                         }
                         to_bottle.extend(&buf[..n]);
+                        if let Some(answer) = &mut switching {
+                            answer.extend_from_slice(&buf[..n]);
+                            match switched(answer) {
+                                Some(true) => {
+                                    up += held.len() as u64;
+                                    to_host.extend(held.drain(..));
+                                    switching = None;
+                                }
+                                Some(false) => {
+                                    refused = true;
+                                    client_open = client_open && held.is_empty();
+                                    held.clear();
+                                    switching = None;
+                                }
+                                None => {}
+                            }
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                     // The host closed without saying so (no close_notify): it's done all the same.
@@ -317,6 +353,33 @@ pub(super) fn relay_tls(
                     Err(e) => return Err(e),
                 }
             }
+        }
+    }
+}
+
+/// Whether a host that was asked to switch protocols has, from its answer so far: None until its final
+/// status is there. One that says too much before it hasn't.
+fn switched(answer: &[u8]) -> Option<bool> {
+    const MOST: usize = 64 * 1024;
+    let unsettled = (answer.len() > MOST).then_some(false);
+    let mut rest = answer;
+    loop {
+        let Some(end) = rest.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return unsettled;
+        };
+        let line = rest[..end]
+            .split(|&b| b == b'\r')
+            .next()
+            .unwrap_or_default();
+        let mut parts = line.split(|&b| b == b' ');
+        if !parts.next().is_some_and(|v| v.starts_with(b"HTTP/")) {
+            return Some(false);
+        }
+        match parts.next() {
+            Some(b"101") => return Some(true),
+            // An interim response: the final one is after it.
+            Some([b'1', _, _]) => rest = &rest[end + 4..],
+            _ => return Some(false),
         }
     }
 }
@@ -353,3 +416,28 @@ pub(super) fn status_of(response: &[u8]) -> Option<String> {
 }
 
 // --- small things ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_has_switched_once_its_final_status_says_so() {
+        let hints = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+        let agreed = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!(switched(b""), None);
+        assert_eq!(switched(b"HTTP/1.1 101 Switching"), None);
+        assert_eq!(switched(hints.as_bytes()), None);
+        assert_eq!(
+            switched(format!("{hints}{agreed}hello").as_bytes()),
+            Some(true)
+        );
+        assert_eq!(
+            switched(format!("{hints}HTTP/1.1 200 OK\r\n\r\n").as_bytes()),
+            Some(false)
+        );
+        assert_eq!(switched(b"HTTP/1.1 1010 No\r\n\r\n"), Some(false));
+        assert_eq!(switched(b"101 101\r\n\r\n"), Some(false));
+        assert_eq!(switched(&[b'x'; 65 * 1024]), Some(false));
+    }
+}
