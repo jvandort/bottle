@@ -15,3 +15,14 @@
   the second to finish would use the first's, so building what's shared first
   saves that. Two builds would stream to one terminal, so prefix each line
   (`sidecar: `, `thread: `), or show one and log the other.
+- **Start bottle serve's services when they're wanted.** A service could start
+  on a bottle's first connection to its socket and stop again once idle, the
+  way launchd and systemd activate sockets. The VM side would start a route's
+  service when nothing answers its socket. For that, the policy would have to
+  say how to start one without bottle-vm learning about bottle.
+- **Hostnames, and bottles that reach each other.** Each bottle could be named
+  `<name>.bottle.internal`, and a grant could name another bottle and the ports
+  it may reach. The policy would route those names to a service in bottle
+  serve that relays to that bottle through its agent, as ssh grants work today.
+  Connections would only go where a grant allows. This would take over from
+  the ssh service.
