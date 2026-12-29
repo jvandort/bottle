@@ -261,11 +261,12 @@ pub(super) fn bring_repos(
         engine.add_mounts(&has.bottle, &all, work, &context)
     })();
     if let Err(e) = brought {
+        let undoing = engine.task().undoing();
         let undo = || {
             let had = lanes(repo, thread);
             for (path, lane) in lanes(repo, &has) {
                 if !had.iter().any(|(had, _)| *had == path) {
-                    let _ = lane.forget(&path);
+                    let _ = lane.forget(&undoing, &path);
                 }
             }
             save(repo, thread, Vec::new())

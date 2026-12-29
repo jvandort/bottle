@@ -345,7 +345,7 @@ pub fn set_settings(
 pub(super) fn undo(engine: &Engine, repo: &Repo, thread: &Thread) {
     let _ = engine.delete(&thread.bottle);
     for (path, lane) in lanes(repo, thread) {
-        let _ = lane.forget(&path);
+        let _ = lane.forget(engine.task(), &path);
     }
     let _ = fs::remove_dir_all(directory(repo, &thread.name));
 }
@@ -428,7 +428,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
         delete_sidecar(engine, thread)?;
         disks::delete_all(engine.task(), repo, thread)?;
         for (path, lane) in lanes(repo, thread) {
-            lane.forget(&path)?;
+            lane.forget(engine.task(), &path)?;
         }
     }
     let dir = directory(repo, &thread.name);

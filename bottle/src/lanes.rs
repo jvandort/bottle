@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::git::{git, git_input, succeeds};
+use crate::git::{Git, git, git_input, succeeds};
+use crate::task::Task;
 
 pub const OUT: &str = "out";
 pub const IN: &str = "in";
@@ -127,23 +128,22 @@ impl Lane {
     }
 
     /// Remove it from `repo`: both namespaces' refs, and the remote with what it fetched. Gone
-    /// already is fine.
-    pub fn forget(&self, repo: &Path) -> Result<(), String> {
+    /// already is fine. It's for `task`, whose undoing it may be.
+    pub fn forget(&self, task: &Task, repo: &Path) -> Result<(), String> {
+        let git = crate::git::of(task);
         let mut refs: Vec<String> = self
-            .branches(repo, OUT, true)?
+            .branches_by(git, repo, OUT, true)?
             .into_keys()
-            .chain(self.branches(repo, IN, true)?.into_keys())
+            .chain(self.branches_by(git, repo, IN, true)?.into_keys())
             .collect();
         refs.sort();
         if !refs.is_empty() {
             let input: String = refs.iter().map(|r| format!("delete {r}\n")).collect();
-            git_input(&["update-ref", "--stdin"], repo, &input)?;
+            git.input(&["update-ref", "--stdin"], repo, &input)?;
         }
-        if succeeds(
-            &["config", "--get", &format!("remote.{}.url", self.remote)],
-            Some(repo),
-        ) {
-            git(&["remote", "remove", &self.remote], Some(repo))?;
+        let url = format!("remote.{}.url", self.remote);
+        if git.git(&["config", "--get", &url], Some(repo)).is_ok() {
+            git.git(&["remote", "remove", &self.remote], Some(repo))?;
         }
         Ok(())
     }
@@ -188,8 +188,18 @@ impl Lane {
         direction: &str,
         full: bool,
     ) -> Result<BTreeMap<String, String>, String> {
+        self.branches_by(crate::git::ANY, repo, direction, full)
+    }
+
+    fn branches_by(
+        &self,
+        git: Git,
+        repo: &Path,
+        direction: &str,
+        full: bool,
+    ) -> Result<BTreeMap<String, String>, String> {
         let prefix = format!("refs/namespaces/{}/", namespace(&self.prefix, direction));
-        let out = git(
+        let out = git.git(
             &["for-each-ref", "--format=%(objectname) %(refname)", &prefix],
             Some(repo),
         )?;
@@ -652,14 +662,18 @@ mod tests {
         lane.bottle_pushes("genie/t-1", &lane.new_commit("agent work"));
         lane.git(&["push", "-q", "bottle/t", "main:refs/heads/handed"]);
         lane.git(&["fetch", "-q", "bottle/t"]);
-        Lane::of("t").forget(&lane.repo).unwrap();
+        Lane::of("t")
+            .forget(&crate::task::tests::unwatched(), &lane.repo)
+            .unwrap();
         let refs = lane.git(&["for-each-ref", "--format=%(refname)"]);
         assert!(
             !refs.contains("namespaces") && !refs.contains("bottle/t"),
             "{refs}"
         );
         assert_eq!(lane.git(&["remote"]), "");
-        Lane::of("t").forget(&lane.repo).unwrap(); // and again, with nothing left: fine
+        Lane::of("t")
+            .forget(&crate::task::tests::unwatched(), &lane.repo)
+            .unwrap(); // and again, with nothing left: fine
     }
 
     #[cfg(feature = "integration")]
@@ -698,7 +712,9 @@ mod tests {
             "refs/namespaces/t-2-out/refs/heads/x",
             &lane.head,
         ]);
-        Lane::of("t").forget(&lane.repo).unwrap();
+        Lane::of("t")
+            .forget(&crate::task::tests::unwatched(), &lane.repo)
+            .unwrap();
         assert_eq!(
             Lane::of("t-2").branches(&lane.repo, OUT, false).unwrap(),
             map(&[("x", &lane.head)])

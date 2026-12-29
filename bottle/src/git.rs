@@ -1,22 +1,53 @@
 //! Running git, as bottle does: in a repo, its stdout stripped, its failure saying what git said.
 //!
-//! It has no Task (task.rs): nearly all of it is over in milliseconds, so there's nothing to tell of
-//! or to stop. One that a Ctrl-C ended, as the terminal sends it to git too, is "interrupted".
+//! Nearly all of it is over in milliseconds, so it's run for no Task (task.rs): there's nothing to tell
+//! of or to stop. What's part of an undoing is (`of`), or a Ctrl-C would end it halfway. One that a
+//! Ctrl-C ended, as the terminal sends it to git too, is "interrupted".
 
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
+use crate::task::Task;
+
+/// git, as a Task has it run.
+#[derive(Clone, Copy)]
+pub struct Git<'a>(Option<&'a Task>);
+
+/// git for `task`: refused once that's cancelled, and in an undoing out of a Ctrl-C's reach.
+pub fn of(task: &Task) -> Git<'_> {
+    Git(Some(task))
+}
+
+/// git for none, which nothing refuses, and a Ctrl-C reaches.
+pub const ANY: Git<'static> = Git(None);
+
+impl Git<'_> {
+    /// As `git`.
+    pub fn git(self, args: &[&str], repo: Option<&Path>) -> Result<String, String> {
+        run(self, args, repo, None)
+    }
+
+    /// As `git_input`.
+    pub fn input(self, args: &[&str], repo: &Path, input: &str) -> Result<String, String> {
+        run(self, args, Some(repo), Some(input))
+    }
+
+    fn guard(self, command: &mut Command) -> Result<(), String> {
+        self.0.map_or(Ok(()), |task| task.guard(command))
+    }
+}
+
 /// git `args` (in `repo`, if given), and its stripped stdout; its failure as bottle says it: `git
 /// ARGS: what git said`.
 pub fn git(args: &[&str], repo: Option<&Path>) -> Result<String, String> {
-    run(args, repo, None, true)
+    ANY.git(args, repo)
 }
 
 /// git `args` in `repo`, given `input` on stdin.
 pub fn git_input(args: &[&str], repo: &Path, input: &str) -> Result<String, String> {
-    run(args, Some(repo), Some(input), true)
+    ANY.input(args, repo, input)
 }
 
 /// Each of `settings` (a key, its value) made the one value its key has in `repo`'s own config. What's
@@ -108,12 +139,13 @@ fn command(args: &[&str], repo: Option<&Path>) -> Command {
 }
 
 fn run(
+    this: Git,
     args: &[&str],
     repo: Option<&Path>,
     input: Option<&str>,
-    check: bool,
 ) -> Result<String, String> {
     let mut git = command(args, repo);
+    this.guard(&mut git)?;
     let mut child = git
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -140,7 +172,7 @@ fn run(
         || child.wait_with_output(),
     )
     .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if check && !output.status.success() {
+    if !output.status.success() {
         interrupted(output.status)?;
         let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let why = if said.is_empty() {

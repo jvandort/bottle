@@ -740,6 +740,46 @@ fn its_rollback_isnt_interrupted() {
     assert!(!f.thread_dir("t").join("bottles").exists());
 }
 
+/// `bottle new t`, interrupted as its lane's remote is made, and again as that's taken away: each of
+/// those gits slow, and saying it's there.
+#[test]
+fn its_rollbacks_gits_arent_interrupted() {
+    let mut f = Bottle::new();
+    let bin = f.tmp.join("slow-git");
+    fs::create_dir_all(&bin).unwrap();
+    let path = f.get("PATH").unwrap().to_string();
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n'-C {repo} config '*.receivepack*) at=making ;;\n'-C {repo} remote remove '*) at=removing ;;\nesac\n\
+         if [ -n \"$at\" ]; then touch '{}'/$at; sleep 2; fi\nPATH='{path}' exec git \"$@\"\n",
+        bin.display(),
+        repo = f.repo.display(),
+    );
+    fs::write(bin.join("git"), script).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(bin.join("git"), mode).unwrap();
+    f.set("PATH", format!("{}:{path}", bin.display()));
+    let mut command = Command::new(harness::BOTTLE);
+    command
+        .args(["new", "t"])
+        .current_dir(&f.repo)
+        .env_clear()
+        .envs(f.env.iter().cloned())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let bottle = command.spawn().unwrap();
+    for at in ["making", "removing"] {
+        harness::eventually(at, || bin.join(at).exists());
+        harness::signal_group(bottle.id(), rustix::process::Signal::INT);
+    }
+    let out = bottle.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "{err}");
+    assert_eq!(git_in(&f.repo, &["remote"]), "", "{err}");
+    assert!(!f.thread_dir("t").join("bottles").exists());
+}
+
 // --- a command's log -------------------------------------------------------------
 
 /// bottle.log's records, in its home's logs/, without when and which process.
