@@ -33,7 +33,6 @@
 mod bottles;
 pub(crate) mod credentials;
 mod git;
-mod host;
 mod http;
 mod idle;
 pub(crate) mod messages;
@@ -617,12 +616,10 @@ impl Bound for Server {
     }
 }
 
-/// The service named `name` (the name of a --service), if there's one; `git`, the git service,
-/// shared with bottle.host's (host.rs).
+/// The service named `name` (the name of a --service), if there's one; `git`, the git service.
 fn service_named(name: &str, git: &git::Git) -> Option<Box<dyn Service>> {
     Some(match name {
         "git" => Box::new(git.clone()),
-        "host" => Box::new(host::Host { git: git.clone() }),
         "messages" => Box::new(messages::Messages),
         "bottles" => Box::new(bottles::Bottles),
         "ssh" => Box::new(ssh::Ssh),
