@@ -12,11 +12,11 @@
 #     bottle-vm gives at /run/bottle/ca.crt, when the bottle starts;
 #     NODE_EXTRA_CA_CERTS points at the store's bundle, so Node tools (Claude
 #     Code among them) trust it too
-# bottle verifies it whenever a bottle starts (CONTRACT in bottle/src/bottles/machine.rs);
+# bottle verifies it whenever a bottle starts (CONTRACT in bottle/engine/src/bottles/machine.rs);
 # keep the two in sync.
 #
 # A feature like the others, installed first and on its own, on Debian 13 by
-# name (DEBIAN in bottle/src/images.rs), so every bottle shares it. What a bottle
+# name (DEBIAN in bottle/engine/src/images.rs), so every bottle shares it. What a bottle
 # runs when it starts, bottle-entrypoint, is bottle's own (ENTRYPOINT and CMD
 # there).
 #

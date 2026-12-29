@@ -60,7 +60,7 @@ fi
 # from the image would share.
 #
 # How it's authenticated: the token is a placeholder, and no secret (see
-# STANDIN in bottle/src/auth.rs). bottle-vm terminates the TLS to the server with a
+# STANDIN in bottle/engine/src/auth.rs). bottle-vm terminates the TLS to the server with a
 # certificate from the machine's CA, which the bottle trusts, and bottle serve puts the
 # access key in place of this one on the way out (see bottle/src/serve/credentials), so the key
 # never enters a bottle.

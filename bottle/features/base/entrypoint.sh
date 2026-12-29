@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Runs under tini on every bottle start (ENTRYPOINT in bottle/src/images.rs). Keep it fast.
+# Runs under tini on every bottle start (ENTRYPOINT in bottle/engine/src/images.rs). Keep it fast.
 
 # Setup needs root; skip it when run as another user.
 if [ "$(id -u)" = 0 ]; then
@@ -21,7 +21,7 @@ if [ "$(id -u)" = 0 ]; then
 
   # bottle sets some variables as the machine's env; SSH sessions only see
   # /etc/environment, so mirror there the ones BOTTLE_MIRROR_ENV names,
-  # currently the stand-in tokens a feature asked for (see bottle/src/bottles/mod.rs).
+  # currently the stand-in tokens a feature asked for (see bottle/engine/src/bottles/mod.rs).
   # Rewritten on every start.
   for var in ${BOTTLE_MIRROR_ENV:-}; do
     sed -i "/^$var=/d" /etc/environment
@@ -30,5 +30,5 @@ if [ "$(id -u)" = 0 ]; then
   done
 fi
 
-# Run the command: nothing by default (CMD in bottle/src/images.rs); sshd runs per connection.
+# Run the command: nothing by default (CMD in bottle/engine/src/images.rs); sshd runs per connection.
 exec "$@"
