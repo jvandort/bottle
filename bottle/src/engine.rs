@@ -71,6 +71,8 @@ fn passed(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: {e}", name(receiver)))?;
+    // This process's end of the pipe closed, or the sender would wait on a receiver that's gone.
+    receiver.stdin(Stdio::null());
     let receiver_said = telling(task, receiving.stderr.take());
     let received = receiving.wait_with_output().map_err(|e| e.to_string())?;
     let sent = sending.wait().map_err(|e| e.to_string())?;
@@ -480,6 +482,21 @@ mod copy_tests {
         let mut said = heard.0.lock().unwrap().clone();
         said.sort();
         assert_eq!(said, ["from\n", "to\n"]);
+    }
+
+    #[test]
+    fn a_copy_whose_receiver_gives_up_doesnt_wait_for_the_rest() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut sender = Command::new("head");
+            sender.args(["-c", "10000000", "/dev/zero"]);
+            let mut receiver = Command::new("sh");
+            receiver.args(["-c", "exit 4"]);
+            let task = crate::task::tests::unwatched();
+            let _ = done.send(passed(&task, &mut sender, &mut receiver));
+        });
+        let went = finished.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(went.expect("it's still waiting").unwrap().0, 4);
     }
 
     #[test]
