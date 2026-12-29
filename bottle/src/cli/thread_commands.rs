@@ -7,12 +7,12 @@ use clap::ArgMatches;
 
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::repos::{Repo, Which};
+use crate::repos::Repo;
 use crate::threads::{self, Settings, Thread};
-use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos};
+use crate::units::ago;
+use crate::{broker, notes, obsidian, repos};
 
-use super::{Named, Outcome, arg, args, current, flag};
-use crate::units::{ago, human_size};
+use super::{Named, Outcome, arg, args, current, flag, picker, prompt};
 
 /// The thread `given` names, THREAD or REPO/THREAD, which there must be.
 pub(super) fn named_thread(given: &str) -> Result<(Named, Thread), String> {
@@ -354,7 +354,7 @@ fn offer_new_disks(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), 
 
 /// `bottle claude THREAD`, from the menu: thread `name` of `repo` attached to, taken over onto this
 /// machine first if its runner's off and you agree.
-pub(crate) fn claude(
+pub(super) fn claude(
     engine: &Engine,
     repo: &Repo,
     name: &str,
@@ -497,22 +497,6 @@ pub(super) fn open_notes(path: &Path) -> Outcome {
     Ok(0)
 }
 
-/// `bottle` alone: the menu (notes_menu.rs), in the repo's view in a repo, else the global.
-/// Without a terminal, that view listed.
-pub(super) fn menu(engine: &Engine) -> Outcome {
-    let repo = repos::current(None).ok();
-    if interactive() {
-        notes_menu::run(engine, repo.as_ref())?;
-    } else {
-        let view = notes_menu::View::starting(repo.as_ref());
-        // Printed once: its sizes walked now.
-        let mut items = notes_menu::items(engine, &view, repo.as_ref())?;
-        notes_menu::walk_all(&mut items);
-        print!("{}", notes_menu::listing(&items));
-    }
-    Ok(0)
-}
-
 pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, old) = named_thread(arg(matches, "thread").unwrap())?;
     let thread = threads::rename(engine, &named.repo, &old, arg(matches, "new").unwrap())?;
@@ -547,7 +531,7 @@ pub(super) fn archive(engine: &Engine, matches: &ArgMatches) -> Outcome {
 /// Archive the thread, offering first, on a terminal, to pause one with a bottle (only a paused
 /// thread is archived): false if told no. Without a terminal, one with a bottle is refused, as
 /// archiving refuses it.
-pub(crate) fn archive_asking(
+pub(super) fn archive_asking(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
@@ -587,103 +571,6 @@ pub(super) fn unarchive(matches: &ArgMatches) -> Outcome {
     Ok(0)
 }
 
-/// The table of `repo`'s threads the menu's repo view shows, most recently active first, its
-/// header first.
-pub(crate) fn thread_table(engine: &Engine, repo: &Repo) -> Result<Vec<Vec<String>>, String> {
-    let repo = repo.clone();
-    use crate::timing::span;
-    let all = span("threads", || threads::all(&repo))?;
-    let states = span("states", || threads::states(engine, &repo, &all))?;
-    let all = span("most recent first", || threads::recent(&repo, all, &states));
-    // Who, how lately, and how it is first; where it runs last.
-    let mut rows = vec![
-        [
-            "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "DISK", "RUNNER", "SIDECAR",
-        ]
-        .map(String::from)
-        .to_vec(),
-    ];
-    // Every disk each thread has on runners, its bottle's and its sidecar's roots too, and how
-    // much of each is used, asked of each runner they're on once.
-    let disks: Vec<Vec<threads::disks::Disk>> = all
-        .iter()
-        .map(|t| threads::disks::load(&repo, t))
-        .collect::<Result<_, _>>()?;
-    let held: Vec<(Vec<_>, Vec<_>)> = all
-        .iter()
-        .zip(&disks)
-        .map(|(t, disks)| {
-            let row = &states[&t.name];
-            (
-                threads::disks::held(disks, false, row.status.bottle.as_ref()),
-                threads::disks::held(disks, true, row.sidecar_bottle.as_ref()),
-            )
-        })
-        .collect();
-    let on = held
-        .iter()
-        .flat_map(|(own, sidecar)| own.iter().chain(sidecar))
-        .map(|d| d.runner.clone())
-        .collect();
-    let used = span("disks", || threads::disks::used_on(&on));
-    for (thread, (own, of_sidecar)) in all.iter().zip(&held) {
-        let row = &states[&thread.name];
-        let state = row.status.state;
-        // Its snapshot's size and age, paused or not: a resumed thread keeps the one it came from.
-        // Two columns under SNAPSHOT, its age then its size: the second's header is blank.
-        let (snapshot_age, snapshot_size) = threads::snapshot_size(&repo, thread)
-            .zip(threads::snapshot_taken(&repo, thread))
-            .map_or(("-".to_string(), String::new()), |(size, taken)| {
-                (ago(taken), human_size(size))
-            });
-        // Where its bottle is; for one without, where its next is made.
-        let bottle = row.status.bottle.as_ref();
-        let runner = match bottle.map(|b| b.runner.as_str()).filter(|r| !r.is_empty()) {
-            Some(runner) => runner.to_string(),
-            None => threads::runner_of(&repo, thread)?.unwrap_or_else(|| "local".into()),
-        };
-        // Its sidecar's runner, and how it is, unless there's none to speak of (a paused thread's).
-        let sidecar = match &thread.sidecar {
-            None => "-".to_string(),
-            Some(s) => {
-                let runner = s
-                    .runner(&repo, Which::Sidecar)?
-                    .unwrap_or_else(|| "none".into());
-                let state = match row.sidecar {
-                    Some(State::Missing) | None => runner,
-                    Some(state) => format!("{runner} ({state})"),
-                };
-                // Its disks, if it has any.
-                match threads::disks::cell(of_sidecar, &used) {
-                    used if used.is_empty() => state,
-                    used => format!("{state} {used}"),
-                }
-            }
-        };
-        let disk = match threads::disks::cell(own, &used) {
-            used if used.is_empty() => "-".to_string(),
-            used => used,
-        };
-        rows.push(vec![
-            thread.name.clone(),
-            ago(threads::last_active(&repo, thread, row)),
-            state.to_string(),
-            snapshot_age,
-            snapshot_size,
-            disk,
-            runner,
-            sidecar,
-        ]);
-    }
-    // Only if a thread has one.
-    if held.iter().all(|(own, _)| own.is_empty()) {
-        for row in &mut rows {
-            row.remove(5);
-        }
-    }
-    Ok(rows)
-}
-
 pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let named = Named::of(matches)?;
     let repo = &named.repo;
@@ -718,7 +605,7 @@ pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
 }
 
 /// Delete the thread once you, told what that loses, type its name: false if you didn't.
-pub(crate) fn delete_asking(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
+pub(super) fn delete_asking(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
     let lost = threads::losses(engine, repo, thread)?;
     if lost.is_empty() {
         println!(

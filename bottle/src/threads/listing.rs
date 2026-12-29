@@ -1,0 +1,94 @@
+//! A repo's threads, each with what a listing of them says: how it is, how lately it was used, and what
+//! it has where.
+
+use crate::bottles::State;
+use crate::engine::Engine;
+use crate::repos::{Repo, Which};
+use crate::timing::span;
+
+use super::disks::{self, Usage};
+use super::{all, last_active, recent, runner_of, snapshot_size, snapshot_taken, states};
+
+/// A thread, as a listing has it.
+pub struct Listed {
+    pub name: String,
+    pub state: State,
+    /// When it was last used, in seconds.
+    pub active: f64,
+    /// Its snapshot, paused or not: a resumed thread keeps the one it came from.
+    pub snapshot: Option<Snapshot>,
+    /// Every disk it has on runners, its bottle's root too.
+    pub disks: Option<Usage>,
+    /// Where its bottle is; for one without, where its next is made.
+    pub runner: String,
+    pub sidecar: Option<Sidecar>,
+}
+
+pub struct Snapshot {
+    /// When it was taken, in seconds.
+    pub taken: f64,
+    /// In bytes.
+    pub size: u64,
+}
+
+/// A thread's sidecar, as a listing has it.
+pub struct Sidecar {
+    /// None if it's on none.
+    pub runner: Option<String>,
+    /// None if there's none to speak of now (a paused thread's).
+    pub state: Option<State>,
+    pub disks: Option<Usage>,
+}
+
+/// `repo`'s threads, most recently active first.
+pub fn listed(engine: &Engine, repo: &Repo) -> Result<Vec<Listed>, String> {
+    let threads = span("threads", || all(repo))?;
+    let states = span("states", || states(engine, repo, &threads))?;
+    let threads = span("most recent first", || recent(repo, threads, &states));
+    // Each one's disks, and its sidecar's, and how much of each is used, asked of each runner
+    // they're on once.
+    let held = threads
+        .iter()
+        .map(|t| {
+            let (disks, row) = (disks::load(repo, t)?, &states[&t.name]);
+            Ok((
+                disks::held(&disks, false, row.status.bottle.as_ref()),
+                disks::held(&disks, true, row.sidecar_bottle.as_ref()),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let on = held
+        .iter()
+        .flat_map(|(own, sidecar)| own.iter().chain(sidecar))
+        .map(|d| d.runner.clone())
+        .collect();
+    let there = span("disks", || disks::used_on(&on));
+    let each = threads.iter().zip(&held).map(|(thread, (own, sidecars))| {
+        let row = &states[&thread.name];
+        let bottle = row.status.bottle.as_ref();
+        let runner = match bottle.map(|b| &b.runner).filter(|r| !r.is_empty()) {
+            Some(runner) => runner.clone(),
+            None => runner_of(repo, thread)?.unwrap_or_else(|| crate::runners::LOCAL.into()),
+        };
+        let sidecar = match &thread.sidecar {
+            None => None,
+            Some(settings) => Some(Sidecar {
+                runner: settings.runner(repo, Which::Sidecar)?,
+                state: row.sidecar.filter(|s| *s != State::Missing),
+                disks: disks::usage(sidecars, &there),
+            }),
+        };
+        Ok(Listed {
+            name: thread.name.clone(),
+            state: row.status.state,
+            active: last_active(repo, thread, row),
+            snapshot: snapshot_size(repo, thread)
+                .zip(snapshot_taken(repo, thread))
+                .map(|(size, taken)| Snapshot { taken, size }),
+            disks: disks::usage(own, &there),
+            runner,
+            sidecar,
+        })
+    });
+    each.collect()
+}

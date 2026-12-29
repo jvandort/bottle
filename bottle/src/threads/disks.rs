@@ -365,12 +365,12 @@ pub fn delete_all(repo: &Repo, thread: &Thread) -> Result<(), String> {
 
 /// Each runner's disks, as used_on lists them: what each takes up and how big it can grow, by name;
 /// None for a runner that couldn't say.
-pub type Listed =
+pub(super) type Listed =
     std::collections::BTreeMap<String, Option<std::collections::BTreeMap<String, (u64, u64)>>>;
 
-/// A disk a thread has on a runner, as the menu counts it: one of its own, or its bottle's root.
+/// A disk a thread has on a runner, as a listing counts it: one of its own, or its bottle's root.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Held {
+pub(super) struct Held {
     pub runner: String,
     /// Its name there.
     pub name: String,
@@ -380,7 +380,11 @@ pub struct Held {
 
 /// Every disk the thread has on runners, its own (`sidecar`: its sidecar's) and `bottle`'s root,
 /// whether its spec gives them now or not: what deleting it would give back.
-pub fn held(disks: &[Disk], sidecar: bool, bottle: Option<&crate::bottles::Bottle>) -> Vec<Held> {
+pub(super) fn held(
+    disks: &[Disk],
+    sidecar: bool,
+    bottle: Option<&crate::bottles::Bottle>,
+) -> Vec<Held> {
     let root = bottle.map(|b| Held {
         runner: b.runner.clone(),
         name: b.machine().to_string(),
@@ -398,7 +402,7 @@ pub fn held(disks: &[Disk], sidecar: bool, bottle: Option<&crate::bottles::Bottl
 /// Each disk on `runners` as bottle-runner there lists it, by runner, then disk: how much of it is
 /// used (what it takes up there, not what its filesystem says), and how big it can grow. A runner
 /// that's off, or doesn't answer soon, has None. Each asked once, all at once.
-pub fn used_on(runners: &std::collections::BTreeSet<String>) -> Listed {
+pub(super) fn used_on(runners: &std::collections::BTreeSet<String>) -> Listed {
     let detached = crate::runner::detached().unwrap_or_default();
     std::thread::scope(|scope| {
         let asked: Vec<_> = runners
@@ -422,23 +426,32 @@ pub fn used_on(runners: &std::collections::BTreeSet<String>) -> Listed {
     })
 }
 
-/// `held`, as the menu's cell for them says: how much of them is used, of how big they can grow,
-/// all together: "21G/120G"; "?" for used if it can't be told. Empty if there are none.
-pub fn cell(held: &[Held], used: &Listed) -> String {
+/// How much of some disks is used, of how big they can grow, all together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Usage {
+    /// In bytes; None if it can't be told.
+    pub used: Option<u64>,
+    pub size_gib: u64,
+}
+
+/// How much of `held` is used, their runners having listed `listed`; None if there are none.
+pub(super) fn usage(held: &[Held], listed: &Listed) -> Option<Usage> {
     if held.is_empty() {
-        return String::new();
+        return None;
     }
-    let (mut total, mut size) = (Some(0u64), 0u64);
+    let mut all = Usage {
+        used: Some(0),
+        size_gib: 0,
+    };
     for disk in held {
-        let listed = used
+        let there = listed
             .get(&disk.runner)
             .and_then(Option::as_ref)
-            .and_then(|all| all.get(&disk.name).copied());
-        total = total.zip(listed).map(|(a, (b, _))| a + b);
-        size += listed.map_or(disk.size_gib, |(_, gib)| gib);
+            .and_then(|disks| disks.get(&disk.name).copied());
+        all.used = all.used.zip(there).map(|(sum, (used, _))| sum + used);
+        all.size_gib += there.map_or(disk.size_gib, |(_, gib)| gib);
     }
-    let used = total.map_or("?".to_string(), bottle_formats::listing::short_size);
-    format!("{used}/{size}G")
+    Some(all)
 }
 
 /// What deleting the thread would lose of its disks: a line for each, with how much of it is
@@ -471,7 +484,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn a_cell_sums_what_is_used_of_how_big_they_can_grow() {
+    fn usage_sums_what_is_used_of_how_big_they_can_grow() {
         let held = |name: &str, runner: &str, gib: u64| Held {
             runner: runner.into(),
             name: name.into(),
@@ -490,10 +503,16 @@ mod tests {
             ),
             ("off".to_string(), None),
         ]);
-        assert_eq!(cell(&[a.clone(), b.clone()], &used), "21G/130G");
-        assert_eq!(cell(std::slice::from_ref(&b), &used), "1G/30G");
-        assert_eq!(cell(&[], &used), "");
+        let of = |used: Option<u64>, size_gib| {
+            Some(Usage {
+                used: used.map(|gib| gib << 30),
+                size_gib,
+            })
+        };
+        assert_eq!(usage(&[a.clone(), b.clone()], &used), of(Some(21), 130));
+        assert_eq!(usage(std::slice::from_ref(&b), &used), of(Some(1), 30));
+        assert_eq!(usage(&[], &used), None);
         let c = held("c", "off", 5);
-        assert_eq!(cell(&[b, c], &used), "?/35G");
+        assert_eq!(usage(&[b, c], &used), of(None, 35));
     }
 }

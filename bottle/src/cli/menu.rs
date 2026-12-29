@@ -34,13 +34,37 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use ratatui::{Frame, Terminal};
 
+use bottle_formats::listing::short_size;
+
+use crate::bottles::State;
 use crate::engine::Engine;
 use crate::lanes::{Lane, Place, Refs};
 use crate::repos::{self, Repo};
 use crate::review::{self, Proposal};
 use crate::sizes::{Size, Walk};
-use crate::units::ago;
-use crate::{git, obsidian, prompt, threads};
+use crate::threads::disks::Usage;
+use crate::threads::listing::Listed;
+use crate::units::{ago, human_size};
+use crate::{git, obsidian, threads};
+
+use super::thread_commands::{archive_asking, claude, delete_asking, interactive};
+use super::{Outcome, prompt};
+
+/// `bottle` alone: the menu, in the repo's view in a repo, else the global. Without a terminal, that
+/// view listed.
+pub(super) fn main(engine: &Engine) -> Outcome {
+    let repo = repos::current(None).ok();
+    if interactive() {
+        run(engine, repo.as_ref())?;
+    } else {
+        let view = View::starting(repo.as_ref());
+        // Printed once: its sizes walked now.
+        let mut items = items(engine, &view, repo.as_ref())?;
+        walk_all(&mut items);
+        print!("{}", listing(&items));
+    }
+    Ok(0)
+}
 
 /// A cell of a table's row.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,7 +183,7 @@ pub enum Item {
         /// What waits there, beside it: "no proposals".
         note: String,
     },
-    /// A thread's row in its repo's view, in a table with `columns` (thread_table's, and its sizes),
+    /// A thread's row in its repo's view, in a table with `columns` (thread_columns),
     /// to go into. Its notes, if it has any, are at `path`.
     Thread {
         repo: Repo,
@@ -617,7 +641,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     use crate::timing::span;
     // What it reads, all at once: none of it waits on the rest. The threads' table here, as it
     // asks the engine, which stays on this thread.
-    let (waiting, shown, table, refs, left, archived, remnants) = std::thread::scope(|scope| {
+    let (waiting, shown, listed, refs, left, archived, remnants) = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| {
             span("global notes' proposals", || {
                 Source::Notes("global notes", review::global_store()).note()
@@ -635,28 +659,24 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 crate::remnants::Remnants::read(&repo.path)
             })
         });
-        let table = span("threads' table", || crate::cli::thread_table(engine, repo));
+        let listed = span("threads' table", || threads::listed(engine, repo));
         (
             waiting.join().unwrap(),
             shown
                 .into_iter()
                 .map(|s| s.join().unwrap())
                 .collect::<Result<Vec<_>, _>>(),
-            table,
+            listed,
             refs.join().unwrap().ok(),
             left.join().unwrap(),
             archived.join().unwrap(),
             remnants.join().unwrap(),
         )
     });
-    let (table, archived) = (table?, archived?);
+    let (listed, archived) = (listed?, archived?);
     // What's left of threads there are no more: every thread there is keeps its own, archived
     // ones too.
-    let mut names: Vec<String> = table
-        .iter()
-        .skip(1)
-        .filter_map(|r| r.first().cloned())
-        .collect();
+    let mut names: Vec<String> = listed.iter().map(|t| t.name.clone()).collect();
     names.extend(archived.iter().map(|t| t.name.clone()));
     let lanes = refs.as_ref().map(|r| r.lanes()).unwrap_or_default();
     let remnants = remnants?;
@@ -672,45 +692,29 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         waiting?.unwrap_or_default(),
     )];
     items.extend(shown?.into_iter().flatten());
-    // As thread_table has them, most recently active first, with what only each holds in git
-    // after its snapshot, still to come, and its notes' size.
-    let mut table = table.into_iter();
-    let mut header = table.next().unwrap_or_default();
-    let rows: Vec<Vec<String>> = table.collect();
-    let snapshot = header.iter().position(|h| h == "SNAPSHOT");
-    if !rows.is_empty() {
-        // After the snapshot's age and size.
-        let at = snapshot.map_or(header.len(), |n| n + 2);
-        header.splice(at..at, ["GIT".to_string(), "NOTES".to_string()]);
+    if !listed.is_empty() {
+        // Their disks only if a thread has one.
+        let disks = listed.iter().any(|t| t.disks.is_some());
         items.push(Item::Table {
             title: "Threads".into(),
-            header,
+            header: thread_header(disks),
         });
-        items.extend(rows.into_iter().map(|mut row| {
-            let thread = row.remove(0);
-            let notes = threads::notes_dir(repo, &thread);
-            let mut columns: Vec<Cell> = row
-                .into_iter()
-                .enumerate()
-                // The snapshot's size isn't searched.
-                .map(|(n, cell)| match snapshot == Some(n) {
-                    true => Cell::Quiet(cell),
-                    false => Cell::Text(cell),
-                })
-                .collect();
-            let git = held.size(&thread);
-            let at = snapshot.map_or(columns.len(), |n| n + 1);
-            columns.splice(at..at, [Cell::Size(git), Cell::Size(notes_size(&notes))]);
+        items.extend(listed.into_iter().map(|thread| {
+            let notes = threads::notes_dir(repo, &thread.name);
             Item::Thread {
                 repo: repo.clone(),
-                name: thread,
+                columns: thread_columns(
+                    &thread,
+                    held.size(&thread.name),
+                    notes_size(&notes),
+                    disks,
+                ),
                 path: Some(notes),
-                state: if running(&columns) {
-                    ThreadIs::Running
-                } else {
-                    ThreadIs::Down
+                state: match thread.state {
+                    State::Running => ThreadIs::Running,
+                    _ => ThreadIs::Down,
                 },
-                columns,
+                name: thread.name,
             }
         }));
     }
@@ -756,6 +760,58 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         }
     }
     Ok(items)
+}
+
+/// The header of a repo's threads' table: who, how lately, and how it is first, and where it runs
+/// last. A snapshot has two columns, its age then its size, and the second's header is blank.
+fn thread_header(disks: bool) -> Vec<String> {
+    let mut header = vec![
+        "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "RUNNER", "SIDECAR",
+    ];
+    if disks {
+        header.insert(7, "DISK");
+    }
+    header.into_iter().map(String::from).collect()
+}
+
+/// A thread's row under thread_header, after its name: `git` is the size of what only it holds in
+/// git, and `notes` its notes'.
+fn thread_columns(thread: &Listed, git: Size, notes: Size, disks: bool) -> Vec<Cell> {
+    let used = |u: &Usage| {
+        let used = u.used.map_or("?".into(), short_size);
+        format!("{used}/{}G", u.size_gib)
+    };
+    let (taken, size) = match &thread.snapshot {
+        Some(s) => (ago(s.taken), human_size(s.size)),
+        None => ("-".into(), String::new()),
+    };
+    let mut columns = vec![
+        Cell::Text(ago(thread.active)),
+        Cell::Text(thread.state.to_string()),
+        Cell::Text(taken),
+        Cell::Quiet(size),
+        Cell::Size(git),
+        Cell::Size(notes),
+    ];
+    if disks {
+        columns.push(Cell::Text(thread.disks.as_ref().map_or("-".into(), used)));
+    }
+    columns.push(Cell::Text(thread.runner.clone()));
+    // Its sidecar's runner, how it is, and its disks, if it has any.
+    columns.push(Cell::Text(match &thread.sidecar {
+        None => "-".into(),
+        Some(sidecar) => {
+            let mut said = sidecar.runner.clone().unwrap_or_else(|| "none".into());
+            if let Some(state) = sidecar.state {
+                said.push_str(&format!(" ({state})"));
+            }
+            if let Some(disks) = &sidecar.disks {
+                said.push_str(&format!(" {}", used(disks)));
+            }
+            said
+        }
+    }));
+    columns
 }
 
 /// What's needed to tell what each of a repo's threads holds in git, in every repo it works in: where
@@ -2158,13 +2214,6 @@ fn leave() {
     let _ = terminal::disable_raw_mode();
 }
 
-/// Whether a thread's row says it's running, in its STATE column.
-fn running(columns: &[Cell]) -> bool {
-    columns
-        .iter()
-        .any(|c| matches!(c, Cell::Text(t) if t == "running"))
-}
-
 /// Between the keys under the menu.
 const KEY_GAP: &str = "  ·  ";
 
@@ -2471,8 +2520,7 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
 /// Delete the thread, archived or not, once you, told what that loses, type its name.
 fn delete_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
     println!();
-    let deleted =
-        threads::load_any(repo, thread).and_then(|t| crate::cli::delete_asking(engine, repo, &t));
+    let deleted = threads::load_any(repo, thread).and_then(|t| delete_asking(engine, repo, &t));
     match deleted {
         Ok(true) => format!("Deleted {thread}"),
         Ok(false) => format!("Kept {thread}"),
@@ -2483,8 +2531,7 @@ fn delete_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
 /// Archive the thread, pausing it first if it has a bottle and you agree.
 fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
     println!();
-    let archived =
-        threads::load(repo, thread).and_then(|t| crate::cli::archive_asking(engine, repo, &t));
+    let archived = threads::load(repo, thread).and_then(|t| archive_asking(engine, repo, &t));
     match archived {
         Ok(true) => format!("Archived {thread}"),
         Ok(false) => format!("Kept {thread} as it was"),
@@ -2782,7 +2829,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             made(&path)?;
             cd_to(&path)
         }
-        Some(Then::Claude(repo, thread)) => match crate::cli::claude(engine, &repo, &thread)? {},
+        Some(Then::Claude(repo, thread)) => match claude(engine, &repo, &thread)? {},
     }
 }
 
@@ -2790,6 +2837,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::review::Store;
+    use crate::threads::listing::Sidecar;
     use ratatui::backend::TestBackend;
 
     fn proposal(store: &str, thread: &str, branch: &str, files: &[&str]) -> Proposal {
@@ -2850,6 +2898,39 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_threads_row_says_where_it_is_and_what_it_has() {
+        let shown = |t: &Listed, disks| -> Vec<String> {
+            let row = thread_columns(t, Size::Known(Some(1024)), Size::Known(None), disks);
+            assert_eq!(row.len() + 1, thread_header(disks).len());
+            row.iter().map(Cell::shown).collect()
+        };
+        let bare = Listed {
+            name: "t".into(),
+            state: State::Running,
+            active: 0.0,
+            snapshot: None,
+            disks: None,
+            runner: "local".into(),
+            sidecar: None,
+        };
+        let row = shown(&bare, false);
+        assert_eq!(row[1..4], ["running", "-", ""]);
+        assert_eq!(row[6..], ["local", "-"]);
+        let usage = |used| Usage { used, size_gib: 64 };
+        let with = Listed {
+            disks: Some(usage(Some(21 << 30))),
+            sidecar: Some(Sidecar {
+                runner: Some("box".into()),
+                state: Some(State::Running),
+                disks: Some(usage(None)),
+            }),
+            ..bare
+        };
+        let row = shown(&with, true);
+        assert_eq!(row[6..], ["21G/64G", "local", "box (running) ?/64G"]);
     }
 
     #[test]

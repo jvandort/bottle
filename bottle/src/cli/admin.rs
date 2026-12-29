@@ -4,10 +4,10 @@ use std::io::IsTerminal;
 
 use clap::ArgMatches;
 
-use crate::{auth, broker, daemon, features, prompt, repos, threads};
+use crate::{auth, broker, daemon, features, repos, threads};
 
 use super::output::table;
-use super::{Outcome, arg, flag};
+use super::{Outcome, arg, flag, prompt};
 
 pub(super) fn serve_start(matches: &ArgMatches) -> Outcome {
     if !flag(matches, "foreground") {

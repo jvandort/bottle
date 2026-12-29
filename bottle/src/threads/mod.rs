@@ -39,6 +39,7 @@ mod busy;
 mod checkouts;
 pub mod disks;
 mod lifecycle;
+pub mod listing;
 mod lock;
 mod others;
 mod pause;
@@ -56,6 +57,7 @@ pub use lifecycle::{
     Plan, YourLane, create, delete, delete_branch, delete_left_notes, drop_review, left_notes,
     rename, set_settings, unmerged,
 };
+pub use listing::listed;
 pub use others::{Given, of_other_repos, others_changed, save_others};
 pub use pause::{losses, pause, pause_on, snapshot_idle};
 pub use record::{

@@ -29,7 +29,7 @@ pub fn happened() -> bool {
     INTERRUPTED.load(Ordering::Relaxed)
 }
 
-/// An interruption forgotten: one that ended a prompt (see cli::input), not the command.
+/// An interruption forgotten: one that ended a prompt (see cli::prompt::input), not the command.
 pub fn forget() {
     INTERRUPTED.store(false, Ordering::Relaxed);
 }

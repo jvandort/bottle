@@ -6,10 +6,10 @@ use std::io::IsTerminal;
 use clap::ArgMatches;
 
 use crate::units::ago;
-use crate::{FAILED, bottles, builds, prompt, runner, runners, threads};
+use crate::{FAILED, bottles, builds, runner, runners, threads};
 
 use super::output::table;
-use super::{Outcome, arg, args, flag};
+use super::{Outcome, arg, args, flag, prompt};
 
 pub(super) fn main(matches: &ArgMatches) -> Outcome {
     let (command, matches) = matches.subcommand().unwrap();

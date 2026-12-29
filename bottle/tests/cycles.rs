@@ -20,7 +20,6 @@ use syn::visit::{self, Visit};
 /// list only changes on purpose.
 const KNOWN: &[(&str, &[&str])] = &[
     ("bottle", &["log", "progress", "timing"]),
-    ("bottle", &["cli::thread_commands", "notes_menu"]),
     (
         "bottle",
         &["features::load", "features::repo", "features::resolve"],

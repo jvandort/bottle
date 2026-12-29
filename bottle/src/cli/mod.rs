@@ -6,8 +6,8 @@ use configure::{
     configure, sidecar_add, sidecar_remove, sidecar_shell, sidecar_start, sidecar_stop,
 };
 use thread_commands::{
-    archive, attach, broker_command, cp, delete, exec, menu, new, pause, rename, start_command,
-    stop, unarchive,
+    archive, attach, broker_command, cp, delete, exec, new, pause, rename, start_command, stop,
+    unarchive,
 };
 
 use std::process::ExitCode;
@@ -21,11 +21,12 @@ use crate::threads::{self};
 mod admin;
 mod commands;
 mod configure;
+mod menu;
 mod output;
+mod picker;
+mod prompt;
 mod runner;
 mod thread_commands;
-
-pub(crate) use thread_commands::{archive_asking, claude, delete_asking, thread_table};
 
 type Outcome = Result<i32, String>;
 
@@ -72,7 +73,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     // What this command learns of bottles, kept while it runs.
     let engine = &Engine::default();
     let outcome = match name {
-        "" => menu(engine),
+        "" => menu::main(engine),
         "new" => new(engine, sub),
         "claude" => attach(engine, sub, threads::CLAUDE, "claude"),
         "shell" => attach(engine, sub, threads::SHELL, "shell"),
