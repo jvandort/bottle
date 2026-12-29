@@ -53,13 +53,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::control::{Bind, Reply, Request};
-use crate::credentials::{Injection, injections_for};
-use crate::idle::{self, Idle};
-use crate::log::log;
-use crate::machines::LOCAL;
-use crate::peers::Bound;
-use crate::task::{Step, Task, Watcher};
+use bottle_engine::control::{Bind, Reply, Request};
+use bottle_engine::credentials::{Injection, injections_for};
+use bottle_engine::idle::{self, Idle};
+use bottle_engine::log::log;
+use bottle_engine::machines::LOCAL;
+use bottle_engine::peers::Bound;
+use bottle_engine::task::{Step, Task, Watcher};
 use service::{Caller, Service};
 
 use crate::FAILED;
@@ -84,7 +84,7 @@ pub struct Bottle {
 impl Bottle {
     fn from_bind(bind: Bind) -> Result<Bottle, String> {
         Ok(Bottle {
-            injections: injections_for(&bind.features, &crate::auth::keychain)?,
+            injections: injections_for(&bind.features, &bottle_engine::auth::keychain)?,
             bind: Arc::new(bind),
         })
     }
@@ -340,7 +340,8 @@ impl Server {
                     .unwrap_or_else(|e| e.into_inner())
                     .get(Path::new(here))
                     .cloned()?;
-                let socket = crate::daemon::socket_path(&format!("services/{runner}/{name}.sock"));
+                let socket =
+                    bottle_engine::daemon::socket_path(&format!("services/{runner}/{name}.sock"));
                 match listen(&socket) {
                     Ok(listener) => {
                         self.accept(listener, service, runner, stop.clone());
@@ -360,7 +361,9 @@ impl Server {
         let thread = thread::spawn(move || {
             let gone = || told.load(Ordering::Relaxed);
             let now = |said| says.say(said);
-            if let Err(e) = crate::runner::forward_until(&task(), &name, &forwards, &gone, &now) {
+            if let Err(e) =
+                bottle_engine::runner::forward_until(&task(), &name, &forwards, &gone, &now)
+            {
                 log!("bottle.daemon", "forward to runner {name}: {e}");
                 says.say(Err(e.to_string()));
             }
@@ -592,7 +595,7 @@ impl Bound for Server {
     }
 
     fn answer(&self, name: &str, text: &str) -> bool {
-        let line = serde_json::to_string(&crate::control::Answer {
+        let line = serde_json::to_string(&bottle_engine::control::Answer {
             answer: text.to_string(),
         })
         .expect("an answer is JSON")
@@ -733,7 +736,7 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
         fs::remove_file(&control)?;
     }
     if let Some(dir) = control.parent() {
-        crate::store::private_dir(dir)?;
+        bottle_engine::store::private_dir(dir)?;
     }
     let server = Arc::new(Server {
         bottles: Mutex::new(HashMap::new()),
@@ -744,7 +747,7 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
         done: AtomicBool::new(false),
         control: control.clone(),
         services: services.clone(),
-        code: crate::control::code(),
+        code: bottle_engine::control::code(),
     });
     snapshot_the_idle(server.clone());
     let mut routed = Vec::new();

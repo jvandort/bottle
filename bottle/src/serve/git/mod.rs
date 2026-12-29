@@ -8,9 +8,9 @@ use std::process::{Command, Stdio};
 
 use super::http::{self, Head};
 use super::service::{Caller, Flow, Service};
-use crate::control::{NO_FETCH_THROUGH, Remote, Served};
-use crate::log::log;
-use crate::remotes::{self, Access, NoPush, Remotes};
+use bottle_engine::control::{NO_FETCH_THROUGH, Remote, Served};
+use bottle_engine::log::log;
+use bottle_engine::remotes::{self, Access, NoPush, Remotes};
 
 /// Framing headers this sets itself, so a copy from the CGI program would duplicate them; Status is
 /// the CGI way of setting the status line.

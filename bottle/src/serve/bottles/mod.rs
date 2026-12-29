@@ -33,7 +33,7 @@ impl Bottles {
         mut writer: &mut UnixStream,
     ) -> Flow {
         if head.method == "POST" && path == "/activity" {
-            return match crate::activity::record(&caller.bottle.bind.bottle) {
+            return match bottle_engine::activity::record(&caller.bottle.bind.bottle) {
                 Ok(()) => {
                     http::respond(&mut writer, 204, "No Content", b"", "text/plain");
                     Flow::new("bottles", "activity")
@@ -51,7 +51,7 @@ impl Bottles {
             };
         }
         if head.method == "POST" && path == "/typing" {
-            return match crate::idle::typing(&caller.bottle.bind.bottle) {
+            return match bottle_engine::idle::typing(&caller.bottle.bind.bottle) {
                 Ok(counted) => {
                     http::respond(&mut writer, 204, "No Content", b"", "text/plain");
                     Flow::new("bottles", if counted { "typing" } else { "typing-ignored" })
@@ -78,7 +78,7 @@ impl Bottles {
             );
             return Flow::new("bottles", "bad-request");
         }
-        let Some(peers) = crate::peers::others(caller.bound, &caller.bottle.bind) else {
+        let Some(peers) = bottle_engine::peers::others(caller.bound, &caller.bottle.bind) else {
             http::respond(
                 &mut writer,
                 403,

@@ -41,7 +41,7 @@
 //! bottle-runner finds the other distributions it copies to runners among the release's, beside it).
 //! Without it, cargo's release profile, which the dev shims build, quickly.
 //! Every distribution has a manifest of its files (MANIFEST): each one's sha256 and name, as
-//! sha256sum writes them, which is what a runner's copy is compared with (bottle/src/runner/ssh.rs).
+//! sha256sum writes them, which is what a runner's copy is compared with (bottle/engine/src/runner/ssh.rs).
 
 use kernel::kernel;
 use libkrun::libkrun;

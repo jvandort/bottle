@@ -146,7 +146,7 @@ pub fn pending(store: &Store) -> Result<Vec<Proposal>, String> {
 /// Who a lane remote is, `bottle/` or not: `bottle/fix-it` is fix-it; `bottle/<repo key>/fix-it`, a
 /// thread of another repo's, or the global store's, is `<repo>/fix-it`, by the repo's name where
 /// bottle knows it.
-pub(crate) fn thread_of(remote: &str) -> String {
+pub fn thread_of(remote: &str) -> String {
     let rest = remote.strip_prefix("bottle/").unwrap_or(remote);
     match rest.split_once('/') {
         Some((key, thread)) => {
@@ -444,7 +444,7 @@ mod tests {
             tempdir::set(
                 &env,
                 "BOTTLE_CURATE",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../bin/curate"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../bin/curate"),
             );
             let tmp = tempdir::Dir::new();
             let path = tmp.path().join("global-notes");

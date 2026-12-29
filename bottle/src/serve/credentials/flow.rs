@@ -8,12 +8,12 @@ use std::os::unix::net::UnixStream;
 
 use serde_json::json;
 
-use crate::credentials::{Given, Injection, Refusal};
-use crate::log::log;
 use crate::serve::Bottle;
 use crate::serve::http::{self, Refused};
 use crate::serve::proxy::Header;
 use crate::serve::service::Flow;
+use bottle_engine::credentials::{Given, Injection, Refusal};
+use bottle_engine::log::log;
 
 use super::upstream::{allowed, open, relay_tls, status_of};
 use super::{HOP_HEADERS, MAX_BODY_BYTES};

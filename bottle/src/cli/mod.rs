@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use clap::ArgMatches;
 
-use crate::engine::Engine;
-use crate::repos::{self, Repo, Which};
-use crate::task::Task;
-use crate::threads::{self};
+use bottle_engine::Engine;
+use bottle_engine::repos::{self, Repo, Which};
+use bottle_engine::task::Task;
+use bottle_engine::threads::{self};
 
 mod admin;
 mod commands;
@@ -57,21 +57,21 @@ pub fn main(args: Vec<String>) -> ExitCode {
     if matches.subcommand_name() != Some("runner") {
         interrupt::install();
     }
-    crate::log::to_file("bottle");
-    crate::log::write("command", &asked);
+    bottle_engine::log::to_file("bottle");
+    bottle_engine::log::write("command", &asked);
     if !matches!(matches.subcommand_name(), Some("serve" | "runner")) {
-        crate::timing::start(&asked);
+        bottle_engine::timing::start(&asked);
     }
     let began = std::time::Instant::now();
     // What folio kept, moved to bottle's home, before bottle reads any of it.
-    if let Err(e) = crate::from_folio::ensure(task) {
-        crate::log::write("command", &format!("failed moving folio's home: {e}"));
+    if let Err(e) = bottle_engine::from_folio::ensure(task) {
+        bottle_engine::log::write("command", &format!("failed moving folio's home: {e}"));
         eprintln!("bottle: error: {e}");
         return ExitCode::from(crate::FAILED);
     }
     // What bottle keeps, in the format it reads, before it reads any.
-    if let Err(e) = crate::timing::span("bottle's home", crate::migrate::ensure) {
-        crate::log::write("command", &format!("failed converting bottle's home: {e}"));
+    if let Err(e) = bottle_engine::timing::span("bottle's home", bottle_engine::migrate::ensure) {
+        bottle_engine::log::write("command", &format!("failed converting bottle's home: {e}"));
         eprintln!("bottle: error: {e}");
         return ExitCode::from(crate::FAILED);
     }
@@ -124,15 +124,15 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let took = began.elapsed().as_secs_f64();
     // The TUI's reported by view, and whatever it left for is its own.
     if !name.is_empty() {
-        crate::timing::report(&asked);
+        bottle_engine::timing::report(&asked);
     }
     match outcome {
         Ok(code) => {
-            crate::log::write("command", &format!("exited {code} in {took:.1}s"));
+            bottle_engine::log::write("command", &format!("exited {code} in {took:.1}s"));
             ExitCode::from(code as u8)
         }
         Err(e) => {
-            crate::log::write("command", &format!("failed in {took:.1}s: {e}"));
+            bottle_engine::log::write("command", &format!("failed in {took:.1}s: {e}"));
             eprintln!("bottle: error: {e}");
             // Interrupted, as a shell has it: 128 and the signal.
             ExitCode::from(if interrupt::happened() { 130 } else { 1 })
@@ -143,7 +143,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
 /// A command line, as a shell would take it back.
 fn shell_words(args: &[String]) -> String {
     let mut words = vec!["bottle".to_string()];
-    words.extend(args.iter().skip(1).map(|a| crate::shell::quote(a)));
+    words.extend(args.iter().skip(1).map(|a| bottle_engine::shell::quote(a)));
     words.join(" ")
 }
 
@@ -215,7 +215,7 @@ impl Named {
         let there = match &self.given {
             Some(_) => format!(
                 "-C {} ",
-                crate::shell::quote(&self.repo.path.to_string_lossy())
+                bottle_engine::shell::quote(&self.repo.path.to_string_lossy())
             ),
             None => String::new(),
         };
@@ -238,7 +238,7 @@ fn usage_error(command: &str, message: &str) -> ! {
 mod tests {
     use super::commands::command;
     use super::*;
-    use crate::units::{ago, human_size};
+    use bottle_engine::units::{ago, human_size};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

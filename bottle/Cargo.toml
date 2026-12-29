@@ -5,10 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# bottle runs machines, and builds their images, by running bottle-runner, never by linking what's in
-# it: only bottle-formats, the types of what they say to each other, is a dependency here
-# (tests/boundary.rs checks).
+# What you type, and what bottle serve is asked. What's done about it is bottle-engine's.
 [dependencies]
+bottle-engine.workspace = true
 bottle-formats.workspace = true
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
 crossterm = { version = "0.29.0", default-features = false, features = ["events"] }
@@ -16,20 +15,18 @@ crossterm = { version = "0.29.0", default-features = false, features = ["events"
 # buffer. Its widgets and layout, for TUIs that look good, here and in what comes of them.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 flate2.workspace = true
-lzma-rust2.workspace = true
-tar.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 signal-hook.workspace = true
 time.workspace = true
 
 [dev-dependencies]
 libc.workspace = true
 rcgen.workspace = true
+sha2.workspace = true
 syn = { version = "2.0.119", default-features = false, features = ["full", "parsing", "visit", "printing"] }
 
 # The tests that run another package's program (see `cargo xtask test`, which builds them and

@@ -818,7 +818,7 @@ bottle, since the thread's own work doesn't need it.
 
 ## Bottles
 
-Bottle makes each bottle (`src/bottles.rs`) from a
+Bottle makes each bottle (`engine/src/bottles/`) from a
 **spec**: its features and memory (`bottle configure` sets a repo's). Its name
 is its identity, and its thread's: a name that's taken is refused. Its
 record is kept with its thread, in bottle's home
@@ -1082,17 +1082,20 @@ bottle configure fix-it                 # shows it
 ## Development
 
 ```sh
-cargo xtask test -- -p bottle
+cargo xtask test -- -p bottle -p bottle-engine
 ```
 
-bottle is a Rust program (this directory, in the repo's Cargo workspace; `bin/bottle` builds and runs it from a
-checkout). It runs machines, and has images built, only by running bottle-runner, never by linking what's in it
-(`tests/boundary.rs` checks). What a thread is, is `src/threads/`'s; its bottle, `src/bottles/`'s, through
-`src/engine.rs`; who's told how an operation goes, and what cancels it, `src/task.rs`'s; the other machines
-bottles are on, `src/runner/`'s; what you type, what's printed, what you're asked, and what bottle's process
-is replaced by, `src/cli/`'s; bottle serve, `src/serve/`'s; features, `src/features/`'s (which says what a
-feature's `devcontainer-feature.json` may hold; `src/features/format_tests.rs` checks it) and `images.rs`'s
-(what builds their images).
+bottle is a Rust program (this directory, in the repo's Cargo workspace; `bin/bottle` builds and runs it
+from a checkout), on a library, `bottle-engine` (`engine/`). The library does things, and the program
+asks for them. `src/cli/` has what you type, what's printed, what you're asked, and what bottle's
+process is replaced by. `src/serve/` is bottle serve, and `src/hook.rs` is what git runs for a push.
+
+The engine has no terminal, and knows nothing of who asked. It runs machines, and has images built, only
+by running bottle-runner, never by linking what's in it. `tests/boundary.rs` checks both. In
+`engine/src/`, a thread is `threads/`'s, and its bottle is `bottles/`'s, through `engine.rs`. `task.rs`
+has who's told how an operation goes, and what cancels it. `runner/` has the other machines bottles are
+on. `features/` has features, and says what a feature's `devcontainer-feature.json` may hold, which
+`features/format_tests.rs` checks. `images.rs` has what builds their images.
 
 ### bottle-runner
 
@@ -1113,8 +1116,8 @@ arguments, and what they print are bottle-runner's, and the libraries have none:
 Everything else is bottle's, and stays where you run it: features and what they're built from, checks
 for newer packages, repos, credentials, threads, and `bottle serve`. Bottle decides what to build and
 what's stale, and bottle-runner does it. The types of what they say to each other are in
-`bottle-formats` (`vm/formats`), which is all of bottle-runner that bottle links. Nothing in `vm/`
-depends on builds or registries. `tests/boundary.rs` checks both.
+`bottle-formats` (`vm/formats`), which is all of bottle-runner that bottle-engine and bottle link.
+Nothing in `vm/` depends on builds or registries. `tests/boundary.rs` checks both.
 
 `build` reads its steps on stdin, as a line of JSON, then the features directory, as a tar, so it's
 the same here and over ssh. Each step has the whole environment it runs with. What the steps say is

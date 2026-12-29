@@ -2,7 +2,7 @@
 
 use clap::{Arg, ArgAction, Command};
 
-use crate::repos;
+use bottle_engine::repos;
 
 const PICK: &str = "choose one from a list";
 const RUNNER_HELP: &str = "the runner to make its bottle on (default: the repo's, from `bottle configure`, else this machine)";

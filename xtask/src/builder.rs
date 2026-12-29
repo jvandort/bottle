@@ -306,7 +306,7 @@ fn take_out(exec: &dyn Fn(&[&str]) -> Command, there: &Path, out: &Path) -> Resu
 /// rust's with the targets the repo's feature asks it for.
 ///
 /// The repo's feature is read from the working tree, as the build is: a bottle reads it from the
-/// commit it starts at instead (bottle/src/features/repo.rs).
+/// commit it starts at instead (bottle/engine/src/features/repo.rs).
 fn steps() -> Result<Vec<Step>> {
     // bottle's features, borrowed: the same cc and rust a bottle gets.
     let features = root().join("bottle/features");

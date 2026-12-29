@@ -4,8 +4,8 @@ use std::io::{IsTerminal, Write};
 
 use clap::ArgMatches;
 
-use crate::engine::Engine;
-use crate::{auth, broker, daemon, features, repos, threads};
+use bottle_engine::Engine;
+use bottle_engine::{auth, broker, daemon, features, repos, threads};
 
 use super::output::table;
 use super::{Outcome, arg, flag, prompt};
@@ -14,7 +14,7 @@ pub(super) fn serve_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
     if !flag(matches, "foreground") {
         println!(
             "{}",
-            if daemon::Serve::new(engine.task(), crate::bottles::bindings).start()? {
+            if daemon::Serve::new(engine.task(), bottle_engine::bottles::bindings).start()? {
                 "Started bottle serve"
             } else {
                 "bottle serve is already running"
@@ -23,7 +23,7 @@ pub(super) fn serve_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
         return Ok(0);
     }
     // Here, in this command's place, its output this terminal's.
-    let (mut serve, bottles) = daemon::command(engine.task(), crate::bottles::bindings)?;
+    let (mut serve, bottles) = daemon::command(engine.task(), bottle_engine::bottles::bindings)?;
     let mut serve = serve.spawn().map_err(|e| format!("bottle serve: {e}"))?;
     // Closed once it's written, which says that's all of them.
     let _ = serve.stdin.take().unwrap().write_all(bottles.as_bytes());
@@ -33,7 +33,8 @@ pub(super) fn serve_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn serve_restart(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let if_running = flag(matches, "if-running");
-    let was = daemon::Serve::new(engine.task(), crate::bottles::bindings).restart(if_running)?;
+    let was =
+        daemon::Serve::new(engine.task(), bottle_engine::bottles::bindings).restart(if_running)?;
     // Quiet when there was nothing to do, for the build that runs it.
     if was {
         println!("Restarted bottle serve");

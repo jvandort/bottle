@@ -112,9 +112,11 @@ pub fn write(name: &str, message: &str) {
 }
 
 /// `log!("bottle.daemon", "bound {}", bottle)`: a record, as write has it.
-macro_rules! log {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __log {
     ($name:expr, $($arg:tt)*) => {
         $crate::log::write($name, &format!($($arg)*))
     };
 }
-pub(crate) use log;
+pub use __log as log;

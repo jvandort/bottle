@@ -155,12 +155,12 @@ dependencies = [
 name = "bottle"
 version = "0.1.0"
 dependencies = [
+ "bottle-engine",
  "bottle-formats",
  "clap",
  "crossterm",
  "flate2",
  "libc",
- "lzma-rust2",
  "ratatui",
  "rcgen",
  "rustix",
@@ -171,7 +171,6 @@ dependencies = [
  "sha2",
  "signal-hook 0.4.6",
  "syn 2.0.119",
- "tar",
  "time",
 ]
 
@@ -221,6 +220,22 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "bottle-engine"
+version = "0.1.0"
+dependencies = [
+ "bottle-formats",
+ "flate2",
+ "lzma-rust2",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook 0.4.6",
+ "tar",
+ "time",
 ]
 
 [[package]]

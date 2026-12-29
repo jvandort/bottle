@@ -11,7 +11,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use crate::serve::http::Refused;
 
 use super::{A_MINUTE, CONNECT_TIMEOUT, STATUS_PEEK};
-use crate::credentials::{base64_decode, reachable};
+use bottle_engine::credentials::{base64_decode, reachable};
 
 /// The addresses `host` resolves to that a credential's host may be at; refused if none.
 /// $BOTTLE_SERVE_RESOLVE (`name=ip:port,...`, the tests') answers for its names, wherever they are.

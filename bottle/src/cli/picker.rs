@@ -132,7 +132,7 @@ fn size() -> (u16, u16) {
 
 /// Show the picker on this terminal; what was chosen, or None.
 pub fn pick(title: &str, choices: Vec<Choice>) -> Result<Option<Choice>, String> {
-    crate::timing::waiting(|| picked(title, choices))
+    bottle_engine::timing::waiting(|| picked(title, choices))
 }
 
 fn picked(title: &str, choices: Vec<Choice>) -> Result<Option<Choice>, String> {

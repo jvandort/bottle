@@ -5,7 +5,7 @@
 //! `cargo test` alone runs the tests that need nothing but their own package (once libkrun's made:
 //! see libkrun.rs; this makes it first). The others run another
 //! package's program, which cargo doesn't hand a test: they're the `integration` feature's (bottle-vm's,
-//! bottle-runner's and bottle's), and this builds those programs, as whoever runs it, and gives them
+//! bottle-runner's, bottle-engine's, and bottle's), and this builds those programs, as whoever runs it, and gives them
 //! to the tests by their paths, in XTASK_* variables:
 //!
 //! ```text
@@ -40,7 +40,7 @@ use std::process::Command;
 use crate::{Profile, Result, cargo, dist, libkrun, mke2fs, root, step, target};
 
 /// The packages with an `integration` feature.
-const INTEGRATION: [&str; 3] = ["bottle-vm", "bottle-runner", "bottle"];
+const INTEGRATION: [&str; 4] = ["bottle-vm", "bottle-runner", "bottle-engine", "bottle"];
 
 pub fn test(args: &[String]) -> Result<()> {
     let (mut as_root, mut vm, mut fail_fast) = (false, false, false);

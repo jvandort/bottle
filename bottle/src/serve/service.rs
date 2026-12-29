@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::Bottle;
 use super::proxy::Header;
-use crate::peers::Bound;
+use bottle_engine::peers::Bound;
 
 /// Who a connection is from (the bottle its machine was bound as), what it was for (its PROXY
 /// header: where it went, and the name it asked for), and the other bottles.

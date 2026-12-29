@@ -11,8 +11,8 @@ use std::process::{Command, ExitCode, Stdio};
 
 use super::service::{Caller, Flow, Service};
 use super::{Bottle, relay};
-use crate::log::log;
-use crate::peers::{self, Bound, NoSsh};
+use bottle_engine::log::log;
+use bottle_engine::peers::{self, Bound, NoSsh};
 
 /// The command a connection is relayed by.
 pub const RELAY: &str = "ssh-relay";
@@ -52,7 +52,7 @@ fn join(
 ) -> (String, u64, u64) {
     let name = &bottle.bind.bottle;
     let command = match peers::sshd(&crate::serve::task(), bound, &bottle.bind, address) {
-        Ok(command) => crate::machines::argv(&command),
+        Ok(command) => bottle_engine::machines::argv(&command),
         Err(NoSsh::Refused(why)) => {
             log!("bottle.daemon", "{name}: no ssh at {address}: {why}");
             return ("no-ssh".into(), 0, 0);

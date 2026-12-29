@@ -7,9 +7,10 @@ use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::runners::LOCAL;
-use crate::task::Task;
-use crate::{FAILED, machines, runner};
+use crate::FAILED;
+use bottle_engine::runners::LOCAL;
+use bottle_engine::task::Task;
+use bottle_engine::{machines, runner};
 
 /// This process replaced by `command`, its terminal's title `title` if it's given: returns only why it
 /// couldn't be.
@@ -28,12 +29,12 @@ pub(super) fn by(
     }
     // What's buffered goes with this process.
     let _ = out.flush();
-    crate::timing::becoming();
-    crate::log::log!(
+    bottle_engine::timing::becoming();
+    bottle_engine::log::log!(
         "command",
         "becomes {}",
         line.iter()
-            .map(|w| crate::shell::quote(w))
+            .map(|w| bottle_engine::shell::quote(w))
             .collect::<Vec<_>>()
             .join(" ")
     );

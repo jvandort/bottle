@@ -125,12 +125,14 @@ impl std::fmt::Debug for Task {
 }
 
 /// `say!(task, "bottles", "{} is ready", name)`: told and recorded, as Task::say has it.
-macro_rules! say {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __say {
     ($task:expr, $name:expr, $($arg:tt)*) => {
         $task.say($name, &format!($($arg)*))
     };
 }
-pub(crate) use say;
+pub use __say as say;
 
 #[cfg(test)]
 pub mod tests {

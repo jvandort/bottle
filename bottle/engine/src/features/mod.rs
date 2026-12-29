@@ -161,7 +161,7 @@ use serde_json::Value;
 use crate::routes::Route;
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 use serde_json::json;
@@ -235,7 +235,11 @@ pub fn dir() -> PathBuf {
     }
     env::var_os("BOTTLE_FEATURES")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/features")))
+        .unwrap_or_else(|| {
+            // bottle/features, beside this crate.
+            let bottle = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            bottle.join("features")
+        })
 }
 
 #[cfg(test)]

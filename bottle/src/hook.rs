@@ -14,7 +14,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
-use crate::pushes::{self, Update};
+use bottle_engine::pushes::{self, Update};
 
 const USAGE: &str = "hook pre-receive|post-receive|lane-pre-receive";
 

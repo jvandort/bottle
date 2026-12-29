@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::http;
 use super::service::{Caller, Flow, Service};
-use crate::peers::{self, Undelivered};
+use bottle_engine::peers::{self, Undelivered};
 
 /// The most of a message.
 const MAX_MESSAGE: usize = 1024 * 1024;

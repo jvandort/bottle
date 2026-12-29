@@ -13,7 +13,7 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::task::{Step, Watcher};
+use bottle_engine::task::{Step, Watcher};
 
 /// This terminal's stderr, told of what's being done: what's said, and what programs say, as it is,
 /// and one step at a time on a line of its own. A step within another isn't shown, nor one beside it.

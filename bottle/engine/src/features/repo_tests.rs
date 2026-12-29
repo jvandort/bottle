@@ -343,7 +343,7 @@ fn its_image_is_the_repos_with_its_feature_installed_last() {
 fn bottles_own_feature_is_one_bottle_takes() {
     // This checkout's, as it is on disk, against the features bottle ships. Not as HEAD has it:
     // in curate's read mode HEAD is the clean line, which may not have it yet.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = fs::read_to_string(root.join(DIR).join("devcontainer-feature.json")).unwrap();
     let (requires, apt) = super::parse(&text).unwrap();
     assert_eq!(

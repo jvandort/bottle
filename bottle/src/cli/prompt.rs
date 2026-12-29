@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 /// by a read: stdin's polled, a while at a time, between looks at whether it came. One that ends
 /// a prompt is forgotten after: it ended the prompt, not the command.
 pub fn input(prompt: &str) -> Option<String> {
-    crate::timing::waiting(|| asked(prompt))
+    bottle_engine::timing::waiting(|| asked(prompt))
 }
 
 fn asked(prompt: &str) -> Option<String> {
@@ -58,7 +58,7 @@ fn asked(prompt: &str) -> Option<String> {
 
 /// A line from the terminal, unechoed, after `prompt`.
 pub fn getpass(prompt: &str) -> Result<String, String> {
-    crate::timing::waiting(|| unechoed(prompt))
+    bottle_engine::timing::waiting(|| unechoed(prompt))
 }
 
 fn unechoed(prompt: &str) -> Result<String, String> {

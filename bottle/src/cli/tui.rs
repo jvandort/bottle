@@ -37,16 +37,16 @@ use ratatui::{Frame, Terminal};
 
 use bottle_formats::listing::short_size;
 
-use crate::bottles::State;
-use crate::engine::Engine;
-use crate::lanes::{Lane, Place, Refs};
-use crate::repos::{self, Repo};
-use crate::review::{self, Proposal};
-use crate::sizes::{Size, Walk};
-use crate::threads::disks::Usage;
-use crate::threads::listing::Listed;
-use crate::units::{ago, human_size};
-use crate::{git, obsidian, threads};
+use bottle_engine::Engine;
+use bottle_engine::bottles::State;
+use bottle_engine::lanes::{Lane, Place, Refs};
+use bottle_engine::repos::{self, Repo};
+use bottle_engine::review::{self, Proposal};
+use bottle_engine::sizes::{Size, Walk};
+use bottle_engine::threads::disks::Usage;
+use bottle_engine::threads::listing::Listed;
+use bottle_engine::units::{ago, human_size};
+use bottle_engine::{git, obsidian, threads};
 
 use super::thread_commands::{archive_asking, claude, delete_asking, interactive};
 use super::{Outcome, prompt};
@@ -228,11 +228,11 @@ pub enum ThreadIs {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Leftover {
     /// A branch of yours of a thread's branch.
-    Branch(crate::remnants::Local),
+    Branch(bottle_engine::remnants::Local),
     /// curate's review of one.
-    Review(crate::remnants::Review),
+    Review(bottle_engine::remnants::Review),
     /// A dropped review's clean line.
-    Dropped(crate::remnants::Local),
+    Dropped(bottle_engine::remnants::Local),
 }
 
 /// Something of a thread's in the repo beside its lanes: what it is, what to call it, and the
@@ -639,7 +639,7 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
 /// other repos' threads have for it, its threads to go into, what its deleted threads left, and its archived threads.
 fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let view = View::Repo(repo.clone());
-    use crate::timing::span;
+    use bottle_engine::timing::span;
     // What it reads, all at once: none of it waits on the rest. The threads' table here, as it
     // asks the engine, which stays on this thread.
     let (waiting, shown, listed, refs, left, archived, remnants) = std::thread::scope(|scope| {
@@ -657,7 +657,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         let archived = scope.spawn(|| span("archived threads", || threads::archived(repo)));
         let remnants = scope.spawn(|| {
             span("branches and reviews", || {
-                crate::remnants::Remnants::read(&repo.path)
+                bottle_engine::remnants::Remnants::read(&repo.path)
             })
         });
         let listed = span("threads' table", || threads::listed(engine, repo));
@@ -873,7 +873,7 @@ fn lane_branch(
     (out, in_): (Option<&String>, Option<&String>),
     versions: Vec<Version>,
     local: &std::collections::BTreeMap<String, Vec<(String, String)>>,
-    of: &crate::remnants::Remnants,
+    of: &bottle_engine::remnants::Remnants,
 ) -> Branch {
     let path = Some(place.repo.as_path());
     // The agent's, yours, or, the agent having deleted it, what it was last.
@@ -982,7 +982,7 @@ struct Waiting {
 /// something its main hasn't, as a shared store's proposals are. The rest of what's theirs here is
 /// in their own views.
 fn others_waiting(repo: &Path) -> Result<Vec<Waiting>, String> {
-    let threads = crate::lanes::of_other_repos(repo);
+    let threads = bottle_engine::lanes::of_other_repos(repo);
     if threads.is_empty() {
         return Ok(Vec::new());
     }
@@ -993,7 +993,9 @@ fn others_waiting(repo: &Path) -> Result<Vec<Waiting>, String> {
             repo: repo.to_path_buf(),
             lane: Lane::of_repos(&key, &thread),
         };
-        let pushed = place.lane.branches(repo, crate::lanes::OUT, false)?;
+        let pushed = place
+            .lane
+            .branches(repo, bottle_engine::lanes::OUT, false)?;
         // A few git processes each, so all at once. One that can't be told of is waiting.
         let branches: Vec<String> = std::thread::scope(|scope| {
             let running: Vec<_> = pushed
@@ -1095,7 +1097,7 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
 /// What a thread's view has of its lane at `place`: its branches, and what's its beside them. `name`
 /// is the repo's, if the view has other repos to tell it from.
 fn lane_items(place: &Place, name: Option<&str>) -> Result<Vec<Item>, String> {
-    use crate::lanes::{IN, OUT};
+    use bottle_engine::lanes::{IN, OUT};
     let (repo, lane) = (place.repo.as_path(), &place.lane);
     let mut items = Vec::new();
     let out = lane.branches(repo, OUT, false)?;
@@ -1123,7 +1125,7 @@ fn lane_items(place: &Place, name: Option<&str>) -> Result<Vec<Item>, String> {
     }
     // Yours of its branches, and curate's reviews of them, its own whichever lane has them.
     let listed: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    let of = crate::remnants::Remnants::read(repo)?.of_thread(lane.name(), &listed);
+    let of = bottle_engine::remnants::Remnants::read(repo)?.of_thread(lane.name(), &listed);
     if names.is_empty() {
         items.push(Item::Note("No branches in its lanes yet.".into()));
     }
@@ -1190,7 +1192,7 @@ fn lane_items(place: &Place, name: Option<&str>) -> Result<Vec<Item>, String> {
     items.extend(branches.into_iter().map(Item::Branch));
     // What's its beside them: yours of branches gone from its lanes, reviews of them, and what
     // dropped reviews of its branches left.
-    let gone = crate::remnants::Remnants {
+    let gone = bottle_engine::remnants::Remnants {
         locals: of
             .locals
             .iter()
@@ -1217,7 +1219,11 @@ fn lane_items(place: &Place, name: Option<&str>) -> Result<Vec<Item>, String> {
 
 /// A row each for `remnants`, with what it is and its size to come: in a thread's view, or the
 /// repo's (`left`, of threads that aren't).
-fn remnant_items(repo: &Path, remnants: &crate::remnants::Remnants, left: bool) -> Vec<Item> {
+fn remnant_items(
+    repo: &Path,
+    remnants: &bottle_engine::remnants::Remnants,
+    left: bool,
+) -> Vec<Item> {
     let walk = |refs: Vec<String>| {
         Size::Pending(Walk::Git {
             repo: repo.to_path_buf(),
@@ -2279,7 +2285,7 @@ fn yes(question: &str) -> bool {
     print!("{question} [y/N] ");
     let _ = io::stdout().flush();
     let mut answer = String::new();
-    let _ = crate::timing::waiting(|| io::stdin().lock().read_line(&mut answer));
+    let _ = bottle_engine::timing::waiting(|| io::stdin().lock().read_line(&mut answer));
     matches!(answer.trim(), "y" | "Y" | "yes")
 }
 
@@ -2353,7 +2359,7 @@ fn made(path: &Path) -> Result<(), String> {
     if path.join(".git").exists() {
         return Ok(());
     }
-    crate::notes::ensure_store(path)
+    bottle_engine::notes::ensure_store(path)
 }
 
 /// Delete a thread's branch, at `place`, once you've said so: y if all of it is in main already, or
@@ -2536,7 +2542,7 @@ fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
 /// is being done to it, as waiting for that is said.
 fn archive_paused(engine: &Engine, repo: &Repo, thread: &str) -> Result<bool, String> {
     let thread = threads::load(repo, thread)?;
-    if threads::state_of(engine, repo, &thread)? != crate::bottles::State::Paused {
+    if threads::state_of(engine, repo, &thread)? != bottle_engine::bottles::State::Paused {
         return Ok(false);
     }
     Ok(threads::archive_now(engine, repo, &thread)?.is_some())
@@ -2548,11 +2554,11 @@ fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
     println!();
     let done = threads::load(repo, thread).and_then(|t| {
         let state = threads::state_of(engine, repo, &t)?;
-        if state == crate::bottles::State::Running {
-            crate::task::say!(engine.task(), "threads", "Pausing thread {thread}...");
+        if state == bottle_engine::bottles::State::Running {
+            bottle_engine::task::say!(engine.task(), "threads", "Pausing thread {thread}...");
             threads::pause(engine, repo, &t, true).map(|()| format!("Paused {thread}"))
         } else {
-            crate::task::say!(engine.task(), "threads", "Resuming thread {thread}...");
+            bottle_engine::task::say!(engine.task(), "threads", "Resuming thread {thread}...");
             threads::start(engine, repo, &t, false).map(|_| format!("Resumed {thread}"))
         }
     });
@@ -2562,7 +2568,7 @@ fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
 /// Stop the thread, its disk kept, as `bottle stop` does: `P` resumes it.
 fn stop_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
     println!();
-    crate::task::say!(engine.task(), "threads", "Stopping thread {thread}...");
+    bottle_engine::task::say!(engine.task(), "threads", "Stopping thread {thread}...");
     threads::load(repo, thread)
         .and_then(|t| threads::stop(engine, repo, &t))
         .map_or_else(shown, |_| format!("Stopped {thread}"))
@@ -2643,7 +2649,7 @@ impl Walking {
         }
         let (view, sent) = (self.view, sent.clone());
         std::thread::spawn(move || {
-            crate::sizes::run(walks, crate::sizes::walkers(), |walk, size, _| {
+            bottle_engine::sizes::run(walks, bottle_engine::sizes::walkers(), |walk, size, _| {
                 let _ = sent.send((view, walk, size));
             })
         });
@@ -2655,12 +2661,12 @@ impl Walking {
         if self.left == 0
             && let Some(began) = self.began.take()
         {
-            crate::timing::took(
+            bottle_engine::timing::took(
                 &format!(
                     "{}, its sizes: {} walks, {} at once",
                     self.what,
                     self.walks,
-                    crate::sizes::walkers()
+                    bottle_engine::sizes::walkers()
                 ),
                 began.elapsed().as_secs_f64(),
             );
@@ -2693,7 +2699,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     let mut walking = Walking::default();
     walking.start(&tui, &shown_as(&view), &sent);
     let failed = |e: io::Error| format!("the terminal: {e}");
-    let mut screen = crate::timing::span("terminal", enter).map_err(failed)?;
+    let mut screen = bottle_engine::timing::span("terminal", enter).map_err(failed)?;
     // What's left to do once the TUI's gone, if anything.
     enum Then {
         Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
@@ -2708,16 +2714,16 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                     walking.came();
                 }
             }
-            crate::timing::span("draw", || screen.draw(|f| tui.draw(f))).map_err(failed)?;
+            bottle_engine::timing::span("draw", || screen.draw(|f| tui.draw(f))).map_err(failed)?;
             if let Some(what) = timed.take() {
-                crate::timing::report(&what);
+                bottle_engine::timing::report(&what);
             }
             // While sizes are to come, a look at the keys now and then, between them.
             if walking.left > 0 && !event::poll(Duration::from_millis(50)).map_err(failed)? {
                 continue;
             }
             let read = event::read().map_err(failed);
-            crate::timing::restart();
+            bottle_engine::timing::restart();
             let Event::Key(key) = read? else {
                 continue;
             };
@@ -2798,7 +2804,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             };
             tui.status = status;
             // What it did outside the TUI is its own to be slow: timed is the reloading.
-            crate::timing::restart();
+            bottle_engine::timing::restart();
             tui.reload(items(engine, &view, current)?);
             timed = Some(format!("{}, reloaded", shown_as(&view)));
             walking.start(&tui, &shown_as(&view), &sent);
@@ -2830,8 +2836,8 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::Store;
-    use crate::threads::listing::Sidecar;
+    use bottle_engine::review::Store;
+    use bottle_engine::threads::listing::Sidecar;
     use ratatui::backend::TestBackend;
 
     fn proposal(store: &str, thread: &str, branch: &str, files: &[&str]) -> Proposal {
@@ -2892,6 +2898,13 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    /// The thread's own size, reading the refs for it alone.
+    #[cfg(feature = "integration")]
+    fn own_size(repo: &Path, thread: &str) -> Option<u64> {
+        let refs = bottle_engine::lanes::Refs::read(repo).ok()?;
+        refs.walk(repo, &Lane::of(thread)).size()
     }
 
     #[test]
@@ -3503,11 +3516,11 @@ mod tests {
         assert_eq!(branches["far-1"].subject, "elsewhere");
         // The thread's, as the repo's view has it, is far-1's and two, which no branch has alone.
         let far = known(&branches["far-1"].size);
-        let all = crate::lanes::own_size(&path, "t").unwrap();
+        let all = own_size(&path, "t").unwrap();
         assert!(all > far, "{all} {far}");
         // Another thread's lanes keep what they share, t-2's too, whose name starts as t's does.
         lane("2-out", "copy", &other);
-        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all - far));
+        assert_eq!(own_size(&path, "t"), Some(all - far));
         // Your own branch of it at its head, of its name or tracking it, counts as going with
         // it: far-1 holds as much as before. Another of yours there keeps what it has.
         git(&[
@@ -3540,10 +3553,10 @@ mod tests {
             ))
         );
         // The thread's counts them as going with it too.
-        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
+        assert_eq!(own_size(&path, "t"), Some(all));
         git(&["branch", "keep", &other]);
         assert_eq!(far_size(&path).unwrap().1, 0);
-        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all - far));
+        assert_eq!(own_size(&path, "t"), Some(all - far));
         git(&["branch", "-D", "-q", "keep"]);
         // Checked out, it goes with it all the same: HEAD's no ref of its own.
         git(&["switch", "-q", "far-1"]);
@@ -3554,7 +3567,7 @@ mod tests {
             _ => None,
         });
         assert_eq!(far_1, Some(far));
-        assert_eq!(crate::lanes::own_size(&path, "t"), Some(all));
+        assert_eq!(own_size(&path, "t"), Some(all));
     }
 
     #[test]

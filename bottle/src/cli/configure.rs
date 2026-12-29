@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clap::ArgMatches;
 
-use crate::bottles::State;
-use crate::changes::{Changes, Set, Takes};
-use crate::engine::{self, Engine};
-use crate::repos::{self, OtherRepo, Repo, Which};
-use crate::runners;
-use crate::specs::Spec;
-use crate::threads::{self, Reaches, Settings, Thread};
+use bottle_engine::bottles::State;
+use bottle_engine::changes::{Changes, Set, Takes};
+use bottle_engine::repos::{self, OtherRepo, Repo, Which};
+use bottle_engine::runners;
+use bottle_engine::specs::Spec;
+use bottle_engine::threads::{self, Reaches, Settings, Thread};
+use bottle_engine::{Engine, engine};
 
 use super::thread_commands::{interactive, named_thread};
 use super::{Named, Outcome, arg, args, flag, replaced, usage_error};
@@ -534,7 +534,7 @@ fn spec_text(spec: &Spec) -> String {
 /// A spec's disks, as configure says them: each `PATH:SIZE` and what `note` says of its path, its
 /// root first, the default's if it doesn't say.
 fn disks_text(spec: &Spec, note: &dyn Fn(&str) -> &'static str) -> String {
-    let root = crate::specs::ROOT;
+    let root = bottle_engine::specs::ROOT;
     let size = format!("{}G", spec.root_gib());
     let disks: Vec<String> = std::iter::once((root, size.as_str()))
         .chain(spec.mounted().map(|(p, s)| (p.as_str(), s.as_str())))

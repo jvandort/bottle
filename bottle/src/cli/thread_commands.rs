@@ -5,11 +5,11 @@ use std::path::Path;
 
 use clap::ArgMatches;
 
-use crate::engine::Engine;
-use crate::repos::Repo;
-use crate::threads::{self, Settings, Thread};
-use crate::units::ago;
-use crate::{broker, notes, obsidian, repos};
+use bottle_engine::Engine;
+use bottle_engine::repos::Repo;
+use bottle_engine::threads::{self, Settings, Thread};
+use bottle_engine::units::ago;
+use bottle_engine::{broker, notes, obsidian, repos};
 
 use super::{Named, Outcome, arg, args, current, flag, picker, prompt, replaced};
 
@@ -108,7 +108,7 @@ pub(super) fn start(
     runner: Option<&str>,
 ) -> Result<Thread, String> {
     let repo = &named.repo;
-    crate::task::say!(
+    bottle_engine::task::say!(
         engine.task(),
         "threads",
         "Starting thread {name} in {}...",
@@ -281,7 +281,7 @@ fn placed(
     thread: Thread,
 ) -> Result<Thread, String> {
     let runner = arg(matches, "runner");
-    let to = runner.unwrap_or(crate::runners::LOCAL);
+    let to = runner.unwrap_or(bottle_engine::runners::LOCAL);
     if let Some(taken) = offer_takeover(engine, repo, &thread, to, flag(matches, "force"))? {
         return Ok(taken);
     }
@@ -321,7 +321,7 @@ pub(super) fn stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let Some(thread) = thread_of(engine, matches, &named, "stop", false)? else {
         return Ok(0);
     };
-    crate::task::say!(
+    bottle_engine::task::say!(
         engine.task(),
         "threads",
         "Stopping thread {}...",
@@ -376,7 +376,9 @@ fn offer_new_disks(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), 
 /// machine first if its runner's off and you agree.
 pub(super) fn claude(engine: &Engine, repo: &Repo, name: &str) -> Result<(), String> {
     let thread = threads::load(repo, name)?;
-    if let Some(taken) = offer_takeover(engine, repo, &thread, crate::runners::LOCAL, false)? {
+    if let Some(taken) =
+        offer_takeover(engine, repo, &thread, bottle_engine::runners::LOCAL, false)?
+    {
         return attached(engine, repo, &taken, threads::CLAUDE, false);
     }
     offer_new_disks(engine, repo, &thread)?;
@@ -388,7 +390,7 @@ pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let Some(thread) = thread_of(engine, matches, &named, "pause", false)? else {
         return Ok(0);
     };
-    crate::task::say!(
+    bottle_engine::task::say!(
         engine.task(),
         "threads",
         "Pausing thread {}...",
@@ -456,7 +458,7 @@ fn offer_takeover(
             plan.runner, plan.state
         ));
     }
-    crate::task::say!(engine.task(), "threads", "Taking over thread {name}...");
+    bottle_engine::task::say!(engine.task(), "threads", "Taking over thread {name}...");
     let thread = threads::takeover(engine, repo, thread, &plan, to, force)?;
     println!("Took over thread {name}: it's on {to} now");
     Ok(Some(thread))
@@ -475,7 +477,7 @@ pub(super) fn broker_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
             return Err("there's no broker to pause; `bottle broker` starts it".into());
         }
         None => {
-            crate::task::say!(engine.task(), "threads", "Starting the broker...");
+            bottle_engine::task::say!(engine.task(), "threads", "Starting the broker...");
             let thread = threads::start_broker(engine)?;
             println!("Started the broker. Its notes: {}", notes_path.display());
             let _ = std::io::stdout().flush();
@@ -483,7 +485,7 @@ pub(super) fn broker_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
         }
     };
     if command == "pause" {
-        crate::task::say!(engine.task(), "threads", "Pausing the broker...");
+        bottle_engine::task::say!(engine.task(), "threads", "Pausing the broker...");
         threads::pause(engine, &broker::repo(), &thread, true)?;
         println!("Paused the broker. Resume it with: bottle broker");
         return Ok(0);
@@ -559,7 +561,7 @@ pub(super) fn archive_asking(
         if !typed.is_some_and(|t| t.trim().eq_ignore_ascii_case("y")) {
             return Ok(false);
         }
-        crate::task::say!(engine.task(), "threads", "Pausing thread {name}...");
+        bottle_engine::task::say!(engine.task(), "threads", "Pausing thread {name}...");
         threads::pause_and_archive(engine, repo, thread)?;
         return Ok(true);
     }
