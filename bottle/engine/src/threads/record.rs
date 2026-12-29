@@ -76,11 +76,11 @@ pub struct Thread {
 }
 
 fn workspace() -> String {
-    super::WORKSPACE.into()
+    crate::specs::WORKSPACE.into()
 }
 
 fn is_workspace(path: &str) -> bool {
-    path == super::WORKSPACE
+    path == crate::specs::WORKSPACE
 }
 
 fn repo_notes() -> String {
