@@ -31,3 +31,6 @@ cargo=$(command -v cargo || echo "$HOME/.cargo/bin/cargo")
 "$cargo" xtask libkrun >&2
 "$cargo" build --release -p bottle >&2
 printf '%s' "$sources" > "$stamp"
+# A bottle serve already running has the old bottle's code, which calls the new one, and bottle-runner,
+# as the old one did. It's restarted with the new one, and the build still counts if that fails.
+target/release/bottle serve restart --if-running >&2 || echo "bottle-build: couldn't restart bottle serve" >&2

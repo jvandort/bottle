@@ -68,11 +68,11 @@ fn main() -> ExitCode {
     let all: Vec<String> = env::args().collect();
     let mut args = all.iter().skip(1).cloned();
     match all.get(1).map(String::as_str) {
-        // bottle serve itself, as bottle starts it; `serve start|stop` are bottle's commands.
+        // bottle serve itself, as bottle starts it; `serve start|restart|stop` are bottle's commands.
         Some("serve")
             if !matches!(
                 all.get(2).map(String::as_str),
-                Some("start" | "stop" | "-h" | "--help") | None
+                Some("start" | "restart" | "stop" | "-h" | "--help") | None
             ) =>
         {
             serve::main(args.by_ref().skip(1))

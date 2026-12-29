@@ -414,6 +414,14 @@ pub(super) fn command() -> Command {
                             .help("run it in this process instead"),
                     ),
                 )
+                .subcommand(
+                    Command::new("restart").about("stop it and start it again, as this bottle").arg(
+                        Arg::new("if-running")
+                            .long("if-running")
+                            .action(ArgAction::SetTrue)
+                            .help("only if it's running: a build that changed bottle runs this"),
+                    ),
+                )
                 .subcommand(Command::new("stop").about("stop it; bottles' machines go on, but for what they route")),
         )
         .subcommand(

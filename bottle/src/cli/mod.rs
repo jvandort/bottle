@@ -1,6 +1,9 @@
 //! What you can type, and what happens when you do.
 
-use admin::{auth_list, auth_remove, auth_set, repo_list, runner_command, serve_start, serve_stop};
+use admin::{
+    auth_list, auth_remove, auth_set, repo_list, runner_command, serve_restart, serve_start,
+    serve_stop,
+};
 use commands::command;
 use configure::{
     configure, sidecar_add, sidecar_remove, sidecar_shell, sidecar_start, sidecar_stop,
@@ -105,6 +108,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "repo" => repo_list(),
         "serve" => match sub.subcommand().unwrap() {
             ("start", sub) => serve_start(sub),
+            ("restart", sub) => serve_restart(sub),
             _ => serve_stop(),
         },
         "auth" => match sub.subcommand().unwrap() {

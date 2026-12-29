@@ -139,13 +139,35 @@ pub fn relay_main(mut args: impl Iterator<Item = String>) -> ExitCode {
     let _ = child.kill();
     let status = child.wait().ok();
     let said = said.join().unwrap_or_default();
-    if status.is_some_and(|s| !s.success()) && !said.trim().is_empty() {
-        log!(
-            "bottle.daemon",
-            "{what}: {}",
-            said.trim().lines().last().unwrap_or_default()
-        );
+    let last = said.trim().lines().last().unwrap_or_default();
+    if status.is_some_and(|s| !s.success()) && !last.is_empty() && !ended_well(last) {
+        log!("bottle.daemon", "{what}: {last}");
     }
     let _ = writeln!(std::io::stdout(), "{up} {down}");
     ExitCode::SUCCESS
+}
+
+/// Whether `last`, the last thing said by sshd (or what reached it), is how sshd ends a session the
+/// client closed. sshd exits 255 even then, so its status can't say.
+fn ended_well(last: &str) -> bool {
+    last.starts_with("Disconnected from user ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_the_client_closed_ended_well_and_a_refusal_didnt() {
+        assert!(ended_well(
+            "Disconnected from user genie UNKNOWN port 65535"
+        ));
+        assert!(!ended_well(
+            "Disconnected from authenticating user genie UNKNOWN port 65535 [preauth]"
+        ));
+        assert!(!ended_well(
+            "bottle: error: runner desktop is unreachable (Connection refused)"
+        ));
+        assert!(!ended_well("For more information, try '--help'."));
+    }
 }

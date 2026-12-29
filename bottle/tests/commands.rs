@@ -78,6 +78,30 @@ fn bottle_serve_starts_and_stops_and_says_when_it_was_already() {
 }
 
 #[test]
+fn bottle_serve_restarts_and_only_if_running_when_asked() {
+    let home = Home::new("t");
+    // What a build that changed bottle runs: nothing to do, so nothing said and nothing started.
+    assert_eq!(
+        said(&home.bottle(&["serve", "restart", "--if-running"])),
+        (String::new(), String::new())
+    );
+    assert!(!home.0.join("serve.sock").exists());
+    assert_eq!(
+        said(&home.bottle(&["serve", "restart"])),
+        ("Started bottle serve\n".into(), String::new())
+    );
+    assert_eq!(
+        said(&home.bottle(&["serve", "restart", "--if-running"])),
+        ("Restarted bottle serve\n".into(), String::new())
+    );
+    assert_eq!(
+        said(&home.bottle(&["serve", "start"])).0,
+        "bottle serve is already running\n"
+    );
+    home.bottle(&["serve", "stop"]);
+}
+
+#[test]
 fn one_running_other_code_is_restarted_first() {
     let home = Home::new("r");
     // This program, but for a byte at its end: other code, by its hash.

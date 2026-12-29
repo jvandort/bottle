@@ -86,6 +86,18 @@ pub(super) fn serve_start(matches: &ArgMatches) -> Outcome {
     daemon::run(crate::bottles::bindings)
 }
 
+pub(super) fn serve_restart(matches: &ArgMatches) -> Outcome {
+    let if_running = flag(matches, "if-running");
+    let was = daemon::Serve::new(crate::bottles::bindings).restart(if_running)?;
+    // Quiet when there was nothing to do, for the build that runs it.
+    if was {
+        println!("Restarted bottle serve");
+    } else if !if_running {
+        println!("Started bottle serve");
+    }
+    Ok(0)
+}
+
 pub(super) fn serve_stop() -> Outcome {
     println!(
         "{}",

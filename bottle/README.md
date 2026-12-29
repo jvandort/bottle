@@ -916,7 +916,7 @@ name others.
 
 ## bottle serve
 
-`bottle serve start|stop` starts or stops the background process that serves what
+`bottle serve start|restart|stop` starts, restarts, or stops the background process that serves what
 bottles' machines route to it. A machine decides each TCP connection the bottle opens
 itself, by the network policy it was made with (`network.json` in its
 directory): public destinations go straight there; private addresses are
@@ -937,7 +937,8 @@ picks up the bottles there are. It stops itself once there's no bottle left to
 answer: when the last is deleted, or its thread paused or stopped. While it's stopped, a running bottle's
 connections go on as its policy says, but for what it routes to bottle serve
 (its services, ssh, credentials' hosts), which is refused. A command that finds it running other code (another
-checkout's, or this one's before it changed) restarts it first, and says so.
+checkout's, or this one's before it changed) restarts it first, and says so. `bin/bottle` restarts it too, with `bottle serve restart --if-running`,
+whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runner the old way.
 
 ## Commands
 
@@ -962,7 +963,7 @@ checkout's, or this one's before it changed) restarts it first, and says so.
 | `bottle repo list` (`ls`) | Every repo bottle has state for |
 | `bottle runner add` / `ls` / `check` / `ssh` / `detach` / `attach` / `rm` | The other machines bottle makes bottles on (see Runners) |
 | `bottle auth set` / `list` / `rm` | Credentials bottles get (see Credentials) |
-| `bottle serve start` / `stop` | What bottles' machines route to bottle: their git, credentials, ssh and messages; it stops itself once every thread is paused |
+| `bottle serve start` / `restart` / `stop` | What bottles' machines route to bottle: their git, credentials, ssh and messages; it stops itself once every thread is paused |
 | `bottle vm ...` | bottle-runner, which runs every bottle's VM, its machine, and builds images: `bottle vm ls`, `bottle vm stop MACHINE`, and the rest (see [bottle-vm's commands](../vm/README.md#commands)) |
 
 Each command records what it did in `~/.bottle/logs/bottle.log`. One that takes

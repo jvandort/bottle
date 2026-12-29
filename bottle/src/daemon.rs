@@ -241,10 +241,19 @@ impl Serve {
             "daemon",
             "bottle: bottle serve was running other code; restarting it"
         );
-        stop()?;
-        wait_gone();
-        start_daemon(self.restore)?;
-        Ok(true)
+        self.restart(false)
+    }
+
+    /// Restart bottle serve with this program, or start it if it isn't running, unless `if_running`.
+    /// Running bottles lose only the connections they open in between, as ensure_current says.
+    /// Whether it was running.
+    pub fn restart(&self, if_running: bool) -> Result<bool, String> {
+        let was = stop()?;
+        if was || !if_running {
+            start_daemon(self.restore)?;
+            self.current.set(true);
+        }
+        Ok(was)
     }
 }
 
