@@ -49,6 +49,10 @@ name = "credentials"
 required-features = ["integration"]
 
 [[test]]
+name = "disks"
+required-features = ["integration"]
+
+[[test]]
 name = "drone"
 required-features = ["integration"]
 
