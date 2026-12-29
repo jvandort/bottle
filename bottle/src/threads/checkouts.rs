@@ -9,6 +9,7 @@ use crate::advice::{self, Told};
 use crate::engine::{Mount, Needed};
 use crate::lanes::{Lane, Place};
 use crate::repos::{Repo, is_there};
+use crate::task::Task;
 use crate::{notes, snapshots};
 
 use super::{Thread, notes_dir};
@@ -250,9 +251,10 @@ pub(super) fn gone(repo: &Repo, thread: &Thread) -> Vec<Working> {
 /// Say which other repos the thread works in aren't there, as its stopped bottle is started: what's
 /// mounted of each is empty then (bottle-vm's boot), so its checkout has only what's on the bottle's
 /// own disk.
-pub(super) fn say_gone(repo: &Repo, thread: &Thread) {
+pub(super) fn say_gone(task: &Task, repo: &Repo, thread: &Thread) {
     for one in gone(repo, thread) {
-        crate::log::say!(
+        crate::task::say!(
+            task,
             "threads",
             "bottle: the repo of {}'s {}, {}, isn't there, so git can't read its history in the bottle. \
              Its files, and what was committed there, are kept. Put it back, then pause the thread and resume it",

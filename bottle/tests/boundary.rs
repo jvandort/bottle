@@ -6,6 +6,8 @@
 //! - bottle-build makes disks with bottle-vm's machines. bottle-oci knows registries alone.
 //! - bottle-vm, and the rest of vm/, knows machines and disks, and not what they're for: none of it
 //!   depends on builds, registries, or bottle-runner.
+//! - In bottle, what does an operation knows nothing of what asked for it: not the CLI, nor bottle
+//!   serve, nor the terminal. It tells its Task's watcher how it goes (src/task.rs).
 //!
 //! Libraries that several use (serde, sha2) are fine.
 
@@ -62,6 +64,44 @@ fn the_vm_depends_on_none_of_bottles() {
         }
     }
     assert!(seen > 3);
+}
+
+/// What asks for operations: the rest of src/ is what does them. sizes.rs is only tests.
+const ASKS: [&str; 5] = ["cli", "serve", "hook.rs", "main.rs", "sizes.rs"];
+
+#[test]
+fn what_does_an_operation_neither_prints_nor_knows_what_asked() {
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let top = dirs[0].clone();
+    let mut seen = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if dir == top && ASKS.iter().any(|a| path.ends_with(a)) {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            for (n, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for not in [
+                    "print!(",
+                    "println!(",
+                    "crate::cli",
+                    "crate::serve",
+                    "crate::hook",
+                ] {
+                    assert!(!line.contains(not), "{}:{}: {line}", path.display(), n + 1);
+                }
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 50, "{seen}");
 }
 
 /// What libexec/bottle-runner-build hashes to tell whether bottle-runner is to be built again: each

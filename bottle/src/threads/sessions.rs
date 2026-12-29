@@ -163,7 +163,7 @@ pub fn start(engine: &Engine, repo: &Repo, thread: &Thread, force: bool) -> Resu
 /// get ready, as for a pause: it carries on with that conversation. Nothing starts it but a command
 /// for it. False if it was stopped already.
 pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
-    let (_held, thread) = &lock::take(repo, thread, "stopped")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "stopped")?;
     let name = &thread.name;
     let state = state_of(engine, repo, thread)?;
     match state {
@@ -223,12 +223,12 @@ pub(super) fn ensure_running(
     if state_of(engine, repo, thread)? == State::Running {
         return start_sidecar(engine, repo, thread, false);
     }
-    let (_held, thread) = &lock::take(repo, thread, "started")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "started")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     let was = state_of(engine, repo, thread)?;
     match was {
         State::Paused => {
-            crate::log::say!("threads", "Resuming thread {}...", thread.name);
+            crate::task::say!(engine.task(), "threads", "Resuming thread {}...", thread.name);
             resume(engine, repo, thread, force)?;
         }
         State::Missing => {
@@ -252,7 +252,7 @@ pub(super) fn ensure_running(
             })?
         }
         _ => {
-            say_gone(repo, thread);
+            say_gone(engine.task(), repo, thread);
             if !thread.broker {
                 refit(engine, &thread.bottle, thread.settings.spec(repo, Which::Own));
             }
@@ -265,8 +265,9 @@ pub(super) fn ensure_running(
         match bring_repos(engine, repo, thread) {
             Ok((now, _)) => given = now,
             Err(e) => {
-                crate::interrupt::check()?;
-                crate::log::say!(
+                engine.task().check()?;
+                crate::task::say!(
+                    engine.task(),
                     "threads",
                     "bottle: thread {} goes on without the other repo it was given ({e}); it comes with its next bottle",
                     thread.name
@@ -386,7 +387,10 @@ pub(super) fn ensure_session(
         CLAUDE => "Starting Claude",
         _ => "Starting a shell",
     };
-    crate::progress::step(starting, || engine.run(&thread.bottle, &argv, None, true)).map(|_| ())
+    engine
+        .task()
+        .step(starting, || engine.run(&thread.bottle, &argv, None, true))
+        .map(|_| ())
 }
 
 /// The notes the thread shares, as session_script takes them. The broker's thread shares none.

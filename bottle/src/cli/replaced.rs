@@ -8,13 +8,18 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 
 use crate::runners::LOCAL;
+use crate::task::Task;
 use crate::{FAILED, machines, runner};
 
 /// This process replaced by `command`, its terminal's title `title` if it's given: returns only why it
 /// couldn't be.
-pub(super) fn by(mut command: Command, title: Option<&str>) -> Result<Infallible, String> {
+pub(super) fn by(
+    task: &Task,
+    mut command: Command,
+    title: Option<&str>,
+) -> Result<Infallible, String> {
     let line = machines::argv(&command);
-    crate::interrupt::check()?;
+    task.check()?;
     let mut out = std::io::stdout();
     // As xterm's OSC 0 sets it. Claude in the bottle doesn't set one (the claude feature's managed
     // settings), so it stays while attached.
@@ -39,7 +44,7 @@ pub(super) fn by(mut command: Command, title: Option<&str>) -> Result<Infallible
 /// `bottle vm [--runner RUNNER] ARGS...`, and `bottle disk`: bottle-runner's `command` (`vm`, `disk`)
 /// with `args`, as if run there yourself, its output, exit status, and terminal this process's. Here
 /// unless a runner's named (`local` is here).
-pub(super) fn by_bottle_runner(command: &str, mut args: Vec<String>) -> ExitCode {
+pub(super) fn by_bottle_runner(task: &Task, command: &str, mut args: Vec<String>) -> ExitCode {
     let mut runner = None;
     if args.first().is_some_and(|a| a == "--runner") {
         let Some(named) = args.get(1).cloned() else {
@@ -50,7 +55,7 @@ pub(super) fn by_bottle_runner(command: &str, mut args: Vec<String>) -> ExitCode
     }
     args.insert(0, command.to_string());
     let ran = match runner {
-        Some(runner) => there(&runner, &args),
+        Some(runner) => there(task, &runner, &args),
         None => {
             let binary = machines::binary();
             let error = Command::new(&binary).args(args).exec();
@@ -66,12 +71,12 @@ pub(super) fn by_bottle_runner(command: &str, mut args: Vec<String>) -> ExitCode
 /// bottle-runner's `args` on runner `name`. This process is replaced only by one that's attached
 /// wholly, a terminal and all (`exec -t`, and `shell`). Any other is waited for, to tell ssh's failure
 /// from bottle-runner's.
-fn there(name: &str, args: &[String]) -> Result<ExitCode, String> {
+fn there(task: &Task, name: &str, args: &[String]) -> Result<ExitCode, String> {
     let said = |e: std::io::Error| e.to_string();
     let first = args.iter().find(|a| *a != "vm");
     let attached = first.is_some_and(|a| a == "shell")
         || (first.is_some_and(|a| a == "exec") && args.iter().any(|a| a == "-t"));
-    let mut command = runner::command(name, None, args, attached).map_err(said)?;
+    let mut command = runner::command(task, name, None, args, attached).map_err(said)?;
     if attached {
         return Err(command.exec().to_string());
     }
@@ -91,6 +96,6 @@ fn there(name: &str, args: &[String]) -> Result<ExitCode, String> {
     });
     let status = child.wait().map_err(said)?;
     let last = telling.join().unwrap_or_default().join("\n");
-    runner::reached(name, status.code(), &last).map_err(said)?;
+    runner::reached(task, name, status.code(), &last).map_err(said)?;
     Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
 }

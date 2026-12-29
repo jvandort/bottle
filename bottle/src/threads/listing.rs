@@ -62,7 +62,7 @@ pub fn listed(engine: &Engine, repo: &Repo) -> Result<Vec<Listed>, String> {
         .flat_map(|(own, sidecar)| own.iter().chain(sidecar))
         .map(|d| d.runner.clone())
         .collect();
-    let there = span("disks", || disks::used_on(&on));
+    let there = span("disks", || disks::used_on(engine.task(), &on));
     let each = threads.iter().zip(&held).map(|(thread, (own, sidecars))| {
         let row = &states[&thread.name];
         let bottle = row.status.bottle.as_ref();

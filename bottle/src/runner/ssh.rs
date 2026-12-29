@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::{env, fs, io};
 
+use crate::task::Task;
+
 use super::SAYS;
 
 use super::dist::{dist_for, sums};
@@ -17,6 +19,8 @@ use super::{
 /// A runner, as this machine reaches it.
 #[derive(Debug, Clone)]
 pub(super) struct Runner {
+    /// What it's reached for.
+    pub(super) task: Task,
     pub(super) name: String,
     pub(super) destination: String,
     /// How long to wait for it to answer at all, in seconds.
@@ -24,8 +28,13 @@ pub(super) struct Runner {
 }
 
 impl Runner {
-    pub(super) fn new(name: impl Into<String>, destination: impl Into<String>) -> Runner {
+    pub(super) fn new(
+        task: &Task,
+        name: impl Into<String>,
+        destination: impl Into<String>,
+    ) -> Runner {
         Runner {
+            task: task.clone(),
             name: name.into(),
             destination: destination.into(),
             connect_timeout: CONNECT_TIMEOUT,
@@ -34,11 +43,11 @@ impl Runner {
 
     /// Runner `name`, as added; refused if there's none. One detached is attached again, if it
     /// answers; refused if it doesn't.
-    pub(super) fn named(name: &str) -> io::Result<Runner> {
+    pub(super) fn named(task: &Task, name: &str) -> io::Result<Runner> {
         let entry = registered()?
             .remove(name)
             .ok_or_else(|| other(format!("no runner named {name}")))?;
-        let runner = Runner::new(name, entry.ssh.clone());
+        let runner = Runner::new(task, name, entry.ssh.clone());
         if entry.detached() {
             runner.found().map_err(|e| {
                 other(format!(
@@ -63,7 +72,11 @@ impl Runner {
                 )));
             }
             mark(name, None)?;
-            eprintln!("bottle: runner {name} is back, and attached again");
+            crate::task::say!(
+                task,
+                "runner",
+                "bottle: runner {name} is back, and attached again"
+            );
         }
         Ok(runner)
     }
@@ -290,13 +303,17 @@ impl Runner {
         };
         let mut sent = Vec::new();
         if changed.is_empty() {
-            eprintln!(
+            crate::task::say!(
+                self.task,
+                "runner",
                 "bottle: removing {} from runner {}...",
                 names(&gone),
                 self.name
             );
         } else {
-            eprintln!(
+            crate::task::say!(
+                self.task,
+                "runner",
                 "bottle: copying {} to runner {}...",
                 names(&changed),
                 self.name

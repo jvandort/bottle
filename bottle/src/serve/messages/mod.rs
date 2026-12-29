@@ -62,6 +62,7 @@ impl Messages {
             }
         };
         match peers::send(
+            &crate::serve::task(),
             caller.bound,
             &caller.bottle.bind,
             &message.to,

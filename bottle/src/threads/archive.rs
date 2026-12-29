@@ -15,6 +15,7 @@ use crate::engine::Engine;
 use crate::git::{git, succeeds};
 use crate::lanes::Lane;
 use crate::repos::Repo;
+use crate::task::Task;
 
 use super::checkouts::lanes;
 use super::lifecycle::now;
@@ -24,7 +25,7 @@ use super::{lock, recorded, save};
 
 /// Archive the thread, which must have no bottle.
 pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
-    let (_held, thread) = &lock::take(repo, thread, "archived")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "archived")?;
     put_away(engine, repo, thread)
 }
 
@@ -99,7 +100,7 @@ fn put_away(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, Str
 
 /// Unarchive the thread of the name: its remote back, and the upstreams of your branches that
 /// tracked it, those still there.
-pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
+pub fn unarchive(task: &Task, repo: &Repo, name: &str) -> Result<Thread, String> {
     let none = || {
         format!(
             "no archived thread named {} in {}",
@@ -110,7 +111,7 @@ pub fn unarchive(repo: &Repo, name: &str) -> Result<Thread, String> {
     let thread = recorded(repo, name)
         .filter(|t| t.archived.is_some())
         .ok_or_else(none)?;
-    let (_held, thread) = lock::take(repo, &thread, "unarchived")?;
+    let (_held, thread) = lock::take(task, repo, &thread, "unarchived")?;
     let archived = thread.archived.clone().ok_or_else(none)?;
     for (n, (path, lane)) in lanes(repo, &thread).into_iter().enumerate() {
         let tracked = match n {

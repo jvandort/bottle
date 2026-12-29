@@ -8,10 +8,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::addresses;
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::progress::step;
 use crate::repos::Repo;
 use crate::snapshots;
 use crate::store::{self, Content};
+use crate::task::Task;
 
 use super::checkouts::{
     Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, say_gone, working,
@@ -58,17 +58,15 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
         interrupt(engine, repo, thread)?;
     }
     // Not held while its agent gets ready, which can take a while: so it's as it is now from here.
-    let (_held, thread) = &lock::take(repo, thread, "paused")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "paused")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     ready(engine, repo, thread)?;
     stop_sessions(engine, thread)?;
     take(engine, repo, thread, Take::Whole)?;
     // Snapshotted: the pause is made, and what's left of it is done, interrupted or not.
-    crate::interrupt::shielded(|| -> Result<(), String> {
-        engine.delete(&thread.bottle)?;
-        delete_sidecar(engine, thread)?;
-        Ok(())
-    })?;
+    let undoing = engine.undoing();
+    undoing.delete(&thread.bottle)?;
+    delete_sidecar(&undoing, thread)?;
     crate::log::log!("threads", "{}: paused", thread.name);
     Ok(())
 }
@@ -89,7 +87,7 @@ fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
         ));
     }
     if state != State::Running {
-        say_gone(repo, thread);
+        say_gone(engine.task(), repo, thread);
         engine.start(&thread.bottle)?;
     }
     Ok(())
@@ -98,7 +96,7 @@ fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
 /// Pause every thread running on runner `name`, of every repo bottle knows and the broker's, each
 /// asking its agent first, all at once: their names. One that fails is said, and fails the whole,
 /// once all are done.
-pub fn pause_on(name: &str) -> Result<Vec<String>, String> {
+pub fn pause_on(task: &Task, name: &str) -> Result<Vec<String>, String> {
     let there = crate::bottles::on(name)?;
     let mut running = Vec::new();
     for repo in crate::repos::known()
@@ -109,7 +107,7 @@ pub fn pause_on(name: &str) -> Result<Vec<String>, String> {
             .into_iter()
             .filter(|t| there.contains(&t.bottle))
             .collect();
-        let states = super::states(&Engine::default(), &repo, &on)?;
+        let states = super::states(&Engine::new(task.clone()), &repo, &on)?;
         running.extend(
             on.into_iter()
                 .filter(|t| states[&t.name].status.state == State::Running)
@@ -122,7 +120,7 @@ pub fn pause_on(name: &str) -> Result<Vec<String>, String> {
             .map(|(repo, thread)| {
                 scope.spawn(move || {
                     // An engine of its own: one keeps what it learns in cells, for one thread.
-                    let engine = Engine::default();
+                    let engine = Engine::new(task.clone());
                     pause(&engine, repo, thread, true)
                         .map(|()| thread.name.clone())
                         .map_err(|e| format!("couldn't pause thread {}: {e}", thread.name))
@@ -402,21 +400,23 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
         } else {
             format!("its channel didn't take the message: exit {}", sent.code)
         };
-        crate::log::say!(
+        crate::task::say!(
+            engine.task(),
             "threads",
             "bottle: {}'s agent wasn't asked to get ready ({because}): snapshotting it as it is",
             thread.name
         );
         return Ok(());
     }
-    crate::log::say!(
+    crate::task::say!(
+        engine.task(),
         "threads",
         "Asked {}'s agent to get ready for the snapshot; waiting for it to reply (Ctrl-C stops \
          the pause; `bottle pause --force` doesn't ask)...",
         thread.name
     );
     loop {
-        crate::interrupt::check()?;
+        engine.task().check()?;
         let Some(answer) = listening.next(Duration::from_millis(200))? else {
             continue;
         };
@@ -425,10 +425,16 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
             .trim_matches('`')
             .eq_ignore_ascii_case("snapshot");
         if ready {
-            crate::log::say!("threads", "{}'s agent is ready.", thread.name);
+            crate::task::say!(
+                engine.task(),
+                "threads",
+                "{}'s agent is ready.",
+                thread.name
+            );
             return Ok(());
         }
-        crate::log::say!(
+        crate::task::say!(
+            engine.task(),
             "threads",
             "{}'s agent says: {}\n(still waiting for `snapshot`)",
             thread.name,
@@ -449,7 +455,8 @@ pub(super) fn resume(
 ) -> Result<(), String> {
     for one in gone(repo, thread) {
         if force {
-            crate::log::say!(
+            crate::task::say!(
+                engine.task(),
                 "threads",
                 "bottle: {}'s {} is left out, as its repo, {}, isn't there. What the snapshot has of \
                  it is kept, and is back once the repo is, when the thread is next paused and resumed",
@@ -473,7 +480,7 @@ pub(super) fn resume(
         ));
     }
     // Saved before the bottle's made: having a repo that no snapshot has yet is nothing to undo.
-    let has = with_others(repo, thread, false)?;
+    let has = with_others(engine.task(), repo, thread, false)?;
     if has != *thread {
         save(repo, &has, Vec::new())?;
     }
@@ -497,7 +504,7 @@ pub(super) fn resume(
         {
             let (path, archive) = (&checkout.path, slot.join(&checkout.archive));
             if restored.contains(path) {
-                step(&format!("Restoring {path}"), || {
+                engine.task().step(&format!("Restoring {path}"), || {
                     engine.run_from_file(
                         &thread.bottle,
                         &sh(snapshots::workspace_in(path)),
@@ -528,23 +535,29 @@ pub(super) fn resume(
                 script = format!("{script}\n{tracking}");
             }
             // Both in one step, shown: either may take a while in a big repo.
-            let rebuilt = step(&format!("Rebuilding {}", mount.path), || {
-                step(&format!("Pointing {} at its objects", mount.path), || {
-                    engine.run(&thread.bottle, &sh(script), None, true)
+            let rebuilt = engine
+                .task()
+                .step(&format!("Rebuilding {}", mount.path), || {
+                    engine
+                        .task()
+                        .step(&format!("Pointing {} at its objects", mount.path), || {
+                            engine.run(&thread.bottle, &sh(script), None, true)
+                        })?;
+                    // Then what the archive left to the index, from those objects.
+                    engine
+                        .task()
+                        .step(&format!("Rebuilding {}'s index", mount.path), || {
+                            engine.run(
+                                &thread.bottle,
+                                &sh(snapshots::rebuild(&mount.path)),
+                                None,
+                                true,
+                            )
+                        })
                 })?;
-                // Then what the archive left to the index, from those objects.
-                step(&format!("Rebuilding {}'s index", mount.path), || {
-                    engine.run(
-                        &thread.bottle,
-                        &sh(snapshots::rebuild(&mount.path)),
-                        None,
-                        true,
-                    )
-                })
-            })?;
             crate::timing::inside(&rebuilt.stdout);
         }
-        step("Restoring Claude's conversation", || {
+        engine.task().step("Restoring Claude's conversation", || {
             engine.run_from_file(
                 &thread.bottle,
                 &sh(snapshots::CLAUDE_IN),
@@ -554,10 +567,9 @@ pub(super) fn resume(
         Ok(())
     })();
     if let Err(e) = done {
-        crate::interrupt::shielded(|| {
-            let _ = engine.delete(&thread.bottle);
-            let _ = delete_sidecar(engine, thread);
-        });
+        let engine = engine.undoing();
+        let _ = engine.delete(&thread.bottle);
+        let _ = delete_sidecar(&engine, thread);
         return Err(e);
     }
     crate::log::log!("threads", "{}: resumed", thread.name);
@@ -574,7 +586,7 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
         return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
     }
     // Its disks, whatever its bottle's state.
-    let mut lost = super::disks::losses(repo, thread)?;
+    let mut lost = super::disks::losses(engine.task(), repo, thread)?;
     // One that isn't there keeps what was pushed to it: its lane can't be deleted either.
     for one in working(repo, thread).into_iter().filter(Working::is_there) {
         lost.extend(one.lane.unintegrated(&one.repo)?.into_iter().map(|branch| {
@@ -623,7 +635,7 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
             }
         }
         Err(e) => {
-            crate::interrupt::check()?;
+            engine.task().check()?;
             lost.push(format!(
                 "whatever is in the bottle, which couldn't be asked what it has ({e})"
             ));

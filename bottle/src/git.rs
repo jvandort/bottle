@@ -1,8 +1,12 @@
 //! Running git, as bottle does: in a repo, its stdout stripped, its failure saying what git said.
+//!
+//! It has no Task (task.rs): nearly all of it is over in milliseconds, so there's nothing to tell of
+//! or to stop. One that a Ctrl-C ended, as the terminal sends it to git too, is "interrupted".
 
 use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// git `args` (in `repo`, if given), and its stripped stdout; its failure as bottle says it: `git
 /// ARGS: what git said`.
@@ -49,9 +53,6 @@ fn as_listed(key: &str) -> String {
 /// Whether git `args` (in `repo`) succeeds; what it says is dropped.
 pub fn succeeds(args: &[&str], repo: Option<&Path>) -> bool {
     let mut git = command(args, repo);
-    if crate::interrupt::guard(&mut git).is_err() {
-        return false;
-    }
     let line = crate::timing::line(std::iter::once(git.get_program()).chain(git.get_args()));
     crate::timing::timed(
         || line,
@@ -69,12 +70,11 @@ pub fn succeeds(args: &[&str], repo: Option<&Path>) -> bool {
 /// said, alone.
 pub fn bottle_git(args: &[&str], repo: Option<&Path>) -> Result<String, String> {
     let mut git = command(args, repo);
-    crate::interrupt::guard(&mut git)?;
     let line = crate::timing::line(std::iter::once(git.get_program()).chain(git.get_args()));
     let output = crate::timing::timed(|| line, || git.stdin(Stdio::null()).output())
         .map_err(|e| format!("git: {e}"))?;
     if !output.status.success() {
-        crate::interrupt::check()?;
+        interrupted(output.status)?;
         let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if said.is_empty() {
             let mut line = vec!["git".to_string()];
@@ -88,6 +88,14 @@ pub fn bottle_git(args: &[&str], repo: Option<&Path>) -> Result<String, String> 
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Refused, if what exited with `status` was ended by a Ctrl-C.
+fn interrupted(status: ExitStatus) -> Result<(), String> {
+    if status.signal() == Some(signal_hook::consts::SIGINT) {
+        return Err(crate::task::INTERRUPTED.into());
+    }
+    Ok(())
 }
 
 fn command(args: &[&str], repo: Option<&Path>) -> Command {
@@ -106,7 +114,6 @@ fn run(
     check: bool,
 ) -> Result<String, String> {
     let mut git = command(args, repo);
-    crate::interrupt::guard(&mut git)?;
     let mut child = git
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -134,7 +141,7 @@ fn run(
     )
     .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if check && !output.status.success() {
-        crate::interrupt::check()?;
+        interrupted(output.status)?;
         let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let why = if said.is_empty() {
             format!("exit {}", output.status.code().unwrap_or(-1))

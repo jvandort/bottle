@@ -19,7 +19,6 @@ use syn::visit::{self, Visit};
 /// together. Any other cycle fails, and so does one of these that grows, shrinks or goes, so this
 /// list only changes on purpose.
 const KNOWN: &[(&str, &[&str])] = &[
-    ("bottle", &["log", "progress", "timing"]),
     (
         "bottle",
         &["features::load", "features::repo", "features::resolve"],

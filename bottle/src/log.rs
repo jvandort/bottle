@@ -3,7 +3,7 @@
 //!
 //! bottle serve writes its records on stderr, which whoever starts it points at serve.log. A command
 //! writes its own in bottle.log (to_file): what it was asked, what it made, started, stopped, rolled
-//! back and deleted, what it warned of (said on stderr too: warn), and how it ended, and how long it
+//! back and deleted, what it told whoever asked (task.rs), and how it ended, and how long it
 //! took. Only their owner can read the logs, or list the home they're in: they name the hosts the
 //! bottles reached, and the home their repos.
 
@@ -79,12 +79,6 @@ pub fn to_file(name: &str) {
     }
 }
 
-/// `message`, said on stderr as it is, and recorded from `name`.
-pub fn warn(name: &str, message: &str) {
-    crate::progress::say(message);
-    write(name, message);
-}
-
 /// "2026-11-14 09:15:02.123Z": now, UTC.
 fn now() -> String {
     let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
@@ -124,11 +118,3 @@ macro_rules! log {
     };
 }
 pub(crate) use log;
-
-/// `say!("bottles", "{} is ready", name)`: said on stderr, and recorded, as warn has it.
-macro_rules! say {
-    ($name:expr, $($arg:tt)*) => {
-        $crate::log::warn($name, &format!($($arg)*))
-    };
-}
-pub(crate) use say;

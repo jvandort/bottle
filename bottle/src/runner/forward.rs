@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
+use crate::task::{Task, say};
+
 use super::ssh::Runner;
 use super::{MOST_BACKOFF, other};
 
@@ -22,12 +24,13 @@ const UP: &str = "bottle: forwarded";
 /// each time they're there (Ok), and each time they aren't, and why. It ends, too, if the runner
 /// wouldn't have the key, or its use was refused here: trying again would only ask again.
 pub fn forward_until(
+    task: &Task,
     name: &str,
     forwards: &[String],
     gone: &dyn Fn() -> bool,
     now: &dyn Fn(Result<(), String>),
 ) -> io::Result<()> {
-    let runner = Runner::named(name)?;
+    let runner = Runner::named(task, name)?;
     let pairs: Vec<(&str, &str)> = forwards
         .iter()
         .map(|f| {
@@ -43,11 +46,15 @@ pub fn forward_until(
             Ok(Some(why)) => why,
             Err(e) => e.to_string(),
         };
-        eprintln!("bottle: forward to {name} dropped: {why}");
+        say!(task, "runner", "forward to {name} dropped: {why}");
         let denied = why.contains("Permission denied");
         now(Err(why));
         if denied {
-            eprintln!("bottle: not forwarding to {name} until it's next asked for");
+            say!(
+                task,
+                "runner",
+                "not forwarding to {name} until it's next asked for"
+            );
             return Ok(());
         }
         // One that held a while starts over: a drop isn't a failure to connect.
@@ -137,7 +144,7 @@ pub(super) fn connect(
     loop {
         if !up && said_up.load(Ordering::Relaxed) {
             up = true;
-            eprintln!("bottle: forwarding to {}", runner.name);
+            say!(runner.task, "runner", "forwarding to {}", runner.name);
             now(Ok(()));
         }
         if let Some(status) = child.try_wait()? {

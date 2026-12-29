@@ -6,6 +6,8 @@ use std::os::unix::process::CommandExt;
 
 use clap::ArgMatches;
 
+use crate::engine::Engine;
+use crate::task::Task;
 use crate::threads::{Clearing, Did, Left};
 use crate::units::ago;
 use crate::{FAILED, bottles, runner, runners, threads};
@@ -13,7 +15,8 @@ use crate::{FAILED, bottles, runner, runners, threads};
 use super::output::table;
 use super::{Outcome, arg, args, flag, prompt};
 
-pub(super) fn main(matches: &ArgMatches) -> Outcome {
+pub(super) fn main(engine: &Engine, matches: &ArgMatches) -> Outcome {
+    let task = engine.task();
     let (command, matches) = matches.subcommand().unwrap();
     if command == "ls" {
         ls(flag(matches, "json"))?;
@@ -21,16 +24,18 @@ pub(super) fn main(matches: &ArgMatches) -> Outcome {
     }
     let name = arg(matches, "runner").unwrap();
     match command {
-        "add" => runner::add(name, arg(matches, "ssh").unwrap()).map_err(|e| e.to_string())?,
+        "add" => {
+            runner::add(task, name, arg(matches, "ssh").unwrap()).map_err(|e| e.to_string())?
+        }
         "rm" => rm(name)?,
-        "check" => check(name, flag(matches, "json"))?,
+        "check" => check(task, name, flag(matches, "json"))?,
         "detach" if flag(matches, "offline") => detach_offline(name)?,
-        "detach" => detach(name)?,
-        "attach" => attach(name)?,
-        "home" => println!("{}", runners::home(name)?),
+        "detach" => detach(task, name)?,
+        "attach" => attach(task, name)?,
+        "home" => println!("{}", runners::home(task, name)?),
         _ => {
             // ssh's, from here: it fails as ssh does.
-            let error = match runner::ssh_command(name, &args(matches, "command")) {
+            let error = match runner::ssh_command(task, name, &args(matches, "command")) {
                 Ok(mut ssh) => format!("ssh: {}", ssh.exec()),
                 Err(e) => e.to_string(),
             };
@@ -92,8 +97,8 @@ fn rm(name: &str) -> Result<(), String> {
     runner::remove(name).map_err(|e| e.to_string())
 }
 
-fn check(target: &str, json: bool) -> Result<(), String> {
-    let found = runner::check(target).map_err(|e| e.to_string())?;
+fn check(task: &Task, target: &str, json: bool) -> Result<(), String> {
+    let found = runner::check(task, target).map_err(|e| e.to_string())?;
     if json {
         println!(
             "{}",
@@ -128,8 +133,8 @@ fn detach_offline(name: &str) -> Result<(), String> {
 
 /// Detached, once nothing runs there: the threads there paused, and its other machines stopped, if
 /// you agree.
-fn detach(name: &str) -> Result<(), String> {
-    let Some(detaching) = threads::detaching(name)? else {
+fn detach(task: &Task, name: &str) -> Result<(), String> {
+    let Some(detaching) = threads::detaching(task, name)? else {
         detached_already(name);
         return Ok(());
     };
@@ -146,7 +151,7 @@ fn detach(name: &str) -> Result<(), String> {
             ));
         }
     }
-    detaching.detach(&mut |did| match did {
+    detaching.detach(task, &mut |did| match did {
         Did::Paused(thread) => println!("Paused thread {thread}"),
         Did::Stopped(machine) => println!("Stopped {machine}"),
     })?;
@@ -155,8 +160,8 @@ fn detach(name: &str) -> Result<(), String> {
 }
 
 /// Attached again, once it answers, and what was left there deleted.
-fn attach(name: &str) -> Result<(), String> {
-    let stopped = threads::attach_runner(name, &mut Asking { runner: name })?;
+fn attach(task: &Task, name: &str) -> Result<(), String> {
+    let stopped = threads::attach_runner(task, name, &mut Asking { runner: name })?;
     println!("Runner {name} attached");
     if !stopped.is_empty() {
         println!(

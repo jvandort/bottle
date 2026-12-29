@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::control::{Bind, Reply, Request};
+use crate::task::Task;
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// macOS caps Unix socket paths at 104 bytes.
@@ -75,7 +76,7 @@ pub fn code_hash() -> String {
 }
 
 /// What bottle serve is to answer as it starts: every bottle there is to answer.
-pub type Restore = fn() -> Result<Vec<Bind>, String>;
+pub type Restore = fn(&Task) -> Result<Vec<Bind>, String>;
 
 /// bottle serve, as a command talks to it: whether the command has seen it running this program
 /// (asked once a command, see ensure_current), and what a bottle serve it starts is to answer first
@@ -83,13 +84,15 @@ pub type Restore = fn() -> Result<Vec<Bind>, String>;
 /// `bottle serve start`.
 pub struct Serve {
     current: Cell<bool>,
+    task: Task,
     restore: Restore,
 }
 
 impl Serve {
-    pub fn new(restore: Restore) -> Serve {
+    pub fn new(task: &Task, restore: Restore) -> Serve {
         Serve {
             current: Cell::new(false),
+            task: task.clone(),
             restore,
         }
     }
@@ -133,17 +136,26 @@ impl Serve {
         }
     }
 
+    /// The same, for what undoes what it was for.
+    pub fn undoing(&self) -> Serve {
+        Serve {
+            current: self.current.clone(),
+            task: self.task.undoing(),
+            restore: self.restore,
+        }
+    }
+
     /// Start bottle serve in the background. False if it was already running this program.
     pub fn start(&self) -> Result<bool, String> {
         match send(&Request::Ping, DEFAULT_TIMEOUT) {
             Err(Failure::NotRunning) => {
-                start_daemon(self.restore)?;
+                start_daemon(&self.task, self.restore)?;
                 Ok(true)
             }
             // On its way out: this one starts once it's gone.
             Err(Failure::Closed) => {
                 wait_gone();
-                start_daemon(self.restore)?;
+                start_daemon(&self.task, self.restore)?;
                 Ok(true)
             }
             Err(Failure::Other(e)) => Err(e),
@@ -236,7 +248,8 @@ impl Serve {
         if reply.code.as_deref() == Some(code_hash().as_str()) {
             return Ok(false);
         }
-        crate::log::say!(
+        crate::task::say!(
+            self.task,
             "daemon",
             "bottle: bottle serve was running other code; restarting it"
         );
@@ -249,7 +262,7 @@ impl Serve {
     pub fn restart(&self, if_running: bool) -> Result<bool, String> {
         let was = stop()?;
         if was || !if_running {
-            start_daemon(self.restore)?;
+            start_daemon(&self.task, self.restore)?;
             self.current.set(true);
         }
         Ok(was)
@@ -283,7 +296,7 @@ impl Serve {
         let reply = match send(message, DEFAULT_TIMEOUT) {
             Err(Failure::NotRunning) if !start => return Ok(Reply::ok()),
             Err(Failure::NotRunning) => {
-                start_daemon(self.restore)?;
+                start_daemon(&self.task, self.restore)?;
                 send(message, DEFAULT_TIMEOUT)
             }
             other => other,
@@ -350,8 +363,8 @@ fn send(message: &Request, timeout: Duration) -> Result<Reply, Failure> {
 /// (restore): in a session of its own and in /, for one that outlives this command (a
 /// machine's directory may be deleted while it runs, and then every git it runs fails), its output
 /// in its log; else here.
-fn launch(restore: Restore, background: bool) -> Result<Child, String> {
-    let restore: Vec<Request> = restore()?
+fn launch(task: &Task, restore: Restore, background: bool) -> Result<Child, String> {
+    let restore: Vec<Request> = restore(task)?
         .into_iter()
         .map(|bind| Request::Bind(Box::new(bind)))
         .collect();
@@ -393,9 +406,9 @@ fn launch(restore: Restore, background: bool) -> Result<Child, String> {
     Ok(child)
 }
 
-fn start_daemon(restore: Restore) -> Result<(), String> {
+fn start_daemon(task: &Task, restore: Restore) -> Result<(), String> {
     crate::log::log!("daemon", "starting bottle serve");
-    launch(restore, true)?;
+    launch(task, restore, true)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         match send(&Request::Ping, DEFAULT_TIMEOUT) {
@@ -410,8 +423,10 @@ fn start_daemon(restore: Restore) -> Result<(), String> {
 }
 
 /// bottle serve, in this process's place: `bottle serve start --foreground`.
-pub fn run(restore: Restore) -> Result<i32, String> {
-    let status = launch(restore, false)?.wait().map_err(|e| e.to_string())?;
+pub fn run(task: &Task, restore: Restore) -> Result<i32, String> {
+    let status = launch(task, restore, false)?
+        .wait()
+        .map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
 }
 

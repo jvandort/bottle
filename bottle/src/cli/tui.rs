@@ -2543,10 +2543,10 @@ fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
     let done = threads::load(repo, thread).and_then(|t| {
         let state = threads::state_of(engine, repo, &t)?;
         if state == crate::bottles::State::Running {
-            crate::log::say!("threads", "Pausing thread {thread}...");
+            crate::task::say!(engine.task(), "threads", "Pausing thread {thread}...");
             threads::pause(engine, repo, &t, true).map(|()| format!("Paused {thread}"))
         } else {
-            crate::log::say!("threads", "Resuming thread {thread}...");
+            crate::task::say!(engine.task(), "threads", "Resuming thread {thread}...");
             threads::start(engine, repo, &t, false).map(|_| format!("Resumed {thread}"))
         }
     });
@@ -2556,7 +2556,7 @@ fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
 /// Stop the thread, its disk kept, as `bottle stop` does: `P` resumes it.
 fn stop_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
     println!();
-    crate::log::say!("threads", "Stopping thread {thread}...");
+    crate::task::say!(engine.task(), "threads", "Stopping thread {thread}...");
     threads::load(repo, thread)
         .and_then(|t| threads::stop(engine, repo, &t))
         .map_or_else(shown, |_| format!("Stopped {thread}"))
@@ -2752,12 +2752,14 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                         .map_err(failed)?,
                     Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
                 },
-                Action::Unarchive(repo, thread) => match threads::unarchive(&repo, &thread) {
-                    Ok(t) => {
-                        format!("Unarchived {thread}{}", threads::unchanged(&repo, &t))
+                Action::Unarchive(repo, thread) => {
+                    match threads::unarchive(engine.task(), &repo, &thread) {
+                        Ok(t) => {
+                            format!("Unarchived {thread}{}", threads::unchanged(&repo, &t))
+                        }
+                        Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
                     }
-                    Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
-                },
+                }
                 Action::Pause(repo, thread) => {
                     outside(&mut screen, || pause_or_resume(engine, &repo, &thread))
                         .map_err(failed)?

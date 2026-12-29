@@ -26,7 +26,8 @@ use serde::Serialize;
 use crate::addresses;
 use crate::control::Bind;
 use crate::log::log;
-use crate::machines::{self, Cli, Exec, LOCAL};
+use crate::machines::{self, Cli, Exec};
+use crate::task::Task;
 
 /// How long a message waits for its bottle's session to take it, and how much longer the exec that
 /// waits is given.
@@ -81,11 +82,13 @@ impl fmt::Display for Undelivered {
 
 /// What runs `argv` in `bottle`'s machine as `user`, its stdin attached. Only if it's running: what
 /// one bottle asks of another is no reason to start it.
-fn exec_command(bottle: &Bind, argv: &[String], user: &str) -> Result<Command, String> {
-    let cli = match bottle.runner.as_str() {
-        LOCAL => Cli::Local,
-        runner => Cli::runner(runner),
-    };
+fn exec_command(
+    task: &Task,
+    bottle: &Bind,
+    argv: &[String],
+    user: &str,
+) -> Result<Command, String> {
+    let cli = Cli::on(&bottle.runner, task);
     let how = Exec {
         user: Some(user),
         if_running: true,
@@ -96,7 +99,13 @@ fn exec_command(bottle: &Bind, argv: &[String], user: &str) -> Result<Command, S
 
 /// Hands `text` from `sender` to the bottle `to` reaches, as an event from `sender` (its address,
 /// issued to the recipient, so it can answer): returns once the recipient's session has taken it.
-pub fn send(bound: &dyn Bound, sender: &Bind, to: &str, text: &str) -> Result<(), Undelivered> {
+pub fn send(
+    task: &Task,
+    bound: &dyn Bound,
+    sender: &Bind,
+    to: &str,
+    text: &str,
+) -> Result<(), Undelivered> {
     let named = if addresses::is_one(to) {
         addresses::target(to, &sender.bottle)
     } else {
@@ -130,7 +139,7 @@ pub fn send(bound: &dyn Bound, sender: &Bind, to: &str, text: &str) -> Result<()
         addresses::address(&sender.bottle, &recipient.bottle).map_err(|e| failed(e.to_string()))?;
     let send = addresses::send(&reply_to, DELIVERY_TIMEOUT);
     let mut command =
-        exec_command(&recipient, &send, "genie").map_err(|e| failed(e.to_string()))?;
+        exec_command(task, &recipient, &send, "genie").map_err(|e| failed(e.to_string()))?;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -206,9 +215,14 @@ pub enum NoSsh {
 
 /// What runs sshd, a connection's on its stdin and stdout, in the bottle `bottle` was granted ssh to
 /// at `address`, wherever it runs.
-pub fn sshd(bound: &dyn Bound, bottle: &Bind, address: &str) -> Result<Command, NoSsh> {
+pub fn sshd(
+    task: &Task,
+    bound: &dyn Bound,
+    bottle: &Bind,
+    address: &str,
+) -> Result<Command, NoSsh> {
     let there = granted(bound, bottle, address).map_err(NoSsh::Refused)?;
-    exec_command(&there, &["sh", "-c", SSHD].map(String::from), "root").map_err(NoSsh::Failed)
+    exec_command(task, &there, &["sh", "-c", SSHD].map(String::from), "root").map_err(NoSsh::Failed)
 }
 
 /// A running bottle, as another that may list them sees it.
@@ -240,6 +254,8 @@ pub fn others(bound: &dyn Bound, bottle: &Bind) -> Option<Vec<Peer>> {
 mod tests {
     use super::*;
     use crate::control::Grant;
+    use crate::machines::LOCAL;
+    use crate::task::tests::unwatched;
 
     /// Bottles bound: none; and who's listening for the snapshot address, the answers it's heard.
     struct Nobody(Option<std::cell::RefCell<Vec<(String, String)>>>);
@@ -282,13 +298,13 @@ mod tests {
         let (foo, bar) = (bottle("app-foo"), bottle("app-bar"));
         let to_foo = addresses::address(addresses::SNAPSHOT, "app-foo").unwrap();
         // No one listening: refused.
-        let refused = send(&Nobody(None), &foo, &to_foo, "snapshot").unwrap_err();
+        let refused = send(&unwatched(), &Nobody(None), &foo, &to_foo, "snapshot").unwrap_err();
         assert!(matches!(refused, Undelivered::NotAsking(_)), "{refused}");
         let listening = Nobody(Some(Default::default()));
         // Another bottle can't answer by it: it isn't its address.
-        let refused = send(&listening, &bar, &to_foo, "snapshot").unwrap_err();
+        let refused = send(&unwatched(), &listening, &bar, &to_foo, "snapshot").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
-        send(&listening, &foo, &to_foo, "snapshot").unwrap();
+        send(&unwatched(), &listening, &foo, &to_foo, "snapshot").unwrap();
         assert_eq!(
             *listening.0.unwrap().borrow(),
             [("app-foo".to_string(), "snapshot".to_string())]
@@ -315,12 +331,12 @@ mod tests {
         let _home = crate::tempdir::isolated();
         let mut foo = bottle("app-foo");
         let these = These(vec![Arc::new(bottle("app-bar"))]);
-        let refused = send(&these, &foo, "app-bar", "hello").unwrap_err();
+        let refused = send(&unwatched(), &these, &foo, "app-bar", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
         foo.permissions = vec!["message-any".into()];
-        let refused = send(&these, &foo, "app-gone", "hello").unwrap_err();
+        let refused = send(&unwatched(), &these, &foo, "app-gone", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
-        let refused = send(&these, &foo, "app-foo", "hello").unwrap_err();
+        let refused = send(&unwatched(), &these, &foo, "app-foo", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::ToItself), "{refused}");
     }
 

@@ -5,10 +5,10 @@ use crate::runners::{self, Runner};
 use bottle_formats::listing;
 
 use crate::machines::Exec;
-use crate::progress::step;
 use crate::services::{self, HOST_ADDRESS, Network};
 use crate::shell::quote as q;
 use crate::specs::Spec;
+use crate::task::Task;
 use crate::{auth, builds, features, images};
 
 use super::bind::binding;
@@ -45,14 +45,15 @@ pub(super) fn sh(script: &str) -> Vec<String> {
 /// credentials read now. bottle-vm makes the machine's caching CA as it starts, for its policy's
 /// hosts, and gives it to the bottle to trust (the base image's entrypoint does).
 pub(super) fn start_machine(known: &Known, bottle: &Bottle) -> Result<(), String> {
-    step("Telling bottle serve of it", || {
-        known.serve.bind(binding(bottle)?)
+    known.task().step("Telling bottle serve of it", || {
+        known.serve.bind(binding(known.task(), bottle)?)
     })?;
-    step("Starting its machine", || {
-        runner_of(bottle)?.start(bottle.machine())
+    known.task().step("Starting its machine", || {
+        runner_of(known.task(), bottle)?.start(bottle.machine())
     })?;
-    if exec_setting_up(bottle, &sh(TRUSTING), USER).is_err() {
-        crate::log::say!(
+    if exec_setting_up(known.task(), bottle, &sh(TRUSTING), USER).is_err() {
+        crate::task::say!(
+            known.task(),
             "bottles",
             "bottle: {} doesn't trust its machine's CA yet, so HTTPS through its cache may fail \
              until it does",
@@ -112,7 +113,7 @@ pub(super) fn memory_mib(memory: Option<&str>) -> Result<u64, String> {
 
 /// Give the bottle the names of bottle serve's services, at the address whose flows its machine
 /// routes there by name, and the name of each bottle it may ssh to, at its address.
-pub(super) fn point_at_host(bottle: &Bottle) -> Result<(), String> {
+pub(super) fn point_at_host(task: &Task, bottle: &Bottle) -> Result<(), String> {
     let mut entries: Vec<String> = services::NAMES
         .iter()
         .map(|name| format!("{HOST_ADDRESS} {name}"))
@@ -132,7 +133,7 @@ pub(super) fn point_at_host(bottle: &Bottle) -> Result<(), String> {
             )
         })
         .collect();
-    exec_setting_up(bottle, &sh(&script.join("; ")), "root")
+    exec_setting_up(task, bottle, &sh(&script.join("; ")), "root")
         .map(|_| ())
         .map_err(|e| {
             format!(
@@ -144,7 +145,7 @@ pub(super) fn point_at_host(bottle: &Bottle) -> Result<(), String> {
 
 /// Point each of the bottle's repos' remotes where they are now (Mount::url): for one made when
 /// they were elsewhere.
-pub(super) fn point_remotes(bottle: &Bottle) -> Result<(), String> {
+pub(super) fn point_remotes(task: &Task, bottle: &Bottle) -> Result<(), String> {
     let script: Vec<String> = bottle
         .mounts
         .iter()
@@ -162,33 +163,37 @@ pub(super) fn point_remotes(bottle: &Bottle) -> Result<(), String> {
     if script.is_empty() {
         return Ok(());
     }
-    in_bottle(bottle, &sh(&script.join(" && ")))
+    in_bottle(task, bottle, &sh(&script.join(" && ")))
         .map(|_| ())
         .map_err(|e| format!("pointing {}'s remotes failed: {e}", bottle.name))
 }
 
 /// Run a command in the bottle's running machine and return its output.
 pub(super) fn exec(
+    task: &Task,
     bottle: &Bottle,
     argv: &[String],
     user: Option<&str>,
     input: Option<&str>,
 ) -> Result<String, String> {
-    runner_of(bottle)?.exec(bottle.machine(), argv, user, input)
+    runner_of(task, bottle)?.exec(bottle.machine(), argv, user, input)
 }
 
 /// As exec, for what sets the bottle up: at /, since its workdir is a checkout that's made only once
 /// it's set up (init_mounts), and a command can't start in a directory that isn't there.
 pub(super) fn exec_setting_up(
+    task: &Task,
     bottle: &Bottle,
     argv: &[String],
     user: &str,
 ) -> Result<String, String> {
-    runner_of(bottle)?.exec_at_root(bottle.machine(), argv, user)
+    runner_of(task, bottle)?.exec_at_root(bottle.machine(), argv, user)
 }
 
-pub(super) fn in_bottle(bottle: &Bottle, argv: &[String]) -> Result<String, String> {
-    Ok(exec(bottle, argv, Some(USER), None)?.trim().to_string())
+pub(super) fn in_bottle(task: &Task, bottle: &Bottle, argv: &[String]) -> Result<String, String> {
+    Ok(exec(task, bottle, argv, Some(USER), None)?
+        .trim()
+        .to_string())
 }
 
 pub fn start(known: &Known, name: &str) -> Result<Bottle, String> {
@@ -202,13 +207,13 @@ pub fn start(known: &Known, name: &str) -> Result<Bottle, String> {
 /// `bottle stop` had it let go of (its machine since started some other way).
 fn rebind(known: &Known, bottle: &mut Bottle) -> Result<(), String> {
     if bottle.stopped {
-        known.serve.bind(binding(bottle)?)?;
+        known.serve.bind(binding(known.task(), bottle)?)?;
         bottle.stopped = false;
         save(bottle, None)
     } else if bottle.runner == runners::LOCAL {
         known.serve.start().map(|_| ())
     } else {
-        known.serve.bind(binding(bottle)?)
+        known.serve.bind(binding(known.task(), bottle)?)
     }
 }
 
@@ -226,7 +231,7 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
             bottle.status
         ));
     }
-    let runner = runner_of(&bottle)?;
+    let runner = runner_of(known.task(), &bottle)?;
     let Some(state) = runner.state(bottle.machine())? else {
         return Err(format!(
             "{}'s machine is gone; delete its thread (`bottle delete`)",
@@ -250,9 +255,9 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
         if given {
             // What's set up in it for its policy, again; one made with this policy has all it needs
             // on its disk, as bottle-vm's start alone would find it.
-            verify_contract(&bottle)?;
-            point_at_host(&bottle)?;
-            point_remotes(&bottle)?;
+            verify_contract(known.task(), &bottle)?;
+            point_at_host(known.task(), &bottle)?;
+            point_remotes(known.task(), &bottle)?;
         }
     } else {
         rebind(known, &mut bottle)?;
@@ -272,13 +277,13 @@ pub(super) fn place(runner: &str) -> String {
 
 /// Give the stopped bottle what `spec` says of what a machine can be given once it's made: its memory,
 /// and whether it runs VMs of its own. The rest of its spec is its image's, or its disk's, and stays.
-pub fn refit(name: &str, spec: &Spec) -> Result<(), String> {
+pub fn refit(known: &Known, name: &str, spec: &Spec) -> Result<(), String> {
     let mut bottle = get(name)?;
     let same = |b: &Bottle| b.spec.memory == spec.memory && b.spec.nested == spec.nested;
     if same(&bottle) {
         return Ok(());
     }
-    let runner = runner_of(&bottle)?;
+    let runner = runner_of(known.task(), &bottle)?;
     if runner.state(bottle.machine())? == Some(listing::State::Running) {
         return Ok(());
     }
@@ -312,7 +317,7 @@ pub fn refit(name: &str, spec: &Spec) -> Result<(), String> {
 /// (Bottle::stopped). One stopped already is let go of all the same.
 pub fn stop(known: &Known, name: &str) -> Result<(), String> {
     let mut bottle = get(name)?;
-    let runner = runner_of(&bottle)?;
+    let runner = runner_of(known.task(), &bottle)?;
     bottle.stopped = true;
     save(&bottle, None)?;
     known.forget(name);
@@ -332,7 +337,7 @@ pub fn stop(known: &Known, name: &str) -> Result<(), String> {
         // It runs on, answered as before.
         bottle.stopped = false;
         save(&bottle, None)?;
-        known.serve.bind(binding(&bottle)?)?;
+        known.serve.bind(binding(known.task(), &bottle)?)?;
         return Err(format!("couldn't stop {name}: {e}"));
     }
     crate::log::log!("bottles", "{name}: stopped");
@@ -340,12 +345,13 @@ pub fn stop(known: &Known, name: &str) -> Result<(), String> {
 }
 
 /// Fail loudly unless the running bottle provides everything bottle relies on (CONTRACT).
-pub(super) fn verify_contract(bottle: &Bottle) -> Result<(), String> {
+pub(super) fn verify_contract(task: &Task, bottle: &Bottle) -> Result<(), String> {
     let checks: Vec<String> = CONTRACT
         .iter()
         .map(|(what, test)| format!("sh -c {} >/dev/null 2>&1 || echo {}", q(test), q(what)))
         .collect();
     let missing = exec_setting_up(
+        task,
         bottle,
         &sh(&format!("# bottle contract\n{}", checks.join("\n"))),
         USER,
@@ -379,7 +385,7 @@ pub fn exec_command(
         tty,
         ..Default::default()
     };
-    runner_of(&bottle)?.exec_command(bottle.machine(), argv, &how)
+    runner_of(known.task(), &bottle)?.exec_command(bottle.machine(), argv, &how)
 }
 
 /// Remove every part of the bottle that exists, then its record, and any images gone stale.
@@ -390,7 +396,7 @@ pub fn delete(known: &Known, name: &str) -> Result<(), String> {
     known.forget(name);
     let mut bottle = get(name)?;
     // The registry says the machine is the bottle's: a machine has no labels to ask.
-    let runner = runner_of(&bottle)?;
+    let runner = runner_of(known.task(), &bottle)?;
     let mut failures = Vec::new();
     if let Err(e) = known.serve.release(&bottle.name) {
         failures.push(format!("egress: {e}"));
@@ -399,7 +405,8 @@ pub fn delete(known: &Known, name: &str) -> Result<(), String> {
         failures.push(format!("machine: {e}"));
     }
     if !failures.is_empty() {
-        crate::log::say!(
+        crate::task::say!(
+            known.task(),
             "bottles",
             "{name}: deleting left parts behind: {}",
             failures.join("; ")
@@ -438,6 +445,6 @@ pub fn readopt(known: &Known, bottle: &Bottle, owner: &std::path::Path) -> Resul
     Ok(())
 }
 
-pub fn runner_of(bottle: &Bottle) -> Result<Runner, String> {
-    runners::get(&bottle.runner)
+pub fn runner_of(task: &Task, bottle: &Bottle) -> Result<Runner, String> {
+    runners::get(task, &bottle.runner)
 }

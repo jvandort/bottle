@@ -49,6 +49,8 @@
 
 use ssh::Runner;
 
+use crate::task::Task;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self};
@@ -260,14 +262,14 @@ fn other(message: impl Into<String>) -> io::Error {
 }
 
 /// Runner `name`'s user's home there, asked once and kept in its entry.
-pub fn home(name: &str) -> io::Result<String> {
+pub fn home(task: &Task, name: &str) -> io::Result<String> {
     let entry = registered()?
         .remove(name)
         .ok_or_else(|| other(format!("no runner named {name}")))?;
     if let Some(home) = entry.rest.get("home").and_then(|h| h.as_str()) {
         return Ok(home.to_string());
     }
-    let runner = Runner::named(name)?;
+    let runner = Runner::named(task, name)?;
     let output = runner.run(r#"printf %s "$HOME""#, None)?;
     let home = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.status.success() || !home.starts_with('/') {

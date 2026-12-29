@@ -11,18 +11,22 @@ use thread_commands::{
 };
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::ArgMatches;
 
 use crate::engine::Engine;
 use crate::repos::{self, Repo, Which};
+use crate::task::Task;
 use crate::threads::{self};
 
 mod admin;
 mod commands;
 mod configure;
+mod interrupt;
 mod output;
 mod picker;
+mod progress;
 mod prompt;
 mod replaced;
 mod runner;
@@ -38,6 +42,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
         Ok(matches) => matches,
         Err(e) => e.exit(),
     };
+    // Everything here is for whoever's at this terminal, and stops at their Ctrl-C.
+    let task = &Task::new(Arc::new(progress::Terminal::default()), interrupt::flag());
     // bottle-runner's, as they are: nothing of bottle's runs first.
     if let Some((command @ ("vm" | "disk"), sub)) = matches.subcommand() {
         let args = sub
@@ -45,11 +51,11 @@ pub fn main(args: Vec<String>) -> ExitCode {
             .map(|a| a.cloned().collect())
             .unwrap_or_default();
         // `bottle vm` is bottle-runner's `vm`, and `bottle disk` its `disk`.
-        return replaced::by_bottle_runner(command, args);
+        return replaced::by_bottle_runner(task, command, args);
     }
     // Not a runner's commands: Ctrl-C ends one where it is.
     if matches.subcommand_name() != Some("runner") {
-        crate::interrupt::install();
+        interrupt::install();
     }
     crate::log::to_file("bottle");
     crate::log::write("command", &asked);
@@ -58,7 +64,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     }
     let began = std::time::Instant::now();
     // What folio kept, moved to bottle's home, before bottle reads any of it.
-    if let Err(e) = crate::from_folio::ensure() {
+    if let Err(e) = crate::from_folio::ensure(task) {
         crate::log::write("command", &format!("failed moving folio's home: {e}"));
         eprintln!("bottle: error: {e}");
         return ExitCode::from(crate::FAILED);
@@ -72,7 +78,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
     // No command is the TUI.
     let (name, sub) = matches.subcommand().unwrap_or(("", &matches));
     // What this command learns of bottles, kept while it runs.
-    let engine = &Engine::default();
+    let engine = &Engine::new(task.clone());
     let outcome = match name {
         "" => tui::main(engine),
         "new" => new(engine, sub),
@@ -85,7 +91,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "start" => start_command(engine, sub),
         "rename" => rename(engine, sub),
         "archive" => archive(engine, sub),
-        "unarchive" => unarchive(sub),
+        "unarchive" => unarchive(engine, sub),
         "delete" => delete(engine, sub),
         "configure" => configure(engine, sub, Which::Own),
         "sidecar" => {
@@ -104,8 +110,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "broker" => broker_command(engine, sub),
         "repo" => repo_list(),
         "serve" => match sub.subcommand().unwrap() {
-            ("start", sub) => serve_start(sub),
-            ("restart", sub) => serve_restart(sub),
+            ("start", sub) => serve_start(engine, sub),
+            ("restart", sub) => serve_restart(engine, sub),
             _ => serve_stop(),
         },
         "auth" => match sub.subcommand().unwrap() {
@@ -113,7 +119,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             ("set", sub) => auth_set(sub),
             (_, sub) => auth_remove(sub),
         },
-        _ => runner::main(sub),
+        _ => runner::main(engine, sub),
     };
     let took = began.elapsed().as_secs_f64();
     // The TUI's reported by view, and whatever it left for is its own.
@@ -129,7 +135,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             crate::log::write("command", &format!("failed in {took:.1}s: {e}"));
             eprintln!("bottle: error: {e}");
             // Interrupted, as a shell has it: 128 and the signal.
-            ExitCode::from(if crate::interrupt::happened() { 130 } else { 1 })
+            ExitCode::from(if interrupt::happened() { 130 } else { 1 })
         }
     }
 }

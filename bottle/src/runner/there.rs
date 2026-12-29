@@ -3,6 +3,8 @@
 use std::io;
 use std::process::Command;
 
+use crate::task::Task;
+
 use super::ssh::Runner;
 
 /// bottle-runner on runner `name` with `args`, ready to run: ssh there, over the runner's shared
@@ -11,12 +13,13 @@ use super::ssh::Runner;
 /// for a terminal there, Some(false) for none. Refused if the runner's detached and doesn't answer,
 /// or there's no runner `name`.
 pub fn command(
+    task: &Task,
     name: &str,
     connect_timeout: Option<u32>,
     args: &[String],
     tty: bool,
 ) -> io::Result<Command> {
-    let mut runner = Runner::named(name)?;
+    let mut runner = Runner::named(task, name)?;
     if let Some(seconds) = connect_timeout {
         runner.connect_timeout = seconds;
     }
@@ -26,7 +29,7 @@ pub fn command(
 
 /// Refused, saying so, if what ran on runner `name` (as `command` made it) exited `code` because ssh
 /// couldn't get there, having said `said` on stderr: not bottle-runner there failing.
-pub fn reached(name: &str, code: Option<i32>, said: &str) -> io::Result<()> {
+pub fn reached(task: &Task, name: &str, code: Option<i32>, said: &str) -> io::Result<()> {
     let lines: Vec<&str> = said.lines().collect();
-    Runner::new(name, "").reached_by(code, &lines)
+    Runner::new(task, name, "").reached_by(code, &lines)
 }

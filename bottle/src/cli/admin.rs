@@ -4,16 +4,17 @@ use std::io::IsTerminal;
 
 use clap::ArgMatches;
 
+use crate::engine::Engine;
 use crate::{auth, broker, daemon, features, repos, threads};
 
 use super::output::table;
 use super::{Outcome, arg, flag, prompt};
 
-pub(super) fn serve_start(matches: &ArgMatches) -> Outcome {
+pub(super) fn serve_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
     if !flag(matches, "foreground") {
         println!(
             "{}",
-            if daemon::Serve::new(crate::bottles::bindings).start()? {
+            if daemon::Serve::new(engine.task(), crate::bottles::bindings).start()? {
                 "Started bottle serve"
             } else {
                 "bottle serve is already running"
@@ -21,12 +22,12 @@ pub(super) fn serve_start(matches: &ArgMatches) -> Outcome {
         );
         return Ok(0);
     }
-    daemon::run(crate::bottles::bindings)
+    daemon::run(engine.task(), crate::bottles::bindings)
 }
 
-pub(super) fn serve_restart(matches: &ArgMatches) -> Outcome {
+pub(super) fn serve_restart(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let if_running = flag(matches, "if-running");
-    let was = daemon::Serve::new(crate::bottles::bindings).restart(if_running)?;
+    let was = daemon::Serve::new(engine.task(), crate::bottles::bindings).restart(if_running)?;
     // Quiet when there was nothing to do, for the build that runs it.
     if was {
         println!("Restarted bottle serve");

@@ -2,9 +2,11 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use bottle_formats::listing;
 
+use crate::task::Task;
 use crate::{daemon, runners};
 
 use super::bind::bindings;
@@ -82,67 +84,88 @@ pub struct Status {
 /// started. Kept as the command changes them: a bottle made or deleted is forgotten, one started
 /// (or run in, which starts it) is running. Made by each command, and given to what it asks.
 pub struct Known {
-    statuses: RefCell<BTreeMap<String, Status>>,
-    running: RefCell<BTreeSet<String>>,
-    /// The bottles whose unset credentials have been warned of.
-    warned: RefCell<BTreeSet<String>>,
+    /// The operation it's known for.
+    task: Task,
+    learned: Rc<Learned>,
     /// bottle serve, as this command has seen it.
     pub serve: daemon::Serve,
 }
 
-impl Default for Known {
-    fn default() -> Known {
-        Known {
-            statuses: RefCell::default(),
-            running: RefCell::default(),
-            warned: RefCell::default(),
-            serve: daemon::Serve::new(bindings),
-        }
-    }
+#[derive(Default)]
+struct Learned {
+    statuses: RefCell<BTreeMap<String, Status>>,
+    running: RefCell<BTreeSet<String>>,
+    /// The bottles whose unset credentials have been warned of.
+    warned: RefCell<BTreeSet<String>>,
 }
 
 impl Known {
+    pub fn new(task: Task) -> Known {
+        Known {
+            serve: daemon::Serve::new(&task, bindings),
+            task,
+            learned: Rc::default(),
+        }
+    }
+
+    /// The same, for what undoes what it was for: what either learns, both know.
+    pub fn undoing(&self) -> Known {
+        Known {
+            task: self.task.undoing(),
+            learned: self.learned.clone(),
+            serve: self.serve.undoing(),
+        }
+    }
+
+    pub fn task(&self) -> &Task {
+        &self.task
+    }
+
     /// What's known of `name`, if it was asked.
     pub fn status(&self, name: &str) -> Option<Status> {
-        self.statuses.borrow().get(name).cloned()
+        self.learned.statuses.borrow().get(name).cloned()
     }
 
     pub fn learn(&self, status: Status) {
         if status.state == State::Running {
-            self.running.borrow_mut().insert(status.name.clone());
+            self.learned
+                .running
+                .borrow_mut()
+                .insert(status.name.clone());
         }
-        self.statuses
+        self.learned
+            .statuses
             .borrow_mut()
             .insert(status.name.clone(), status);
     }
 
     /// What's known of `name` is out of date.
     pub fn forget(&self, name: &str) {
-        self.statuses.borrow_mut().remove(name);
-        self.running.borrow_mut().remove(name);
-        self.warned.borrow_mut().remove(name);
+        self.learned.statuses.borrow_mut().remove(name);
+        self.learned.running.borrow_mut().remove(name);
+        self.learned.warned.borrow_mut().remove(name);
     }
 
     /// Warn of the credentials that bottle `name`, with `features`, needs and hasn't (auth), once:
     /// it asks the Keychain for each, a process every time, and a command can run a dozen others in
     /// a bottle.
     pub(super) fn warn_unset(&self, name: &str, features: &[String]) -> Result<(), String> {
-        if self.warned.borrow_mut().insert(name.to_string()) {
-            crate::auth::warn_unset(features)?;
+        if self.learned.warned.borrow_mut().insert(name.to_string()) {
+            crate::auth::warn_unset(&self.task, features)?;
         }
         Ok(())
     }
 
     /// `name` is running now.
     pub fn started(&self, name: &str) {
-        if let Some(status) = self.statuses.borrow_mut().get_mut(name) {
+        if let Some(status) = self.learned.statuses.borrow_mut().get_mut(name) {
             status.state = State::Running;
         }
-        self.running.borrow_mut().insert(name.to_string());
+        self.learned.running.borrow_mut().insert(name.to_string());
     }
 
     pub(super) fn running(&self, name: &str) -> bool {
-        self.running.borrow().contains(name)
+        self.learned.running.borrow().contains(name)
     }
 }
 
@@ -150,7 +173,7 @@ impl Known {
 /// finished, or its runner can't be reached or is detached. Only the runners these bottles are on
 /// are asked, each once, all at once: a runner that's off costs what it takes to say so
 /// (runners::LIST_TIMEOUT), however many there are.
-pub fn list_all(names: Option<&[String]>) -> Result<Vec<(Bottle, State)>, String> {
+pub fn list_all(task: &Task, names: Option<&[String]>) -> Result<Vec<(Bottle, State)>, String> {
     let mut chosen: Vec<Bottle> = load()?
         .into_values()
         .filter(|b| names.is_none_or(|n| n.contains(&b.name)))
@@ -185,7 +208,7 @@ pub fn list_all(names: Option<&[String]>) -> Result<Vec<(Bottle, State)>, String
                 scope.spawn(move || {
                     // The runner's machines' states; None if it can't be reached (this machine
                     // always can).
-                    let states = runners::get(&name).and_then(|r| r.states());
+                    let states = runners::get(task, &name).and_then(|r| r.states());
                     let result = match states {
                         Ok(states) => Ok(Some(states)),
                         Err(e) if name == runners::LOCAL => Err(e),
@@ -222,8 +245,8 @@ pub fn list_all(names: Option<&[String]>) -> Result<Vec<(Bottle, State)>, String
 
 /// Every bottle's state and record, or just those `names`. A name with no bottle is Missing, so a
 /// caller can tell a bottle that's gone from a command that failed.
-pub fn status(names: &[String]) -> Result<Vec<Status>, String> {
-    let listed = list_all(if names.is_empty() { None } else { Some(names) })?;
+pub fn status(task: &Task, names: &[String]) -> Result<Vec<Status>, String> {
+    let listed = list_all(task, if names.is_empty() { None } else { Some(names) })?;
     let order: Vec<String> = if names.is_empty() {
         listed.iter().map(|(b, _)| b.name.clone()).collect()
     } else {

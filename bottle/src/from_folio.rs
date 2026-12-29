@@ -25,13 +25,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::task::Task;
+
 /// Where folio kept its home.
 const OLD: &str = ".folio";
 /// The Keychain service folio kept credentials under.
 const OLD_SERVICE: &str = "folio";
 
 /// Moves folio's home into bottle's, if there's one to move and bottle's home is the default.
-pub fn ensure() -> Result<(), String> {
+pub fn ensure(task: &Task) -> Result<(), String> {
     if std::env::var_os("BOTTLE_HOME").is_some() {
         return Ok(());
     }
@@ -41,13 +43,15 @@ pub fn ensure() -> Result<(), String> {
         return Ok(());
     }
     let new = crate::home();
-    blocked(&old)?;
+    blocked(task, &old)?;
     let lock = lock(&new)?;
     // Another bottle may have finished it while this one waited.
     if !old.exists() {
         return Ok(());
     }
-    eprintln!(
+    crate::task::say!(
+        task,
+        "home",
         "bottle: moving folio's home, {}, to {}",
         old.display(),
         new.display()
@@ -70,7 +74,7 @@ pub fn ensure() -> Result<(), String> {
 }
 
 /// Why folio's home can't move now, if something may be using it.
-fn blocked(old: &Path) -> Result<(), String> {
+fn blocked(task: &Task, old: &Path) -> Result<(), String> {
     if std::os::unix::net::UnixStream::connect(old.join("serve.sock")).is_ok() {
         return Err(format!(
             "folio's home, {}, moves to bottle's, which it can't while folio serve runs. Stop it with \
@@ -78,7 +82,8 @@ fn blocked(old: &Path) -> Result<(), String> {
             old.display()
         ));
     }
-    let machines = crate::machines::states(&crate::machines::Cli::Local)?;
+    let machines =
+        crate::machines::states(&crate::machines::Cli::on(crate::machines::LOCAL, task))?;
     if !machines.is_empty() {
         let names: Vec<&str> = machines.keys().map(String::as_str).collect();
         return Err(format!(

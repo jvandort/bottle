@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::bottles::{State, USER};
 use crate::engine::Engine;
 use crate::repos::{self, Repo};
+use crate::task::Task;
 use crate::{runner, runners};
 
 use super::checkouts::working;
@@ -88,7 +89,7 @@ pub fn takeover(
     to: &str,
     force: bool,
 ) -> Result<Thread, String> {
-    let (_held, thread) = &super::lock::take(repo, thread, "taken over")?;
+    let (_held, thread) = &super::lock::take(engine.task(), repo, thread, "taken over")?;
     let old = engine.abandon(&thread.bottle)?;
     let about = json!({
         "repo": repo.path,
@@ -105,16 +106,15 @@ pub fn takeover(
     };
     let done = runner::leave(&plan.runner, old.machine(), about)
         .map_err(|e| e.to_string())
-        .and_then(|()| super::disks::abandon(repo, thread, &plan.disks))
+        .and_then(|()| super::disks::abandon(engine.task(), repo, thread, &plan.disks))
         .and_then(|()| save(repo, &moved, Vec::new()))
         .and_then(|()| resume(engine, repo, &moved, force));
     if let Err(e) = done {
-        crate::interrupt::shielded(|| {
-            let _ = save(repo, thread, Vec::new());
-            let _ = super::disks::restore(repo, thread, &plan.disks);
-            let _ = engine.readopt(&old, &directory(repo, &thread.name));
-            let _ = runner::unleave(&plan.runner, old.machine());
-        });
+        let engine = engine.undoing();
+        let _ = save(repo, thread, Vec::new());
+        let _ = super::disks::restore(engine.task(), repo, thread, &plan.disks);
+        let _ = engine.readopt(&old, &directory(repo, &thread.name));
+        let _ = runner::unleave(&plan.runner, old.machine());
         return Err(e);
     }
     crate::log::log!(
@@ -141,8 +141,8 @@ pub struct Left {
 
 /// The machines left on runner `name` when their threads were taken over, those that are still
 /// there: one that's gone is forgotten.
-pub fn left_on(name: &str) -> Result<Vec<Left>, String> {
-    let on = runners::get(name)?;
+pub fn left_on(task: &Task, name: &str) -> Result<Vec<Left>, String> {
+    let on = runners::get(task, name)?;
     let mut left = Vec::new();
     for (machine, about) in runner::left(name).map_err(|e| e.to_string())? {
         if on.state(&machine)?.is_none() {
@@ -167,8 +167,8 @@ impl Left {
     /// delete it: it's started, to be asked. None if its thread has nothing newer (no bottle, nor a
     /// snapshot taken since): it's the thread's latest, and to be kept. One whose thread isn't found
     /// (its repo moved, or it was deleted) has what can't be told.
-    pub fn loses(&self) -> Result<Option<Vec<String>>, String> {
-        let on = runners::get(&self.runner)?;
+    pub fn loses(&self, task: &Task) -> Result<Option<Vec<String>>, String> {
+        let on = runners::get(task, &self.runner)?;
         let place = format!("{}, left on {}", self.machine, self.runner);
         let found = repos::known()
             .into_iter()
@@ -180,7 +180,7 @@ impl Left {
                 self.thread, self.repo
             )]));
         };
-        let engine = Engine::default();
+        let engine = Engine::new(task.clone());
         let bottle = engine.status(std::slice::from_ref(&thread.bottle))?[&thread.bottle].state;
         if bottle == State::Missing && !snapshot_taken(repo, thread).is_some_and(|t| t > self.at) {
             return Ok(None);
@@ -216,8 +216,8 @@ impl Left {
     }
 
     /// Deletes it.
-    pub fn delete(&self) -> Result<(), String> {
-        runners::get(&self.runner)?.delete(&self.machine)?;
+    pub fn delete(&self, task: &Task) -> Result<(), String> {
+        runners::get(task, &self.runner)?.delete(&self.machine)?;
         runner::unleave(&self.runner, &self.machine).map_err(|e| e.to_string())
     }
 }
@@ -225,12 +225,12 @@ impl Left {
 /// The disks left on runner `name`, each by a thread deleted or given a new one in its place, to be
 /// deleted unasked, as that was agreed to (delete_left_disk). One a machine there still has isn't
 /// among them, but stays with it, for the next attach. One that's gone is forgotten.
-pub fn left_disks_on(name: &str) -> Result<Vec<String>, String> {
+pub fn left_disks_on(task: &Task, name: &str) -> Result<Vec<String>, String> {
     let left = runner::left_disks(name).map_err(|e| e.to_string())?;
     if left.is_empty() {
         return Ok(left);
     }
-    let there = runners::get(name)?.disks()?;
+    let there = runners::get(task, name)?.disks()?;
     let mut disks = Vec::new();
     for disk in left {
         match there.get(&disk) {
@@ -243,8 +243,8 @@ pub fn left_disks_on(name: &str) -> Result<Vec<String>, String> {
 }
 
 /// Deletes disk `disk`, left on runner `name`.
-pub fn delete_left_disk(name: &str, disk: &str) -> Result<(), String> {
-    runners::get(name)?.remove_disk(disk)?;
+pub fn delete_left_disk(task: &Task, name: &str, disk: &str) -> Result<(), String> {
+    runners::get(task, name)?.remove_disk(disk)?;
     runner::unleave_disk(name, disk).map_err(|e| e.to_string())
 }
 

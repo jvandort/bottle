@@ -31,6 +31,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::features::{self, Credential};
+use crate::task::Task;
 
 /// A credential, and a feature that declares it.
 pub struct Declared {
@@ -337,7 +338,7 @@ fn credentials_for(specs: &[String]) -> Result<Vec<Credential>, String> {
 
 /// Say which credentials these features need that aren't set, and how to set them; the bottle goes
 /// on without, reaching their hosts unauthenticated.
-pub fn warn_unset(specs: &[String]) -> Result<(), String> {
+pub fn warn_unset(task: &Task, specs: &[String]) -> Result<(), String> {
     for credential in credentials_for(specs)? {
         let mut all = true;
         for host in &credential.inject.hosts {
@@ -349,7 +350,8 @@ pub fn warn_unset(specs: &[String]) -> Result<(), String> {
         if all || get(&credential.name).is_some() {
             continue;
         }
-        crate::log::say!(
+        crate::task::say!(
+            task,
             "auth",
             "bottle: {} ({}) isn't set: `bottle auth set {}`",
             credential.name,

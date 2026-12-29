@@ -59,6 +59,7 @@ use crate::idle::{self, Idle};
 use crate::log::log;
 use crate::machines::LOCAL;
 use crate::peers::Bound;
+use crate::task::{Step, Task, Watcher};
 use service::{Caller, Service};
 
 use crate::FAILED;
@@ -89,6 +90,25 @@ impl Bottle {
     }
 }
 
+/// What bottle serve does unasked, or for a bottle, as an operation: nobody waits to be told of it, so
+/// what it says is only logged, and what the programs it runs say is too. Nothing cancels it.
+pub(crate) fn task() -> Task {
+    struct Logged;
+    impl Watcher for Logged {
+        // It's in the log already.
+        fn said(&self, _: &str) {}
+        fn began(&self, _: &Step) {}
+        fn ended(&self, _: &Step) {}
+        fn output(&self, bytes: &[u8]) {
+            let said = String::from_utf8_lossy(bytes);
+            for line in said.lines().filter(|l| !l.trim().is_empty()) {
+                log!("bottle.daemon", "{line}");
+            }
+        }
+    }
+    Task::new(Arc::new(Logged), Arc::default())
+}
+
 /// Looks for a thread due a snapshot (idle.rs) every tick, among those of the bottles bound, for as
 /// long as bottle serve runs. Each is taken in a thread of its own.
 fn snapshot_the_idle(server: Arc<Server>) {
@@ -99,7 +119,7 @@ fn snapshot_the_idle(server: Arc<Server>) {
             for bottle in server.all() {
                 if let Some(due) = idle.due(&bottle.bottle) {
                     let idle = idle.clone();
-                    thread::spawn(move || idle.snapshot(&due));
+                    thread::spawn(move || idle.snapshot(&task(), &due));
                 }
             }
         }
@@ -340,7 +360,7 @@ impl Server {
         let thread = thread::spawn(move || {
             let gone = || told.load(Ordering::Relaxed);
             let now = |said| says.say(said);
-            if let Err(e) = crate::runner::forward_until(&name, &forwards, &gone, &now) {
+            if let Err(e) = crate::runner::forward_until(&task(), &name, &forwards, &gone, &now) {
                 log!("bottle.daemon", "forward to runner {name}: {e}");
                 says.say(Err(e.to_string()));
             }

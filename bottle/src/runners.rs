@@ -24,6 +24,7 @@ use crate::machines::{self, Cli, Create, Exec, Mount};
 use crate::repos::{self, Repo};
 use crate::services::Network;
 use crate::shell::quote as shell_quote;
+use crate::task::Task;
 use crate::{daemon, services};
 
 pub use crate::machines::LOCAL;
@@ -46,16 +47,17 @@ pub struct Runner {
 }
 
 impl Runner {
-    fn new(name: &str) -> Runner {
+    fn new(name: &str, task: &Task) -> Runner {
         Runner {
             name: name.into(),
-            cli: if name == LOCAL {
-                Cli::Local
-            } else {
-                Cli::runner(name)
-            },
+            cli: Cli::on(name, task),
             info: OnceCell::new(),
         }
+    }
+
+    /// The operation it's for.
+    pub fn task(&self) -> &Task {
+        &self.cli.task
     }
 
     fn host(&self) -> Result<&Info, String> {
@@ -84,7 +86,11 @@ impl Runner {
                 .map(|(k, v)| (k, v.display().to_string()))
                 .collect());
         }
-        let there = format!("{}/{SERVICES}/{}", home(&self.name)?, controller_key());
+        let there = format!(
+            "{}/{SERVICES}/{}",
+            home(self.task(), &self.name)?,
+            controller_key()
+        );
         Ok(here
             .into_keys()
             .map(|name| (name.clone(), format!("{there}/{name}.sock")))
@@ -118,11 +124,11 @@ impl Runner {
         ];
         let there = format!(
             "{}/{MIRRORS}/{}.git",
-            home(&self.name)?,
+            home(self.task(), &self.name)?,
             mirror_key(&git_dir)
         );
         let mut made = Command::new(&ssh[0]);
-        crate::interrupt::guard(&mut made)?;
+        self.task().guard(&mut made)?;
         let made = made
             .args(&ssh[1..])
             .arg(format!(
@@ -133,7 +139,7 @@ impl Runner {
             .output()
             .map_err(|e| e.to_string())?;
         if !made.status.success() {
-            crate::interrupt::check()?;
+            self.task().check()?;
             return Err(format!(
                 "runner {}: {}",
                 self.name,
@@ -148,7 +154,7 @@ impl Runner {
             .collect::<Vec<_>>()
             .join(" ");
         let mut pushed = Command::new("git");
-        crate::interrupt::guard(&mut pushed)?;
+        self.task().guard(&mut pushed)?;
         let pushed = pushed
             .arg("-C")
             .arg(&git_dir)
@@ -164,7 +170,7 @@ impl Runner {
             .output()
             .map_err(|e| e.to_string())?;
         if !pushed.status.success() {
-            crate::interrupt::check()?;
+            self.task().check()?;
             return Err(format!(
                 "runner {}: copying {} there failed: {}",
                 self.name,
@@ -217,13 +223,7 @@ impl Runner {
 
     /// How it's asked for a list: given LIST_TIMEOUT seconds to answer.
     fn briefly(&self) -> Cli {
-        match &self.cli {
-            Cli::Local => Cli::Local,
-            Cli::Runner { name, .. } => Cli::Runner {
-                name: name.clone(),
-                connect_timeout: Some(LIST_TIMEOUT),
-            },
-        }
+        self.cli.within(LIST_TIMEOUT)
     }
 
     pub fn exec(
@@ -326,8 +326,8 @@ pub fn registered() -> Result<BTreeMap<String, bool>, String> {
 }
 
 /// Runner `name`'s user's home there, as runner.rs keeps it (asking the runner once).
-pub fn home(name: &str) -> Result<String, String> {
-    crate::runner::home(name).map_err(|e| e.to_string())
+pub fn home(task: &Task, name: &str) -> Result<String, String> {
+    crate::runner::home(task, name).map_err(|e| e.to_string())
 }
 
 /// This machine, bottle's home on it, among those bottle runs on: what its sockets on a runner are
@@ -342,15 +342,16 @@ pub fn controller_key() -> String {
         .collect()
 }
 
-/// The runner named `name`: this machine, or one added with `bottle runner add`.
-pub fn get(name: &str) -> Result<Runner, String> {
+/// The runner named `name`: this machine, or one added with `bottle runner add`. What's asked of it is
+/// for `task`.
+pub fn get(task: &Task, name: &str) -> Result<Runner, String> {
     if name != LOCAL && !registered()?.contains_key(name) {
         return Err(format!(
             "no runner named {}; add one with `bottle runner add {name} --ssh DESTINATION`",
             crate::quoted(name)
         ));
     }
-    Ok(Runner::new(name))
+    Ok(Runner::new(name, task))
 }
 
 #[cfg(test)]
@@ -366,8 +367,9 @@ mod tests {
             r#"{"version": 1, "runners": {"box": {"ssh": "box", "home": "/home/me"}}}"#,
         )
         .unwrap();
-        let boxed = get("box").unwrap();
-        assert_eq!(boxed.cli, Cli::runner("box"));
+        let task = crate::task::tests::unwatched();
+        let boxed = get(&task, "box").unwrap();
+        assert!(boxed.cli.is(&Cli::on("box", &task)));
         let key = controller_key();
         let there = boxed.services_sockets().unwrap();
         let here = daemon::services_sockets();

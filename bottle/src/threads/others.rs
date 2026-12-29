@@ -12,6 +12,7 @@ use crate::lanes::Lane;
 use crate::notes;
 use crate::repos::{self, OtherRepo, Repo};
 use crate::store;
+use crate::task::Task;
 
 use super::checkouts::{lanes, mounts, register_lanes};
 use super::record::{WorkRepo, directory, every, is_name};
@@ -204,7 +205,7 @@ fn expanded(path: &str) -> PathBuf {
 
 /// Save `others` as `repo`'s other repos. A thread that has one of them where it no longer is has it
 /// where it's now said to be: the names of those threads.
-pub fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, String> {
+pub fn save_others(task: &Task, repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, String> {
     repo.save_repos(others)?;
     remember(others)?;
     let mut moved = Vec::new();
@@ -212,7 +213,7 @@ pub fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, Str
         let mut changed = thread.clone();
         moved_to(&mut changed, others);
         if changed != thread {
-            let (_held, mut changed) = lock::take(repo, &thread, "configured")?;
+            let (_held, mut changed) = lock::take(task, repo, &thread, "configured")?;
             moved_to(&mut changed, others);
             save(repo, &changed, Vec::new())?;
             moved.push(thread.name);
@@ -239,7 +240,7 @@ pub(super) fn bring_repos(
     repo: &Repo,
     thread: &Thread,
 ) -> Result<(Thread, Vec<Given>), String> {
-    let has = with_these(repo, thread, Vec::new(), false)?;
+    let has = with_these(engine.task(), repo, thread, Vec::new(), false)?;
     let new = &has.repos[thread.repos.len()..];
     if new.is_empty() {
         return Ok((has, Vec::new()));
@@ -260,7 +261,7 @@ pub(super) fn bring_repos(
         engine.add_mounts(&has.bottle, &all, work, &context)
     })();
     if let Err(e) = brought {
-        crate::interrupt::shielded(|| {
+        let undo = || {
             let had = lanes(repo, thread);
             for (path, lane) in lanes(repo, &has) {
                 if !had.iter().any(|(had, _)| *had == path) {
@@ -268,8 +269,8 @@ pub(super) fn bring_repos(
                 }
             }
             save(repo, thread, Vec::new())
-        })
-        .map_err(|undo| format!("{e}; putting {} back also failed: {undo}", thread.name))?;
+        };
+        undo().map_err(|undo| format!("{e}; putting {} back also failed: {undo}", thread.name))?;
         return Err(e);
     }
     let given = new
@@ -293,15 +294,21 @@ fn size(engine: &Engine, thread: &Thread, path: &str) -> Option<u64> {
 /// The thread with the repos its next bottle has: those it had, those it was given of its own, and those
 /// of its repo's settings that it hasn't. One of these that isn't there is refused for a `new` thread,
 /// and left out, saying so, for one that has work to go on with.
-pub(super) fn with_others(repo: &Repo, thread: &Thread, new: bool) -> Result<Thread, String> {
+pub(super) fn with_others(
+    task: &Task,
+    repo: &Repo,
+    thread: &Thread,
+    new: bool,
+) -> Result<Thread, String> {
     if thread.broker {
         return Ok(thread.clone());
     }
-    with_these(repo, thread, repo.repos()?, new)
+    with_these(task, repo, thread, repo.repos()?, new)
 }
 
 /// As with_others, `settings` those of its repo's settings.
 fn with_these(
+    task: &Task,
     repo: &Repo,
     thread: &Thread,
     settings: Vec<OtherRepo>,
@@ -316,7 +323,8 @@ fn with_these(
             continue;
         }
         if !other.is_there() && n < own {
-            crate::log::say!(
+            crate::task::say!(
+                task,
                 "threads",
                 "bottle: thread {name}'s other repo {} isn't at {} any more, so it's left out: say where it is \
                  with `{}`, and it comes with the thread's next bottle",
@@ -340,7 +348,7 @@ fn with_these(
             if new {
                 return Err(gone);
             }
-            crate::log::say!("threads", "bottle: {gone}");
+            crate::task::say!(task, "threads", "bottle: {gone}");
             continue;
         }
         let mut taken = vec![thread.workspace.as_str()];

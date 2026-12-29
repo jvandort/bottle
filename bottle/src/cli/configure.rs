@@ -195,13 +195,13 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
         );
     }
     if changes_others {
-        save_others(repo, &others)?;
+        save_others(engine, repo, &others)?;
     }
     Ok(0)
 }
 
-fn save_others(repo: &Repo, others: &[OtherRepo]) -> Result<(), String> {
-    let moved = threads::save_others(repo, others)?;
+fn save_others(engine: &Engine, repo: &Repo, others: &[OtherRepo]) -> Result<(), String> {
+    let moved = threads::save_others(engine.task(), repo, others)?;
     println!(
         "Set {}'s other repos: {}. A thread gets one with its next bottle, a paused one as it resumes, and \
          keeps those it has.",
@@ -458,7 +458,7 @@ pub(super) fn sidecar_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
 pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
     let shell = threads::sidecar_shell_command(engine, &named.repo, &thread, interactive())?;
-    match replaced::by(shell, None)? {}
+    match replaced::by(engine.task(), shell, None)? {}
 }
 
 /// When a change to it or its sidecar reaches the thread: at once, for one with no bottle.

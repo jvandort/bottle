@@ -22,18 +22,28 @@ use bottle_formats::image::Build;
 use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
 
+use crate::task::Task;
+
 /// The runner that's this machine, as a runner's name.
 pub const LOCAL: &str = "local";
 
 /// Where bottle-runner runs: on this machine, or a runner's (reached over ssh).
 #[derive(Debug, Clone, PartialEq)]
-pub enum Cli {
+enum Place {
     Local,
     Runner {
         name: String,
         /// Seconds; None: the usual.
         connect_timeout: Option<u32>,
     },
+}
+
+/// bottle-runner somewhere, as an operation runs it: what it says is the operation's to tell, and it's
+/// refused once that's cancelled.
+#[derive(Debug, Clone)]
+pub struct Cli {
+    place: Place,
+    pub task: Task,
 }
 
 /// bottle-runner here: $BOTTLE_RUNNER's, else the one beside this program (a distribution's), else the
@@ -81,11 +91,36 @@ impl From<Error> for String {
 }
 
 impl Cli {
-    pub fn runner(name: &str) -> Cli {
-        Cli::Runner {
-            name: name.into(),
-            connect_timeout: None,
+    /// Runner `name`'s, or this machine's (LOCAL).
+    pub fn on(name: &str, task: &Task) -> Cli {
+        let place = match name {
+            LOCAL => Place::Local,
+            name => Place::Runner {
+                name: name.into(),
+                connect_timeout: None,
+            },
+        };
+        Cli {
+            place,
+            task: task.clone(),
         }
+    }
+
+    /// The same, a runner given `seconds` to answer at all.
+    pub fn within(&self, seconds: u32) -> Cli {
+        let mut cli = self.clone();
+        if let Place::Runner {
+            connect_timeout, ..
+        } = &mut cli.place
+        {
+            *connect_timeout = Some(seconds);
+        }
+        cli
+    }
+
+    /// Whether it's the same bottle-runner as `other`.
+    pub fn is(&self, other: &Cli) -> bool {
+        self.place == other.place
     }
 
     /// bottle-runner with `args` there, ready to run, with no terminal.
@@ -96,28 +131,27 @@ impl Cli {
     /// bottle-runner with `args` there, ready to run: with a terminal there if `tty`, for a
     /// runner's (this machine's has whatever this process has).
     pub fn command_with(&self, args: &[String], tty: bool) -> Result<Command, String> {
-        match self {
-            Cli::Local => {
+        match &self.place {
+            Place::Local => {
                 let mut command = Command::new(binary());
                 command.args(args);
                 Ok(command)
             }
-            Cli::Runner {
+            Place::Runner {
                 name,
                 connect_timeout,
-            } => {
-                crate::runner::command(name, *connect_timeout, args, tty).map_err(|e| e.to_string())
-            }
+            } => crate::runner::command(&self.task, name, *connect_timeout, args, tty)
+                .map_err(|e| e.to_string()),
         }
     }
 
     /// Refused as unreachable if what ran there (as `command` made it) exited `code` because ssh
     /// couldn't get there, having said `stderr`.
     pub fn reached(&self, code: Option<i32>, stderr: &[u8]) -> Result<(), String> {
-        match self {
-            Cli::Local => Ok(()),
-            Cli::Runner { name, .. } => {
-                crate::runner::reached(name, code, &String::from_utf8_lossy(stderr))
+        match &self.place {
+            Place::Local => Ok(()),
+            Place::Runner { name, .. } => {
+                crate::runner::reached(&self.task, name, code, &String::from_utf8_lossy(stderr))
                     .map_err(|e| e.to_string())
             }
         }
@@ -125,12 +159,12 @@ impl Cli {
 
     /// What's said when the program this runs isn't there.
     pub fn missing(&self) -> String {
-        match self {
-            Cli::Local => format!(
+        match &self.place {
+            Place::Local => format!(
                 "no bottle-runner at {}: install it, or set BOTTLE_RUNNER (bin/bottle does, from a checkout)",
                 binary()
             ),
-            Cli::Runner { .. } => "no ssh here: install it, or set BOTTLE_SSH".into(),
+            Place::Runner { .. } => "no ssh here: install it, or set BOTTLE_SSH".into(),
         }
     }
 
@@ -138,7 +172,7 @@ impl Cli {
     /// if the runner's unreachable.
     pub fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<Output, String> {
         let mut cli = self.command(args)?;
-        crate::interrupt::guard(&mut cli)?;
+        self.task.guard(&mut cli)?;
         let line = crate::timing::line(argv(&cli).iter().map(std::ffi::OsStr::new));
         let mut child = cli
             .stdin(Stdio::piped())
@@ -188,7 +222,7 @@ pub fn error_of(stderr: &str) -> String {
 fn run(cli: &Cli, args: &[String], input: Option<&[u8]>) -> Result<String, Error> {
     let output = cli.run(args, input).map_err(Error::Failed)?;
     if !output.status.success() {
-        crate::interrupt::check().map_err(Error::Failed)?;
+        cli.task.check().map_err(Error::Failed)?;
         let message = error_of(&String::from_utf8_lossy(&output.stderr));
         if message.starts_with("no machine ") {
             return Err(Error::Missing(message));
@@ -222,7 +256,7 @@ pub fn build(
 ) -> Result<listing::Disk, String> {
     let mut building = cli.command(args)?;
     let command = argv(&building);
-    crate::interrupt::guard(&mut building)?;
+    cli.task.guard(&mut building)?;
     let mut child = building
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -255,7 +289,7 @@ pub fn build(
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
-                if crate::interrupt::check().is_err() {
+                if cli.task.check().is_err() {
                     stdin = None;
                 }
             }
@@ -268,7 +302,7 @@ pub fn build(
     if status.success() {
         return serde_json::from_str(&made).map_err(|e| format!("bottle-runner build: {e}"));
     }
-    crate::interrupt::check()?;
+    cli.task.check()?;
     cli.reached(status.code(), &said)?;
     Err(error_of(&String::from_utf8_lossy(&said)))
 }
@@ -578,7 +612,7 @@ pub fn copy_disk(name: &str, from: &Cli, to: &Cli) -> Result<(), String> {
             .iter()
             .map(std::ffi::OsStr::new),
     );
-    crate::interrupt::guard(&mut sender)?;
+    from.task.guard(&mut sender)?;
     let mut sender = sender
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -586,7 +620,7 @@ pub fn copy_disk(name: &str, from: &Cli, to: &Cli) -> Result<(), String> {
         .spawn()
         .map_err(|_| from.missing())?;
     let stream = sender.stdout.take().unwrap();
-    crate::interrupt::guard(&mut receiver)?;
+    to.task.guard(&mut receiver)?;
     let receiver = receiver
         .stdin(Stdio::from(stream))
         .stdout(Stdio::piped())
@@ -603,7 +637,7 @@ pub fn copy_disk(name: &str, from: &Cli, to: &Cli) -> Result<(), String> {
     let received =
         crate::timing::timed(|| line, || receiver.wait_with_output()).map_err(|e| e.to_string())?;
     let sent = sender.wait_with_output().map_err(|e| e.to_string())?;
-    crate::interrupt::check()?;
+    from.task.check()?;
     from.reached(sent.status.code(), &sent.stderr)?;
     to.reached(received.status.code(), &received.stderr)?;
     // The sender's failure is why, if it failed: the receiver then only saw its stream end.
@@ -625,6 +659,7 @@ pub fn info(cli: &Cli) -> Result<listing::Info, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::task::tests::unwatched;
     use crate::tempdir;
 
     #[test]
@@ -635,7 +670,11 @@ mod tests {
         tempdir::set(&env, "BOTTLE_RUNNER", "/opt/bottle-runner");
         assert_eq!(binary(), "/opt/bottle-runner");
         assert_eq!(
-            argv(&Cli::Local.command(&strings(&["vm", "ls"])).unwrap()),
+            argv(
+                &Cli::on(LOCAL, &unwatched())
+                    .command(&strings(&["vm", "ls"]))
+                    .unwrap()
+            ),
             ["/opt/bottle-runner", "vm", "ls"]
         );
     }

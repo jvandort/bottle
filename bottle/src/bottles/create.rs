@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use crate::control::{HEADS, NO_FETCH_THROUGH, Remote, UPSTREAM};
 use crate::git::bottle_git;
 use crate::machines::Create;
-use crate::progress::step;
 use crate::repos::{self, Repo};
 use crate::shell::quote as q;
 use crate::specs::Spec;
+use crate::task::Task;
 use crate::{builds, features, runners, services};
 
 use super::bind::binding;
@@ -93,7 +93,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         disks,
     } = *order;
     let runner = runner.unwrap_or(runners::LOCAL);
-    let on = runners::get(runner)?;
+    let on = runners::get(known.task(), runner)?;
     let spec = spec.canonical(Some(on.memory_mib()?), &place(runner))?;
     let existing = load()?;
     if existing.contains_key(name) {
@@ -105,7 +105,8 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     let grants = plan_sidecar(sidecar, &existing)?;
     check_disks(disks, mounts)?;
     let planned = plan_mounts(mounts)?;
-    let (wanted, repo_features) = with_repo_features(&spec.features, mounts, &planned, true)?;
+    let (wanted, repo_features) =
+        with_repo_features(&spec.features, mounts, &planned, Some(known.task()))?;
     let installed: Vec<String> = features::resolve(&wanted)?
         .iter()
         .map(|f| f.spec())
@@ -113,7 +114,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     // From finding its image until its machine is on it, and that's recorded: the sweep waits.
     let held = builds::hold()?;
     let image = || {
-        step("Checking its image", || {
+        known.task().step("Checking its image", || {
             builds::ensure_built(&installed, &repo_features, &on)
         })
     };
@@ -210,7 +211,7 @@ fn with_repo_features(
     specs: &[String],
     asked: &[MountRequest],
     planned: &[(Mount, Repo)],
-    say: bool,
+    told: Option<&Task>,
 ) -> Result<(Vec<String>, Vec<features::repo::RepoFeature>), String> {
     let (mut wanted, mut all) = (specs.to_vec(), Vec::new());
     for (ask, (mount, repo)) in asked.iter().zip(planned) {
@@ -229,9 +230,10 @@ fn with_repo_features(
                 all.push(found);
             }
             (Err(e), Needed::Must) => return Err(e),
-            (Err(_), Needed::May) if !say => {}
             (Err(e), Needed::May) => {
-                crate::log::say!(
+                let Some(task) = told else { continue };
+                crate::task::say!(
+                    task,
                     "bottles",
                     "Going on without {}'s own feature: {e}",
                     repo.name
@@ -250,7 +252,7 @@ pub fn features_with(
     mounts: &[MountRequest],
 ) -> Result<(Vec<String>, Vec<features::repo::RepoFeature>), String> {
     let planned = plan_mounts(mounts)?;
-    with_repo_features(specs, mounts, &planned, false)
+    with_repo_features(specs, mounts, &planned, None)
 }
 
 /// Each requested mount worked out, with its repo, all at once, as each asks git a few things;
@@ -323,7 +325,7 @@ pub(super) fn bring_up(
     owner: &Path,
 ) -> Result<Bottle, String> {
     // Never build on a name something else is using: rollback would then be cleaning up after it.
-    let runner = runner_of(&bottle)?;
+    let runner = runner_of(known.task(), &bottle)?;
     if crate::runner::left(&runner.name)
         .map_err(|e| e.to_string())?
         .contains_key(bottle.machine())
@@ -346,12 +348,13 @@ pub(super) fn bring_up(
     let mut bottle = match run_machine(known, bottle.clone(), mounted, restored, image) {
         Ok(bottle) => bottle,
         Err(failure) => {
-            crate::log::say!(
+            crate::task::say!(
+                known.task(),
                 "bottles",
                 "{}: creating failed, rolling back: {failure}",
                 bottle.name
             );
-            if let Err(cleanup) = crate::interrupt::shielded(|| delete(known, &bottle.name)) {
+            if let Err(cleanup) = delete(&known.undoing(), &bottle.name) {
                 return Err(format!("{failure}; cleanup also failed: {cleanup}"));
             }
             return Err(failure);
@@ -424,7 +427,7 @@ pub(super) fn run_machine(
     restored: &[String],
     image: &builds::Image,
 ) -> Result<Bottle, String> {
-    let runner = runner_of(&bottle)?;
+    let runner = runner_of(known.task(), &bottle)?;
     // The bottle gets stand-ins, never credentials (see auth.rs), and no proxy: its flows are
     // decided as they open, by the policy its machine is made with.
     // Before what they need is mounted, or copied to a runner, so it has all of it, however they move.
@@ -445,11 +448,13 @@ pub(super) fn run_machine(
                     runner.mount(repo, objects)?
                 } else {
                     let copying = format!("Copying {} to runner {}", repo.name, runner.name);
-                    step(&copying, || runner.mount(repo, objects))?
+                    known
+                        .task()
+                        .step(&copying, || runner.mount(repo, objects))?
                 });
             }
         }
-        let made = step("Creating its machine", || {
+        let made = known.task().step("Creating its machine", || {
             runner.create(
                 Create {
                     name: bottle.machine(),
@@ -490,9 +495,9 @@ pub(super) fn run_machine(
     bottle.network_version = NETWORK;
     save(&bottle, None)?;
     start_machine(known, &bottle)?;
-    step("Setting it up", || {
-        verify_contract(&bottle)?;
-        point_at_host(&bottle)
+    known.task().step("Setting it up", || {
+        verify_contract(known.task(), &bottle)?;
+        point_at_host(known.task(), &bottle)
     })?;
     let whole = bottle.mounts.iter().all(|m| restored.contains(&m.path));
     let checking_out = if whole {
@@ -500,11 +505,11 @@ pub(super) fn run_machine(
     } else {
         "Checking out its repos"
     };
-    step(checking_out, || {
-        init_mounts(&bottle, &bottle.mounts, restored, &refs)
+    known.task().step(checking_out, || {
+        init_mounts(known.task(), &bottle, &bottle.mounts, restored, &refs)
     })?;
     for grant in &bottle.ssh {
-        step("Letting it into its sidecar", || {
+        known.task().step("Letting it into its sidecar", || {
             let_in(known, &bottle, grant)
         })?;
     }
@@ -520,20 +525,21 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
         context: context.into(),
         ..before.clone()
     };
-    let joined = step("Letting it into its sidecar", || {
+    let joined = known.task().step("Letting it into its sidecar", || {
         save(&bottle, None)?;
-        known.serve.bind(binding(&bottle)?)?;
-        point_at_host(&bottle)?;
+        known.serve.bind(binding(known.task(), &bottle)?)?;
+        point_at_host(known.task(), &bottle)?;
         for grant in &bottle.ssh {
             let_in(known, &bottle, grant)?;
         }
-        in_bottle(&bottle, &sh(&write_context(&bottle)?))
+        in_bottle(known.task(), &bottle, &sh(&write_context(&bottle)?))
     });
     if let Err(e) = joined {
-        crate::interrupt::shielded(|| {
+        let known = &known.undoing();
+        (|| {
             save(&before, None)?;
-            known.serve.bind(binding(&before)?)
-        })
+            known.serve.bind(binding(known.task(), &before)?)
+        })()
         .map_err(|undo| format!("{e}; putting {name} back also failed: {undo}"))?;
         return Err(e);
     }
@@ -561,6 +567,7 @@ pub fn add_mounts(
     let paths = paths.join(" ");
     // The agent can have put something there itself, which isn't to be written over, or deleted.
     let taken = in_bottle(
+        known.task(),
         &before,
         &sh(&format!(
             "for p in {paths}; do [ -z \"$(ls -A \"$p\" 2>/dev/null)\" ] || echo \"$p\"; done"
@@ -575,17 +582,24 @@ pub fn add_mounts(
     let mut bottle = before.clone();
     bottle.mounts.extend(mounts.iter().cloned());
     bottle.context = context.into();
-    let added = step("Fetching its repos", || {
+    let added = known.task().step("Fetching its repos", || {
         save(&bottle, None)?;
-        known.serve.bind(binding(&bottle)?)?;
-        init_mounts(&bottle, &mounts, &[], &BTreeMap::new())
+        known.serve.bind(binding(known.task(), &bottle)?)?;
+        init_mounts(known.task(), &bottle, &mounts, &[], &BTreeMap::new())
     });
     if let Err(e) = added {
-        crate::interrupt::shielded(|| {
+        let known = &known.undoing();
+        (|| {
             save(&before, None)?;
-            known.serve.bind(binding(&before)?)?;
-            exec_setting_up(&before, &sh(&format!("rm -rf {paths}")), "root").map(|_| ())
-        })
+            known.serve.bind(binding(known.task(), &before)?)?;
+            exec_setting_up(
+                known.task(),
+                &before,
+                &sh(&format!("rm -rf {paths}")),
+                "root",
+            )
+            .map(|_| ())
+        })()
         .map_err(|undo| format!("{e}; putting {name} back also failed: {undo}"))?;
         return Err(e);
     }
@@ -606,6 +620,7 @@ fn write_context(bottle: &Bottle) -> Result<String, String> {
 pub(super) fn let_in(known: &Known, bottle: &Bottle, grant: &SshGrant) -> Result<(), String> {
     let there = ensure_running(known, &grant.bottle)?;
     let key = in_bottle(
+        known.task(),
         bottle,
         &sh(&format!(
             "install -d -m 700 ~/.ssh && {{ test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f \
@@ -614,6 +629,7 @@ pub(super) fn let_in(known: &Known, bottle: &Bottle, grant: &SshGrant) -> Result
         )),
     )?;
     let host_key = exec(
+        known.task(),
         &there,
         &sh(
             "{ test -f /etc/ssh/ssh_host_ed25519_key || ssh-keygen -q -t ed25519 -N '' -f \
@@ -627,6 +643,7 @@ pub(super) fn let_in(known: &Known, bottle: &Bottle, grant: &SshGrant) -> Result
     // Modes set, not left to a umask: commands run in a machine get 0000, and sshd refuses keys
     // others can write.
     exec(
+        known.task(),
         &there,
         &sh(
             "install -d -m 700 ~/.ssh && read -r key && touch ~/.ssh/authorized_keys && \
@@ -637,6 +654,7 @@ pub(super) fn let_in(known: &Known, bottle: &Bottle, grant: &SshGrant) -> Result
         Some(&format!("{key}\n")),
     )?;
     exec(
+        known.task(),
         bottle,
         // Its line for the name, whatever it said before: the others kept, as they are.
         &sh(&format!(
@@ -726,6 +744,7 @@ fn borrowed_refs(mount: &Mount) -> Result<Option<String>, String> {
 /// `refs` are what the remotes have, by the paths of the mounts given them (borrowed_refs): the
 /// others fetch.
 pub(super) fn init_mounts(
+    task: &Task,
     bottle: &Bottle,
     mounts: &[Mount],
     restored: &[String],
@@ -735,6 +754,7 @@ pub(super) fn init_mounts(
     let paths = paths.join(" ");
     if !paths.is_empty() {
         exec_setting_up(
+            task,
             bottle,
             &sh(&format!("install -d -o {USER} -g {USER} {paths}")),
             "root",
@@ -863,7 +883,13 @@ pub(super) fn init_mounts(
     } else {
         paths.clone()
     };
-    exec(bottle, &sh(&script.join("\n")), Some(USER), Some(&input))
-        .map(|said| crate::timing::inside(&said))
-        .map_err(|e| format!("checking out {checked_out} failed: {e}"))
+    exec(
+        task,
+        bottle,
+        &sh(&script.join("\n")),
+        Some(USER),
+        Some(&input),
+    )
+    .map(|said| crate::timing::inside(&said))
+    .map_err(|e| format!("checking out {checked_out} failed: {e}"))
 }

@@ -6,13 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{ChildStderr, Command, Stdio};
 
 use crate::bottles::{self, Known, Status};
-use crate::machines::Cli;
+use crate::machines::{Cli, LOCAL};
 use crate::specs::Spec;
+use crate::task::Task;
 
 pub use crate::bottles::{MountRequest as Mount, Needed, Order};
 
@@ -29,10 +30,68 @@ fn strings(args: &[&str]) -> Vec<String> {
 
 // --- what threads ask -------------------------------------------------------------
 
-/// `command`, its stdout read, `input` its stdin (else nothing); its stderr shown, or dropped
+/// `task` told what a program says on its `stderr`, if that's piped, as it comes: until it's closed.
+fn telling(task: &Task, stderr: Option<ChildStderr>) -> std::thread::JoinHandle<()> {
+    let task = task.clone();
+    std::thread::spawn(move || {
+        let Some(mut stderr) = stderr else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stderr.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(n) => task.output(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    })
+}
+
+/// `sender`'s stdout passed to `receiver`'s stdin, what either says on stderr told: `receiver`'s exit
+/// status, `sender`'s, and what `receiver` printed.
+fn passed(
+    task: &Task,
+    sender: &mut Command,
+    receiver: &mut Command,
+) -> Result<(i32, i32, String), String> {
+    let name = |c: &Command| c.get_program().to_string_lossy().into_owned();
+    task.guard(sender)?;
+    let mut sending = sender
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", name(sender)))?;
+    let pipe = sending.stdout.take().unwrap();
+    let sender_said = telling(task, sending.stderr.take());
+    task.guard(receiver)?;
+    let mut receiving = receiver
+        .stdin(pipe)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", name(receiver)))?;
+    let receiver_said = telling(task, receiving.stderr.take());
+    let received = receiving.wait_with_output().map_err(|e| e.to_string())?;
+    let sent = sending.wait().map_err(|e| e.to_string())?;
+    let _ = sender_said.join();
+    let _ = receiver_said.join();
+    Ok((
+        received.status.code().unwrap_or(-1),
+        sent.code().unwrap_or(-1),
+        String::from_utf8_lossy(&received.stdout).into_owned(),
+    ))
+}
+
+/// `command`, its stdout read, `input` its stdin (else nothing); its stderr told, or dropped
 /// without `check`.
-fn piped(command: &mut Command, input: Option<&str>, check: bool) -> Result<Ran, String> {
-    crate::interrupt::guard(command)?;
+fn piped(
+    task: &Task,
+    command: &mut Command,
+    input: Option<&str>,
+    check: bool,
+) -> Result<Ran, String> {
+    task.guard(command)?;
     let mut child = command
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -40,11 +99,7 @@ fn piped(command: &mut Command, input: Option<&str>, check: bool) -> Result<Ran,
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(if check {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        })
+        .stderr(if check { Stdio::piped() } else { Stdio::null() })
         .spawn()
         .map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
     if let Some(input) = input {
@@ -54,12 +109,14 @@ fn piped(command: &mut Command, input: Option<&str>, check: bool) -> Result<Ran,
             let _ = stdin.write_all(input.as_bytes());
         });
     }
+    let telling = telling(task, child.stderr.take());
     let line =
         crate::timing::line(std::iter::once(command.get_program()).chain(command.get_args()));
     let output =
         crate::timing::timed(|| line, || child.wait_with_output()).map_err(|e| e.to_string())?;
+    let _ = telling.join();
     if !output.status.success() {
-        crate::interrupt::check()?;
+        task.check()?;
     }
     Ok(Ran {
         code: output.status.code().unwrap_or(-1),
@@ -67,17 +124,20 @@ fn piped(command: &mut Command, input: Option<&str>, check: bool) -> Result<Ran,
     })
 }
 
-/// `command`, run to its end: its status. Refused if bottle was interrupted, and interrupted if
-/// that's why it failed.
-fn status_of(command: &mut Command) -> Result<std::process::ExitStatus, String> {
-    crate::interrupt::guard(command)?;
+/// `command`, run to its end: its status. Its stderr's told. Refused if `task` was
+/// cancelled, and interrupted if that's why it failed.
+fn status_of(task: &Task, command: &mut Command) -> Result<std::process::ExitStatus, String> {
+    task.guard(command)?;
     let program = command.get_program().to_string_lossy().into_owned();
     let line =
         crate::timing::line(std::iter::once(command.get_program()).chain(command.get_args()));
-    let status = crate::timing::timed(|| line, || command.status())
-        .map_err(|e| format!("{program}: {e}"))?;
+    let failed = |e: std::io::Error| format!("{program}: {e}");
+    let mut child = command.stderr(Stdio::piped()).spawn().map_err(failed)?;
+    let telling = telling(task, child.stderr.take());
+    let status = crate::timing::timed(|| line, || child.wait()).map_err(failed)?;
+    let _ = telling.join();
     if !status.success() {
-        crate::interrupt::check()?;
+        task.check()?;
     }
     Ok(status)
 }
@@ -89,17 +149,34 @@ pub fn validate_spec(spec: &Spec) -> Result<Spec, String> {
 
 /// What threads ask of bottles, for one command: what it learns of them (bottles::Known) kept
 /// while it runs, so a bottle is asked about once a command, not once a step. Made by each command.
-#[derive(Default)]
 pub struct Engine {
     known: Known,
 }
 
 impl Engine {
+    /// For `task`: whoever watches it is told what's done, and it stops once that's cancelled.
+    pub fn new(task: Task) -> Engine {
+        Engine {
+            known: Known::new(task),
+        }
+    }
+
+    /// The same, for what undoes what it did, which runs to the end, cancelled or not.
+    pub fn undoing(&self) -> Engine {
+        Engine {
+            known: self.known.undoing(),
+        }
+    }
+
+    pub fn task(&self) -> &Task {
+        self.known.task()
+    }
+
     /// Make the bottle `order` asks for. On this terminal: an image build shows, and a login can
     /// ask.
     pub fn create(&self, order: &Order) -> Result<(), String> {
         self.known.forget(order.name);
-        crate::log::say!("bottles", "Creating bottle {}...", order.name);
+        crate::task::say!(self.task(), "bottles", "Creating bottle {}...", order.name);
         bottles::create(&self.known, order)?;
         Ok(())
     }
@@ -113,7 +190,7 @@ impl Engine {
             .cloned()
             .collect();
         if !unknown.is_empty() {
-            for row in bottles::status(&unknown)? {
+            for row in bottles::status(self.task(), &unknown)? {
                 self.known.learn(row);
             }
         }
@@ -133,7 +210,7 @@ impl Engine {
     /// Give a stopped bottle the memory and nested virtualization `spec` has (bottles::refit).
     pub fn refit(&self, name: &str, spec: &Spec) -> Result<(), String> {
         self.known.forget(name);
-        bottles::refit(name, spec)
+        bottles::refit(&self.known, name, spec)
     }
 
     /// Let a running bottle ssh to `sidecar`, made since it was (bottles::join).
@@ -208,7 +285,7 @@ impl Engine {
         check: bool,
     ) -> Result<Ran, String> {
         let mut command = self.command(name, argv, false)?;
-        let ran = piped(&mut command, input, check)?;
+        let ran = piped(self.task(), &mut command, input, check)?;
         if check && ran.code != 0 {
             return Err(failed(name, argv, ran.code));
         }
@@ -225,7 +302,7 @@ impl Engine {
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(Stdio::piped());
-        crate::interrupt::guard(&mut command)?;
+        self.task().guard(&mut command)?;
         let output = crate::timing::timed(
             || crate::timing::line(line.iter().map(std::ffi::OsStr::new)),
             || command.output(),
@@ -233,14 +310,14 @@ impl Engine {
         .map_err(|e| format!("{}: {e}", line[0]))?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            crate::interrupt::check()?;
+            self.task().check()?;
             let code = output.status.code().unwrap_or(-1);
             return Err(Failed {
                 code: Some(code),
                 message: saying(failed(name, argv, code), &stderr),
             });
         }
-        eprint!("{stderr}");
+        self.task().output(&output.stderr);
         Ok(())
     }
 
@@ -248,7 +325,7 @@ impl Engine {
     pub fn run_from_file(&self, name: &str, argv: &[String], path: &Path) -> Result<(), String> {
         let mut command = self.command(name, argv, false)?;
         let input = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let status = status_of(command.stdin(input).stdout(Stdio::null()))?;
+        let status = status_of(self.task(), command.stdin(input).stdout(Stdio::null()))?;
         if !status.success() {
             return Err(failed(name, argv, status.code().unwrap_or(-1)));
         }
@@ -268,40 +345,17 @@ impl Engine {
         for (cli, args) in &plan {
             commands.push(cli.command(args)?);
         }
-        let name = |c: &Command| c.get_program().to_string_lossy().into_owned();
         let (code, sent, stdout) = if let [only] = &mut commands[..] {
-            let ran = piped(only, None, true)?;
+            let ran = piped(self.task(), only, None, true)?;
             (ran.code, 0, ran.stdout)
         } else {
             let [sender, receiver] = &mut commands[..] else {
                 unreachable!("a copy is one command, or two");
             };
-            crate::interrupt::guard(sender)?;
-            let mut sending = sender
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("{}: {e}", name(sender)))?;
-            let pipe = sending.stdout.take().unwrap();
-            crate::interrupt::guard(receiver)?;
-            let received = receiver
-                .stdin(pipe)
-                .stdout(Stdio::piped())
-                .output()
-                .map_err(|e| format!("{}: {e}", name(receiver)))?;
-            let sent = sending
-                .wait()
-                .map_err(|e| e.to_string())?
-                .code()
-                .unwrap_or(-1);
-            (
-                received.status.code().unwrap_or(-1),
-                sent,
-                String::from_utf8_lossy(&received.stdout).into_owned(),
-            )
+            passed(self.task(), sender, receiver)?
         };
         if code != 0 || sent != 0 {
-            crate::interrupt::check()?;
+            self.task().check()?;
             return Err("copying failed".into()); // bottle-runner has said why
         }
         let went = stdout.trim();
@@ -318,10 +372,10 @@ impl Engine {
     /// (started, if it's stopped) MACHINE:PATH, on its runner's; else a path here, on this machine's.
     fn cp_side(&self, (name, path): (Option<&str>, &str)) -> Result<(Cli, String), String> {
         let Some(name) = name else {
-            return Ok((Cli::Local, local_side(path)));
+            return Ok((Cli::on(LOCAL, self.task()), local_side(path)));
         };
         let bottle = bottles::ensure_running(&self.known, name)?;
-        let runner = bottles::runner_of(&bottle)?;
+        let runner = bottles::runner_of(self.task(), &bottle)?;
         Ok((
             runner.cli,
             format!(
@@ -397,7 +451,7 @@ fn local_side(path: &str) -> String {
 /// piped to the second. Each is the bottle-runner it runs on, and its arguments.
 pub fn copy_commands(src: &(Cli, String), dst: &(Cli, String)) -> Vec<(Cli, Vec<String>)> {
     let ((src_cli, src_spec), (dst_cli, dst_spec)) = (src, dst);
-    if src_cli == dst_cli {
+    if src_cli.is(dst_cli) {
         return vec![(src_cli.clone(), strings(&["vm", "cp", src_spec, dst_spec]))];
     }
     vec![
@@ -411,28 +465,59 @@ mod copy_tests {
     use super::*;
 
     #[test]
+    fn what_both_ends_of_a_copy_say_is_told() {
+        let heard = std::sync::Arc::new(crate::task::tests::Heard::default());
+        let task = Task::new(heard.clone(), Default::default());
+        let sh = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let mut sender = sh("printf sent; echo from >&2; exit 3");
+        let mut receiver = sh("cat; echo to >&2; exit 4");
+        let went = passed(&task, &mut sender, &mut receiver).unwrap();
+        assert_eq!(went, (4, 3, "sent".to_string()));
+        let mut said = heard.0.lock().unwrap().clone();
+        said.sort();
+        assert_eq!(said, ["from\n", "to\n"]);
+    }
+
+    #[test]
     fn one_cp_on_one_runner_else_a_pipe_of_two() {
-        let side = |cli: &Cli, path: &str| (cli.clone(), path.to_string());
-        let (here, boxed, other) = (Cli::Local, Cli::runner("box"), Cli::runner("other"));
-        let plan = |cli: &Cli, args: &[&str]| (cli.clone(), strings(args));
+        let task = crate::task::tests::unwatched();
+        let side = |on: &str, path: &str| (Cli::on(on, &task), path.to_string());
+        let (here, boxed, other) = ("local", "box", "other");
+        let plan = |on: &str, args: &[&str]| (on.to_string(), strings(args));
+        let copy_commands =
+            |src: &(Cli, String), dst: &(Cli, String)| -> Vec<(String, Vec<String>)> {
+                let named = |cli: Cli| {
+                    let on = ["local", "box", "other"];
+                    on.into_iter()
+                        .find(|on| Cli::on(on, &task).is(&cli))
+                        .unwrap()
+                        .to_string()
+                };
+                let all = super::copy_commands(src, dst).into_iter();
+                all.map(|(cli, args)| (named(cli), args)).collect()
+            };
         assert_eq!(
-            copy_commands(&side(&here, "./a"), &side(&here, "m:b")),
-            [plan(&here, &["vm", "cp", "./a", "m:b"])]
+            copy_commands(&side(here, "./a"), &side(here, "m:b")),
+            [plan(here, &["vm", "cp", "./a", "m:b"])]
         );
         assert_eq!(
-            copy_commands(&side(&boxed, "m:a"), &side(&boxed, "n:b")),
-            [plan(&boxed, &["vm", "cp", "m:a", "n:b"])]
+            copy_commands(&side(boxed, "m:a"), &side(boxed, "n:b")),
+            [plan(boxed, &["vm", "cp", "m:a", "n:b"])]
         );
         assert_eq!(
-            copy_commands(&side(&boxed, "m:a"), &side(&here, "b")),
+            copy_commands(&side(boxed, "m:a"), &side(here, "b")),
             [
-                plan(&boxed, &["vm", "cp", "m:a", "-"]),
-                plan(&here, &["vm", "cp", "-", "b"])
+                plan(boxed, &["vm", "cp", "m:a", "-"]),
+                plan(here, &["vm", "cp", "-", "b"])
             ]
         );
         assert_eq!(
-            copy_commands(&side(&boxed, "m:a"), &side(&other, "n:b"))[1],
-            plan(&other, &["vm", "cp", "-", "n:b"])
+            copy_commands(&side(boxed, "m:a"), &side(other, "n:b"))[1],
+            plan(other, &["vm", "cp", "-", "n:b"])
         );
         assert_eq!(local_side("a:b"), "./a:b");
         assert_eq!(local_side("/a:b"), "/a:b");

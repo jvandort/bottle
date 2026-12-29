@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime};
 use crate::activity::idle;
 use crate::log::log;
 use crate::repos::Repo;
+use crate::task::Task;
 use crate::threads::{self, Thread};
 
 /// How often each bottle is looked at: a minute at most.
@@ -113,12 +114,12 @@ impl Idle {
         })
     }
 
-    /// Takes the snapshot that's due, or puts it off.
-    pub fn snapshot(&self, due: &Due) {
+    /// Takes the snapshot that's due, for `task`, or puts it off.
+    pub fn snapshot(&self, task: &Task, due: &Due) {
         let bottle = &due.thread.bottle;
         log!("bottle.daemon", "{bottle}: at rest, snapshotting it");
         // An engine of its own: one keeps what it learns in cells, for one thread.
-        let engine = crate::engine::Engine::default();
+        let engine = crate::engine::Engine::new(task.clone());
         let taken = threads::snapshot_idle(&engine, &due.repo, &due.thread, due.check);
         if let Err(e) = &taken {
             log!("bottle.daemon", "{bottle}: its snapshot failed: {e}");

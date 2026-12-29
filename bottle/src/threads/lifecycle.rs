@@ -100,7 +100,7 @@ pub fn create(
         coming: Vec::new(),
         archived: None,
     };
-    let thread = with_others(repo, &thread, true)?;
+    let thread = with_others(engine.task(), repo, &thread, true)?;
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     make_bottle(engine, repo, &thread, &[])?;
@@ -109,7 +109,7 @@ pub fn create(
         save(repo, &thread, Vec::new())
     })();
     if let Err(e) = registered {
-        crate::interrupt::shielded(|| undo(engine, repo, &thread));
+        undo(&engine.undoing(), repo, &thread);
         return Err(e);
     }
     Ok(thread)
@@ -177,7 +177,8 @@ pub(super) fn make_bottle(
         }
         Some(_) => match make_sidecar(engine, repo, thread, &repos_) {
             // The thread is what's wanted: it goes on without, as when its sidecar doesn't start.
-            Err(e) => crate::log::say!(
+            Err(e) => crate::task::say!(
+                engine.task(),
                 "threads",
                 "bottle: thread {name} goes on without its sidecar ({e}); `bottle sidecar add {name}` tries again",
                 name = thread.name
@@ -194,6 +195,7 @@ pub(super) fn make_bottle(
     labelled.labels = BTreeMap::from([("thread".into(), thread.name.clone())]);
     let runner = runner_of(repo, thread)?;
     let placed = disks::place(
+        engine.task(),
         repo,
         thread,
         &spec,
@@ -204,7 +206,7 @@ pub(super) fn make_bottle(
         Ok(placed) => placed,
         Err(e) => {
             if thread.sidecar.is_some() {
-                let _ = crate::interrupt::shielded(|| delete_sidecar(engine, thread));
+                let _ = delete_sidecar(&engine.undoing(), thread);
             }
             return Err(e);
         }
@@ -225,10 +227,10 @@ pub(super) fn make_bottle(
         .map_err(|e| elsewhere(thread, runner.as_deref(), e));
     if let Err(e) = made {
         if thread.sidecar.is_some()
-            && let Err(cleanup) = crate::interrupt::shielded(|| delete_sidecar(engine, thread))
+            && let Err(cleanup) = delete_sidecar(&engine.undoing(), thread)
         {
             // What went wrong is the bottle's: this is said beside it.
-            crate::log::say!("threads", "bottle: {cleanup}");
+            crate::task::say!(engine.task(), "threads", "bottle: {cleanup}");
         }
         return Err(e);
     }
@@ -308,7 +310,7 @@ pub fn set_settings(
             name = thread.name
         ));
     }
-    let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
     let changed = Thread {
         settings,
         ..with_added(repo, thread, add)?
@@ -379,7 +381,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
             name = thread.name
         ));
     }
-    let (_held, thread) = &lock::take(repo, thread, "renamed")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "renamed")?;
     let to = Thread {
         name: new.into(),
         ..thread.clone()
@@ -405,7 +407,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 /// unless there's nothing in them: they stay where they are, for the TUI to show among what
 /// deleted threads left, and a new thread of the same name finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
-    let (_held, thread) = &lock::take(repo, thread, "deleted")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "deleted")?;
     // Where its images were. Deleting its bottle sweeps there while it's still a thread that wants
     // them: they go once it's gone.
     let mut swept: Vec<String> = [
@@ -424,7 +426,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     if !thread.broker {
         delete_sidecar(engine, thread)?;
-        disks::delete_all(repo, thread)?;
+        disks::delete_all(engine.task(), repo, thread)?;
         for (path, lane) in lanes(repo, thread) {
             lane.forget(&path)?;
         }
@@ -455,7 +457,10 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: deleted", thread.name);
-    for runner in swept.iter().filter_map(|r| crate::runners::get(r).ok()) {
+    for runner in swept
+        .iter()
+        .filter_map(|r| crate::runners::get(engine.task(), r).ok())
+    {
         crate::builds::sweep(&runner);
     }
     Ok(())

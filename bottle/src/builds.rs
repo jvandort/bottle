@@ -38,6 +38,7 @@ use crate::features::repo::RepoFeature;
 use crate::features::{self, Feature};
 use crate::images::{self, Hashes, MOUNT, On, Recipe};
 use crate::runners::Runner;
+use crate::task::Task;
 use crate::{machines, updates};
 
 /// Every disk bottle builds records a hash of what it was built from. One whose inputs have changed
@@ -296,7 +297,12 @@ fn build_missing(
 }
 
 fn say_building(tag: &str, runner: &Runner) {
-    crate::log::say!("images", "Building {tag}{}...", place(runner));
+    crate::task::say!(
+        runner.task(),
+        "images",
+        "Building {tag}{}...",
+        place(runner)
+    );
 }
 
 /// Build `tag` from the recipe `recipe` makes of the repos' features, each extracted.
@@ -344,7 +350,8 @@ fn up_to_date(
         &images::apt_repositories(features),
     );
     if !found.unanswered.is_empty() {
-        crate::log::say!(
+        crate::task::say!(
+            runner.task(),
             "images",
             "bottle: couldn't check for newer packages: {}",
             found.unanswered.join("; ")
@@ -358,7 +365,8 @@ fn up_to_date(
         .iter()
         .map(|u| format!("{} {} to {}", u.name, u.from, u.to))
         .collect();
-    crate::log::say!(
+    crate::task::say!(
+        runner.task(),
         "images",
         "Updating {tag}{}: {}...",
         place(runner),
@@ -443,13 +451,13 @@ fn build(
             ..Policy::default()
         }),
     };
-    let mut progress = Progress::new(tag);
+    let mut progress = Progress::new(runner.task(), tag);
     let built = machines::build(&args, &asked, &tar, &runner.cli, &mut |said| {
         progress.say(said)
     });
     progress.ended(built.as_ref().map_or_else(String::as_str, |_| "built"));
     let disk = built.map_err(|e| {
-        if is_gone(&e) || crate::interrupt::check().is_err() {
+        if is_gone(&e) || runner.task().check().is_err() {
             e
         } else {
             format!("building {tag}: {e}")
@@ -461,7 +469,7 @@ fn build(
 
 /// The registry's image `reference`, pulled onto a disk of its own on `runner`, added to `there`.
 fn pull(reference: &str, there: &mut Vec<Disk>, runner: &Runner) -> Result<Disk, String> {
-    crate::log::say!("images", "Pulling {reference}...");
+    crate::task::say!(runner.task(), "images", "Pulling {reference}...");
     let name = new_name(reference.split([':', '@']).next().unwrap_or(reference));
     let inputs = format!("{INPUTS_LABEL}={}", pulled_inputs(reference));
     let size = BUILD_GIB.to_string();
@@ -519,7 +527,7 @@ pub struct Sweeping {
     pub wanted: fn() -> Result<Vec<Wanted>, String>,
     /// What's deleted on the runner named before the images: the sidecars left by threads that have
     /// no bottle, so what they were on can go too.
-    pub first: fn(&str),
+    pub first: fn(&Task, &str),
 }
 
 static SWEEPING: OnceLock<Sweeping> = OnceLock::new();
@@ -538,7 +546,8 @@ pub fn sweep(runner: &Runner) {
         return;
     }
     if let Err(e) = try_sweep(runner) {
-        crate::log::say!(
+        crate::task::say!(
+            runner.task(),
             "images",
             "bottle: couldn't remove stale images{}: {e}",
             place(runner)
@@ -558,7 +567,7 @@ fn try_sweep(runner: &Runner) -> Result<(), String> {
     }
     // First, so what they were on can go too. Each one's deletion sweeps again, which finds the lock
     // held, and leaves it to this one.
-    (sweeping.first)(&runner.name);
+    (sweeping.first)(runner.task(), &runner.name);
     let mut there: Vec<Disk> = machines::disks(&runner.cli)?.into_values().collect();
     // Else they'd be found by nothing, so wanted by nothing.
     convert_old(&mut there, &runner.cli)?;
@@ -572,7 +581,8 @@ fn try_sweep(runner: &Runner) -> Result<(), String> {
         return Ok(());
     }
     machines::remove_disks(&gone, &runner.cli)?;
-    crate::log::say!(
+    crate::task::say!(
+        runner.task(),
         "images",
         "Removed stale image disks{}: {}",
         place(runner),
@@ -617,9 +627,10 @@ fn unwanted(there: &[Disk], keep: &[String]) -> Vec<String> {
     gone.into_iter().map(|d| d.name.clone()).collect()
 }
 
-/// What a build says, passed on as it comes to stderr, and to a log of the build's own (log::build),
+/// What a build says, passed on as it comes to whoever asked, and to a log of the build's own (log::build),
 /// each line after how long the build had taken when the line began: "[12.3s] ".
 struct Progress {
+    task: Task,
     began: Instant,
     /// Whether what's said next begins a line.
     fresh: bool,
@@ -628,8 +639,7 @@ struct Progress {
 
 impl Progress {
     /// Of a build of `tag`, which is starting.
-    fn new(tag: &str) -> Progress {
-        crate::progress::leave();
+    fn new(task: &Task, tag: &str) -> Progress {
         // Never fails a build: one without is as good.
         let mut log = crate::log::build().ok();
         if let Some((log, path)) = &mut log {
@@ -637,6 +647,7 @@ impl Progress {
             crate::log::write("images", &format!("{tag}'s build is in {}", path.display()));
         }
         Progress {
+            task: task.clone(),
             began: Instant::now(),
             fresh: true,
             log: log.map(|(log, _)| log),
@@ -649,7 +660,7 @@ impl Progress {
         if let Some(log) = &mut self.log {
             let _ = log.write_all(&stamped);
         }
-        let _ = std::io::stderr().write_all(&stamped);
+        self.task.output(&stamped);
     }
 
     /// How the build ended, in its log: whoever asked for it says so.

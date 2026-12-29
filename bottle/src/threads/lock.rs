@@ -12,6 +12,7 @@ use std::io::{Read, Seek, Write};
 use std::time::Duration;
 
 use crate::repos::Repo;
+use crate::task::Task;
 
 use super::{Thread, directory, recorded};
 
@@ -25,7 +26,12 @@ pub(super) struct Held {
 
 /// The thread's lock, waited for, and the thread as it is now. `doing` is what's being done to it, as
 /// "stopped". Whoever waits is told what for, and Ctrl-C ends the wait.
-pub(super) fn take(repo: &Repo, thread: &Thread, doing: &str) -> Result<(Held, Thread), String> {
+pub(super) fn take(
+    task: &Task,
+    repo: &Repo,
+    thread: &Thread,
+    doing: &str,
+) -> Result<(Held, Thread), String> {
     let mut said = false;
     loop {
         if let Some(held) = try_take(repo, thread, doing)? {
@@ -33,7 +39,8 @@ pub(super) fn take(repo: &Repo, thread: &Thread, doing: &str) -> Result<(Held, T
         }
         if !said {
             said = true;
-            crate::log::say!(
+            crate::task::say!(
+                task,
                 "threads",
                 "Thread {} is being {}: waiting for that to finish (Ctrl-C to give up)...",
                 thread.name,
@@ -41,7 +48,7 @@ pub(super) fn take(repo: &Repo, thread: &Thread, doing: &str) -> Result<(Held, T
             );
         }
         std::thread::sleep(Duration::from_millis(100));
-        crate::interrupt::check()?;
+        task.check()?;
     }
 }
 

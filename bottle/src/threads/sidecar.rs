@@ -5,6 +5,7 @@ use crate::bottles::State;
 use crate::engine::{self, Engine, Mount, Order};
 use crate::repos::{Repo, Which, check_repo_spec};
 use crate::specs::Spec;
+use crate::task::Task;
 
 use super::checkouts::mounts;
 use super::state::state_of;
@@ -37,7 +38,7 @@ pub(super) fn make_sidecar(
         engine::validate_spec(&sidecar.spec(repo, Which::Sidecar)?)?,
         Which::Sidecar,
     )?;
-    let disks = super::disks::place(repo, thread, &spec, true, &runner)?;
+    let disks = super::disks::place(engine.task(), repo, thread, &spec, true, &runner)?;
     engine.create(&Order {
         owner: &directory(repo, &thread.name),
         name: &thread.sidecar_bottle(),
@@ -60,7 +61,8 @@ pub(super) fn delete_sidecar(engine: &Engine, thread: &Thread) -> Result<bool, S
     let name = thread.sidecar_bottle();
     let row = &engine.status(std::slice::from_ref(&name))?[&name];
     if row.state.runner_off() {
-        crate::log::say!(
+        crate::task::say!(
+            engine.task(),
             "threads",
             "bottle: thread {t}'s sidecar, {name}, is left on runner {r}, which is off: it's deleted, its record \
              with it, when the runner's on again and the thread next gets a bottle (or `bottle delete {t}`)",
@@ -109,12 +111,10 @@ fn bring_sidecar(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), St
     make_sidecar(engine, repo, thread, &repos_)?;
     engine
         .join(&thread.bottle, &thread.sidecar_bottle(), &context)
-        .map_err(
-            |e| match crate::interrupt::shielded(|| delete_sidecar(engine, thread)) {
-                Ok(_) => e,
-                Err(cleanup) => format!("{e}; deleting it again also failed: {cleanup}"),
-            },
-        )
+        .map_err(|e| match delete_sidecar(&engine.undoing(), thread) {
+            Ok(_) => e,
+            Err(cleanup) => format!("{e}; deleting it again also failed: {cleanup}"),
+        })
 }
 
 /// Whether the thread's bottle has its sidecar, whatever that one's state: neither it going on
@@ -139,13 +139,15 @@ pub(super) fn start_sidecar(
     let (state, granted) = sidecar_state(engine, thread)?;
     if !has_it((state, granted)) {
         if !bring {
-            crate::log::say!(
+            crate::task::say!(
+                engine.task(),
                 "threads",
                 "bottle: thread {name} is without its sidecar: `bottle sidecar add {name}` makes it"
             );
         } else if let Err(e) = bring_sidecar(engine, repo, thread) {
-            crate::interrupt::check()?;
-            crate::log::say!(
+            engine.task().check()?;
+            crate::task::say!(
+                engine.task(),
                 "threads",
                 "bottle: thread {name} goes on without its sidecar ({e}); `bottle sidecar add {name}` tries again"
             );
@@ -158,7 +160,8 @@ pub(super) fn start_sidecar(
     let bottle = thread.sidecar_bottle();
     // Stopped by you, it's left so by what only comes to a running thread.
     if !bring && state == State::Stopped && stopped_by_you(engine, &bottle)? {
-        crate::log::say!(
+        crate::task::say!(
+            engine.task(),
             "threads",
             "bottle: thread {name}'s sidecar is stopped: `bottle sidecar start {name}` starts it"
         );
@@ -168,7 +171,8 @@ pub(super) fn start_sidecar(
         refit(engine, &bottle, sidecar.spec(repo, Which::Sidecar));
     }
     if let Err(e) = engine.start(&bottle) {
-        crate::log::say!(
+        crate::task::say!(
+            engine.task(),
             "threads",
             "bottle: thread {name}'s sidecar didn't start ({e}); the thread goes on without it"
         );
@@ -183,7 +187,8 @@ pub(super) fn refit(engine: &Engine, bottle: &str, spec: Result<Spec, String>) {
         .and_then(|spec| engine::validate_spec(&spec))
         .and_then(|spec| engine.refit(bottle, &spec));
     if let Err(e) = given {
-        crate::log::say!(
+        crate::task::say!(
+            engine.task(),
             "threads",
             "bottle: {bottle} starts with the memory and nested virtualization it had ({e})"
         );
@@ -218,7 +223,7 @@ fn stopped_by_you(engine: &Engine, bottle: &str) -> Result<bool, String> {
 /// Stop the thread's sidecar alone, its disk kept, whatever the thread's doing. Nothing starts it but a
 /// command for it, or the thread's own next start. False if it was stopped already.
 pub fn sidecar_stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
-    let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
     let (name, bottle) = (&thread.name, thread.sidecar_bottle());
     engine.forget(std::slice::from_ref(&bottle));
     // By its bottle, as stop_sidecar.
@@ -239,7 +244,7 @@ pub fn sidecar_stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<boo
 /// Start the running thread's sidecar, with the memory and nested virtualization its settings come to
 /// now. False if it was running already.
 pub fn sidecar_start(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
-    let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
     let bottle = thread.sidecar_bottle();
     engine.forget(&[thread.bottle.clone(), bottle.clone()]);
     let was = engine.status(std::slice::from_ref(&bottle))?[&bottle].state;
@@ -333,7 +338,7 @@ pub fn set_sidecar(
             Which::Sidecar,
         )?;
     }
-    let (_held, thread) = &lock::take(repo, thread, "configured")?;
+    let (_held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     let changed = Thread {
         sidecar,
@@ -367,7 +372,7 @@ pub fn set_sidecar(
 /// sidecar is kept through a pause, so nothing is lost. A thread that's being changed meanwhile (one
 /// being resumed has its sidecar before its bottle) holds its lock, and is left for the next time.
 /// Best effort: what fails is said, and the rest go on.
-pub fn delete_left_sidecars(runner: &str) {
+pub fn delete_left_sidecars(task: &Task, runner: &str) {
     let left = |thread: &Thread,
                 bottles: &std::collections::BTreeMap<String, crate::bottles::Bottle>|
      -> bool {
@@ -378,7 +383,7 @@ pub fn delete_left_sidecars(runner: &str) {
     let Ok(bottles) = crate::bottles::load() else {
         return;
     };
-    let engine = Engine::default();
+    let engine = Engine::new(task.clone());
     for repo in crate::repos::known() {
         for thread in super::record::every(&repo).unwrap_or_default() {
             if !left(&thread, &bottles) {
@@ -395,13 +400,15 @@ pub fn delete_left_sidecars(runner: &str) {
             }
             let name = thread.sidecar_bottle();
             match delete_sidecar(&engine, &thread) {
-                Ok(true) => crate::log::say!(
+                Ok(true) => crate::task::say!(
+                    engine.task(),
                     "threads",
                     "Deleted {name}, thread {}'s sidecar, left on runner {runner} when it had no bottle",
                     thread.name
                 ),
                 Ok(false) => {}
-                Err(e) => crate::log::say!(
+                Err(e) => crate::task::say!(
+                    engine.task(),
                     "threads",
                     "bottle: couldn't delete {name}, thread {}'s sidecar, left on runner {runner}: {e}",
                     thread.name

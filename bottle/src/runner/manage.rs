@@ -4,11 +4,13 @@
 use std::io;
 use std::process::{Command, Stdio};
 
+use crate::task::Task;
+
 use super::ssh::Runner;
 use super::{Entry, mark, other, registered, registry, write_registry};
 
 /// Checks a machine, copies bottle-runner there, and adds it as runner `name`.
-pub fn add(name: &str, destination: &str) -> io::Result<()> {
+pub fn add(task: &Task, name: &str, destination: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "local"
         || name.starts_with('-')
@@ -29,7 +31,7 @@ pub fn add(name: &str, destination: &str) -> io::Result<()> {
             known.ssh
         )));
     }
-    let runner = Runner::new(name, destination);
+    let runner = Runner::new(task, name, destination);
     let missing = runner.missing()?;
     if !missing.is_empty() {
         return Err(other(format!(
@@ -89,8 +91,8 @@ pub struct Checked {
 }
 
 /// What runner `target` (a name), or the machine at DESTINATION `target`, is and lacks.
-pub fn check(target: &str) -> io::Result<Checked> {
-    let runner = Runner::named(target).unwrap_or_else(|_| Runner::new(target, target));
+pub fn check(task: &Task, target: &str) -> io::Result<Checked> {
+    let runner = Runner::named(task, target).unwrap_or_else(|_| Runner::new(task, target, target));
     let found = runner.found()?;
     let get = |k: &str| found.get(k).cloned().unwrap_or_default();
     Ok(Checked {
@@ -104,17 +106,17 @@ pub fn check(target: &str) -> io::Result<Checked> {
 
 /// ssh to runner `name`, on its shared connection, running `command` there, if there's any, with
 /// ssh's own choice of whether it has a terminal.
-pub fn ssh_command(name: &str, command: &[String]) -> io::Result<Command> {
-    let mut ssh = Runner::named(name)?.ssh(None);
+pub fn ssh_command(task: &Task, name: &str, command: &[String]) -> io::Result<Command> {
+    let mut ssh = Runner::named(task, name)?.ssh(None);
     ssh.args(command);
     Ok(ssh)
 }
 
 /// Runner `name` as it was added, its being detached left as it is.
-fn added(name: &str) -> io::Result<Runner> {
+fn added(task: &Task, name: &str) -> io::Result<Runner> {
     let entry = registered()?.remove(name);
     let entry: Entry = entry.ok_or_else(|| other(format!("no runner named {name}")))?;
-    Ok(Runner::new(name, entry.ssh))
+    Ok(Runner::new(task, name, entry.ssh))
 }
 
 /// Whether runner `name` is detached.
@@ -126,8 +128,8 @@ pub fn is_detached(name: &str) -> io::Result<bool> {
 }
 
 /// The machines running on runner `name`, by their names there.
-pub fn running(name: &str) -> io::Result<Vec<String>> {
-    let runner = added(name)?;
+pub fn running(task: &Task, name: &str) -> io::Result<Vec<String>> {
+    let runner = added(task, name)?;
     runner.ensure_dist()?;
     let output = runner
         .cli(&["vm".into(), "ls".into(), "--json".into()], Some(false))
@@ -147,8 +149,8 @@ pub fn running(name: &str) -> io::Result<Vec<String>> {
 }
 
 /// Stops machine `machine` on runner `name`.
-pub fn stop(name: &str, machine: &str) -> io::Result<()> {
-    let runner = added(name)?;
+pub fn stop(task: &Task, name: &str, machine: &str) -> io::Result<()> {
+    let runner = added(task, name)?;
     let out = runner
         .cli(&["vm".into(), "stop".into(), machine.into()], Some(false))
         .stdin(Stdio::null())
@@ -166,7 +168,7 @@ pub fn detach(name: &str, stopped: &[String]) -> io::Result<()> {
 }
 
 /// Attaches runner `name` again, once it answers: the machines stopped when it was detached.
-pub fn attach(name: &str) -> io::Result<Vec<String>> {
+pub fn attach(task: &Task, name: &str) -> io::Result<Vec<String>> {
     let entry = registered()?
         .remove(name)
         .ok_or_else(|| other(format!("no runner named {name}")))?;
@@ -178,7 +180,7 @@ pub fn attach(name: &str) -> io::Result<Vec<String>> {
         .iter()
         .filter_map(|m| m.as_str().map(String::from))
         .collect();
-    Runner::new(name, entry.ssh).found()?;
+    Runner::new(task, name, entry.ssh).found()?;
     mark(name, None)?;
     Ok(stopped)
 }

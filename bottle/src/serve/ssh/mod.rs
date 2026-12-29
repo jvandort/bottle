@@ -51,7 +51,7 @@ fn join(
     stream: UnixStream,
 ) -> (String, u64, u64) {
     let name = &bottle.bind.bottle;
-    let command = match peers::sshd(bound, &bottle.bind, address) {
+    let command = match peers::sshd(&crate::serve::task(), bound, &bottle.bind, address) {
         Ok(command) => crate::machines::argv(&command),
         Err(NoSsh::Refused(why)) => {
             log!("bottle.daemon", "{name}: no ssh at {address}: {why}");
