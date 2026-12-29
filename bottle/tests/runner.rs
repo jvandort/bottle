@@ -1,6 +1,5 @@
 //! `bottle runner` and `vm --runner`, end to end, out of a VM and without root: ssh is a stand-in that
-//! runs each command here, in a home of the runner's own, and makes a forward (-R) a symlink; the
-//! runner's bottle-runner is this workspace's, copied there as from a distribution; a machine's boot
+//! runs each command here, in a home of the runner's own; the runner's bottle-runner is this workspace's, copied there as from a distribution; a machine's boot
 //! is a stand-in running bottle-agent on the machine's socket, so exec reaches it.
 //!
 //! Linux only: the stand-in runner runs bottle-agent here, and bottle-agent is Linux's.
@@ -8,12 +7,10 @@
 
 mod harness;
 
-use harness::{eventually, manifest};
+use harness::manifest;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::net::UnixListener;
-use std::os::unix::process::CommandExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -264,90 +261,6 @@ fn a_runner_is_added_kept_up_to_date_and_asked_anything_bottle_runner_does() {
     );
     f.ok(&["runner", "rm", "box"]);
     assert_eq!(f.ok(&["runner", "ls"]), "");
-}
-
-#[test]
-fn a_forward_whose_key_is_denied_isnt_tried_again() {
-    let f = Fixture::new("n");
-    f.ok(&["runner", "add", "box", "--ssh", "box"]);
-    let denied = f.dir.join("denied");
-    fs::write(&denied, "").unwrap();
-    let asked = || {
-        fs::read_to_string(f.dir.join("ssh.log"))
-            .unwrap()
-            .lines()
-            .count()
-    };
-    let before = asked();
-    // It ends by itself.
-    let out = f
-        .command(&["runner", "forward", "box", "/there.sock=/here.sock"])
-        .env("FAKE_SSH_DENIED", &denied)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        said.contains("Permission denied") && said.contains("until it's next asked for"),
-        "{said}"
-    );
-    // Cancelling what a dead one left makes no connection, so only the other asks for the key.
-    assert_eq!(asked() - before, 2);
-}
-
-#[test]
-fn a_forward_makes_sockets_here_reachable_there_until_its_stopped() {
-    let f = Fixture::new("f");
-    f.ok(&["runner", "add", "box", "--ssh", "box"]);
-    let here = f.dir.join("here.sock");
-    let listener = UnixListener::bind(&here).unwrap();
-    let there = f.there().join(".bottle/services/git.sock");
-    let pair = format!("{}={}", there.display(), here.display());
-    // As bottle serve starts it: the leader of a process group of its own.
-    let mut forward = f
-        .command(&["runner", "forward", "box", &pair])
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    eventually("the forward", || there.exists());
-    let mut routed = std::os::unix::net::UnixStream::connect(&there).unwrap();
-    routed.write_all(b"from the runner").unwrap();
-    let (mut accepted, _) = listener.accept().unwrap();
-    let mut got = [0; 15];
-    accepted.read_exact(&mut got).unwrap();
-    assert_eq!(&got, b"from the runner");
-
-    // Its ssh, dropped, is made again.
-    let pid = forward.id() as i32;
-    Command::new("pkill")
-        .args(["-P", &pid.to_string(), "-f", "sleep"])
-        .status()
-        .unwrap();
-    Command::new("pkill")
-        .args(["-P", &pid.to_string()])
-        .status()
-        .unwrap();
-    fs::remove_file(&there).unwrap();
-    eventually("the forward made again", || there.exists());
-
-    // Told to stop, it and its ssh end.
-    harness::signal_group(pid as u32, rustix::process::Signal::TERM);
-    forward.wait().unwrap();
-    eventually("its ssh ended", || {
-        let left = Command::new("pgrep")
-            .args(["-g", &pid.to_string()])
-            .output()
-            .unwrap();
-        left.stdout.is_empty()
-    });
-    let mut said = String::new();
-    forward
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut said)
-        .unwrap();
-    assert!(said.contains("forwarding to box"), "{said}");
 }
 
 /// What a build sends there, it sends on a command's stdin.

@@ -21,12 +21,10 @@
 //! GIT_SSH_VARIANT=simple. `runner check` says what a machine (a runner's, or one to add) is and
 //! what it lacks, and adds nothing.
 //!
-//! `runner forward NAME THERE=HERE...` makes each unix socket HERE, on this machine, reachable
-//! there at THERE, over the shared connection, which it holds open for as long as it runs: connected again
-//! whenever ssh drops, waiting longer each time, up to a minute. It ends when it's told to
-//! (SIGTERM, its ssh with it: it's that process group's leader, as bottle serve starts it) or when
-//! whoever started it has gone. bottle serve runs one per runner its bottles are on, for its
-//! services' sockets.
+//! bottle serve keeps each unix socket of its services reachable on a runner its bottles are on
+//! (forward::forward_until, in a thread of its own), over the shared connection, which it holds
+//! open while it does: connected again whenever ssh drops, waiting longer each time, up to a
+//! minute.
 //!
 //! `runner detach` is for turning a runner off: it pauses the threads running there, so their
 //! snapshots are here and they can resume anywhere, and stops its other running machines (asking
@@ -70,7 +68,7 @@ pub use there::{command, passthrough, reached};
 const USAGE: &str = "runner add NAME --ssh DESTINATION | runner ls [--json] | runner rm NAME \
                      | runner ssh NAME [COMMAND]... | runner check NAME|DESTINATION [--json] \
                      | runner detach NAME [--offline] | runner attach NAME \
-                     | runner home NAME | runner forward NAME THERE=HERE...";
+                     | runner home NAME";
 
 /// ssh's own failures, connecting or authenticating, exit 255.
 const SSH_FAILED: i32 = 255;

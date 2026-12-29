@@ -17,19 +17,8 @@ use super::{MOST_BACKOFF, other};
 /// What the command that holds a forward says once it sees its sockets there.
 const UP: &str = "bottle: forwarded";
 
-/// `runner forward NAME THERE=HERE...` (see the module's doc).
-pub(super) fn forward(name: &str, forwards: &[String]) -> io::Result<()> {
-    let parent = rustix::process::getppid();
-    forward_until(
-        name,
-        forwards,
-        &|| rustix::process::getppid() != parent,
-        &|_| (),
-    )
-}
-
-/// Forwards `forwards` (THERE=HERE) to runner `name` until `gone` says to stop: `runner forward`'s
-/// loop, which bottle serve runs in a thread of its own for each runner it forwards to. `now` is told
+/// Forwards `forwards` (THERE=HERE) to runner `name` until `gone` says to stop. bottle serve runs it
+/// in a thread of its own for each runner it forwards to. `now` is told
 /// each time they're there (Ok), and each time they aren't, and why. It ends, too, if the runner
 /// wouldn't have the key, or its use was refused here: trying again would only ask again.
 pub fn forward_until(

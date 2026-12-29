@@ -106,6 +106,31 @@ fn its_fetch_reaches_the_hub_here_through_its_runners_forward() {
 }
 
 #[test]
+fn its_runners_forward_is_made_again_when_its_ssh_drops() {
+    let d = Drone::new();
+    assert!(has(&d.guest_connects(FETCH, None), b"HTTP/1.1 200"));
+    // The ssh that holds the forward (bottle serve's, its remote command's `cat` by now), gone, as
+    // when the runner's connection drops; and the forward with it.
+    let there = d.there();
+    let serve = format!("serve --control {}", d.f.home.join("serve.sock").display());
+    let pid = std::process::Command::new("pgrep")
+        .args(["-f", &serve])
+        .output()
+        .unwrap();
+    let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
+    let killed = std::process::Command::new("pkill")
+        .args(["-P", &pid, "-x", "cat"])
+        .status()
+        .unwrap();
+    assert!(
+        killed.success(),
+        "no ssh of bottle serve {pid:?} holds {there}"
+    );
+    std::fs::remove_file(&there).unwrap();
+    assert!(has(&d.guest_connects(FETCH, None), b"HTTP/1.1 200"));
+}
+
+#[test]
 fn it_fetches_and_pushes_again_once_bottle_serve_is_back() {
     let d = Drone::new();
     assert!(has(&d.guest_connects(FETCH, None), b"HTTP/1.1 200"));

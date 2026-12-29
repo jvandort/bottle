@@ -1,4 +1,4 @@
-//! `runner add|ls|rm|check|detach|attach|home|ssh|forward`.
+//! `runner add|ls|rm|check|detach|attach|home|ssh`.
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -8,7 +8,6 @@ use std::process::{ExitCode, Stdio};
 
 use crate::FAILED;
 
-use super::forward::forward;
 use super::ssh::Runner;
 use super::{Entry, USAGE, home, left, now, other, registered, registry, write_registry};
 
@@ -34,7 +33,6 @@ pub fn main(
         (Some("detach"), [name, flag]) if flag == "--offline" => detach(name, true, pause_on),
         (Some("attach"), [name]) => attach(name, clear_left),
         (Some("home"), [name]) => home(name).map(|home| println!("{home}")),
-        (Some("forward"), [name, forwards @ ..]) if !forwards.is_empty() => forward(name, forwards),
         (Some("ssh"), [name, command @ ..]) => {
             return match Runner::named(name) {
                 // Its stdin, stdout and terminal this process's: git's, say.

@@ -8,7 +8,7 @@
 //!
 //! What a machine routes to bottle serve goes to its sockets here (services.rs); on a runner, to
 //! sockets there, under its user's home (services_sockets), which bottle serve forwards here, over
-//! its shared connection, while it answers bottles there (forwards; `runner forward`), to sockets of
+//! its shared connection, while it answers bottles there (forwards), to sockets of
 //! that runner's own. Those there are named for this machine (controller_key), so two machines
 //! bottle runs on can share a runner.
 
@@ -91,7 +91,7 @@ impl Runner {
             .collect())
     }
 
-    /// What bottle serve forwards to a runner while it answers bottles there, as `runner forward`
+    /// What bottle serve forwards to a runner while it answers bottles there, as forward_until
     /// takes it: each of its services' sockets there, =, its own.
     pub fn forwards(&self) -> Result<Vec<String>, String> {
         let here = daemon::services_sockets();
