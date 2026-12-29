@@ -297,11 +297,11 @@ fn unpack_here(reader: &mut dyn Read, to: &Path, src_arg: &str) -> io::Result<St
     Ok(target.display().to_string())
 }
 
-/// `script` run in `machine` by `exec`, with `path` as its $1 and `stdin`: its stdout and stderr
-/// piped here.
+/// `script` run in `machine` by `vm exec`, with `path` as its $1 and `stdin`: its stdout and
+/// stderr piped here. This program is bottle-runner, which has machines' commands under `vm`.
 fn in_machine(machine: &str, script: &str, path: &str, stdin: Stdio) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
-        .args(["exec", machine, "--", "sh", "-c", script, "sh", path])
+        .args(["vm", "exec", machine, "--", "sh", "-c", script, "sh", path])
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
