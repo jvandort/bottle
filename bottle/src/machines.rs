@@ -205,18 +205,18 @@ pub fn argv(command: &Command) -> Vec<String> {
 
 pub use crate::runner::SAYS;
 
-/// bottle-runner's or this program's message, from the last line either wrote on stderr
-/// ("bottle-vm: ...", "bottle: error: ..."), else stderr as it is.
+/// bottle-runner's or this program's last message on stderr ("bottle-runner: ...", "bottle: error:
+/// ..."), to its end, else stderr as it is. A message can be of many lines: a machine that didn't
+/// start is said with the ends of its logs, which say why.
 pub fn error_of(stderr: &str) -> String {
     let stderr = stderr.trim();
-    for line in stderr.lines().rev() {
-        for program in SAYS.iter().chain(&["bottle: error: "]) {
-            if let Some(message) = line.strip_prefix(program) {
-                return message.to_string();
-            }
-        }
-    }
-    stderr.to_string()
+    let starts = std::iter::once(0).chain(stderr.match_indices('\n').map(|(at, _)| at + 1));
+    let messages = starts.filter_map(|at| {
+        let from = &stderr[at..];
+        from.strip_prefix(SAYS)
+            .or_else(|| from.strip_prefix("bottle: error: "))
+    });
+    messages.last().unwrap_or(stderr).to_string()
 }
 
 fn run(cli: &Cli, args: &[String], input: Option<&[u8]>) -> Result<String, Error> {
@@ -698,11 +698,14 @@ mod tests {
     }
 
     #[test]
-    fn its_message_is_the_last_line_it_said() {
+    fn its_message_is_the_last_it_said_to_its_end() {
         assert_eq!(
-            error_of("warming up\nbottle-vm: no machine m\n"),
+            error_of("warming up\nbottle-runner: one\nbottle-runner: no machine m\n"),
             "no machine m"
         );
+        // Its machine's log is part of what it says, not a message of its own.
+        let failed = "starting m: the VM ended\nboot.log:\nbottle-vm: /dev/kvm: Permission denied";
+        assert_eq!(error_of(&format!("bottle-runner: {failed}\n")), failed);
         assert_eq!(error_of("bottle-runner: no image i\n"), "no image i");
         assert_eq!(error_of("something else\n"), "something else");
     }

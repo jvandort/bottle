@@ -176,7 +176,7 @@ impl Runner {
     /// Refused as unreachable if what exited `code`, having said `said`, was ssh failing to get
     /// there, not bottle-runner there failing.
     pub(super) fn reached_by(&self, code: Option<i32>, said: &[&str]) -> io::Result<()> {
-        if code != Some(SSH_FAILED) || said.iter().any(|l| SAYS.iter().any(|s| l.starts_with(s))) {
+        if code != Some(SSH_FAILED) || said.iter().any(|l| l.starts_with(SAYS)) {
             return Ok(());
         }
         let mut why = said.last().copied().unwrap_or("ssh failed").to_string();
