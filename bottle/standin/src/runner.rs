@@ -10,9 +10,9 @@
 //! remotes fetching heads are the repo itself, as the bottle's record in $BOTTLE_HOME says.
 //!
 //! An exec is recorded, with what it was given on stdin, and answered as a machine that meets the
-//! bottle contract would: the checks pass (or name what $FAKE_CLI_MISSING says is missing), the
-//! hosts and directories a bottle's set up with are taken as given, a key script says a key, and
-//! shpool is pretended, its sessions kept in the state (a session in a machine's "exited" is one
+//! bottle contract would: the checks pass (or name what $FAKE_CLI_MISSING says is missing), its CA
+//! is trusted at once, the hosts and directories a bottle's set up with are taken as given, a key
+//! script says a key, and shpool is pretended, its sessions kept in the state (a session in a machine's "exited" is one
 //! whose program has, which shpool lists all the same), as is an event sent to its agent (event).
 //! Anything else runs, its paths in the machine made its directory's.
 //!
@@ -23,7 +23,7 @@
 //! disk is gone as the first build, pull, or root begins.
 //!
 //! $FAKE_CLI_FAIL makes steps fail (a comma-separated list), as bottle-runner would: create,
-//! configure, resize (configure's memory), start, delete, build, or an exec's contract, hosts, mkdir or workspace (create and
+//! configure, resize (configure's memory), start, delete, build, or an exec's contract, trust, hosts, mkdir or workspace (create and
 //! delete for one machine alone as create:NAME, delete:NAME); failures
 //! look like bottle-runner's, `bottle-vm: ...` on stderr, exit 1. $FAKE_CLI_SLOW makes them take
 //! $FAKE_CLI_SLOW_SECONDS (default 30), to be interrupted. An exec whose command has
@@ -200,6 +200,8 @@ fn step_of(argv: &[String]) -> &'static str {
     };
     if script.starts_with("# bottle contract") {
         "contract"
+    } else if script.starts_with("# bottle trusts its CA") {
+        "trust"
     } else if script.contains("/etc/hosts") {
         "hosts"
     } else if script.starts_with("install -d -o") {
@@ -1145,7 +1147,7 @@ fn exec(name: &str, rest: &[String]) -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        "hosts" => return ExitCode::SUCCESS,
+        "hosts" | "trust" => return ExitCode::SUCCESS,
         // As root, it makes them genie's: here, they're made.
         "mkdir" => {
             for word in words(&command[2])

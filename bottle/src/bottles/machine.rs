@@ -50,8 +50,34 @@ pub(super) fn start_machine(known: &Known, bottle: &Bottle) -> Result<(), String
     })?;
     step("Starting its machine", || {
         runner_of(bottle)?.start(bottle.machine())
-    })
+    })?;
+    if exec_setting_up(bottle, &sh(TRUSTING), USER).is_err() {
+        crate::log::say!(
+            "bottles",
+            "bottle: {} doesn't trust its machine's CA yet, so HTTPS through its cache may fail \
+             until it does",
+            bottle.name
+        );
+    }
+    Ok(())
 }
+
+/// Waits up to ten seconds for the bottle to trust its machine's CA, if it was given one. It does
+/// once the system's bundle, which NODE_EXTRA_CA_CERTS also names, has the CA. The entrypoint adds
+/// it as the machine starts, but nothing waits for the entrypoint. A program that reads the bundle
+/// as it starts, such as Claude Code, would otherwise read the old one and refuse the new CA's
+/// certificates. update-ca-certificates moves a complete new bundle into place, so a bundle that
+/// has the CA is complete. The script fails if it waits the whole time.
+const TRUSTING: &str = r#"# bottle trusts its CA
+ca=/run/bottle/ca.crt bundle=/etc/ssl/certs/ca-certificates.crt
+[ -f "$ca" ] || exit 0
+cert=$(grep -v -- ----- "$ca" | tr -d '\n')
+i=0
+until tr -d '\n' < "$bundle" 2>/dev/null | grep -qF "$cert"; do
+  i=$((i + 1))
+  [ "$i" -lt 100 ] || exit 1
+  sleep 0.1
+done"#;
 
 /// The policy the bottle's machine decides its connections by (services::network): what its
 /// features cache, and what it routes to bottle serve: its services, ssh to bottles, and its

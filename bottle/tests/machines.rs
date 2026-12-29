@@ -82,7 +82,10 @@ fn its_steps_in_order_the_record_first() {
         .map(|c| c[0].as_str().unwrap().to_string())
         .collect();
     assert_eq!(order, ["create", "start"]);
-    assert_eq!(f.steps("t"), ["contract", "hosts", "mkdir", "workspace"]);
+    assert_eq!(
+        f.steps("t"),
+        ["trust", "contract", "hosts", "mkdir", "workspace"]
+    );
     let users: Vec<Value> = f
         .execs("t")
         .iter()
@@ -593,6 +596,22 @@ fn the_images_bottle_image_made_are_used_as_they_are() {
             .all(|d| d["labels"].get("bottle.inputs").is_some()),
         "{disks:?}"
     );
+}
+
+#[test]
+fn a_machine_that_doesnt_trust_its_ca_in_time_is_used_all_the_same() {
+    let f = Bottle::new();
+    let out = f.with(&["new", "t"], &[("FAKE_CLI_FAIL", "trust")]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains(&format!(
+            "bottle: {} doesn't trust its machine's CA yet",
+            f.bottle_name("t")
+        )),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(f.steps("t")[..2], ["trust", "contract"]);
 }
 
 // --- rolled back -----------------------------------------------------------------
@@ -1585,8 +1604,9 @@ fn a_stopped_bottle_started_again_isnt_set_up_again() {
     let steps = f.steps("t").len();
     f.set_machine("t", json!({"state": "stopped"}));
     f.ok(&["exec", "t", "--", "true"]);
-    // Its CA, bottle serve's names and what the contract checked are on its disk, from when it was made.
-    assert_eq!(f.steps("t").len(), steps);
+    // Bottle serve's names and what the contract checked are on its disk, from when it was made.
+    // Only its CA is waited for again, since a machine may get a new one as it starts.
+    assert_eq!(f.steps("t")[steps..], ["trust"]);
 }
 
 #[test]

@@ -157,7 +157,8 @@ TLS is taken off with a CA of its own, made in `~/.bottle/vm/krun/ca/<machine>`
 as it starts. Its certificate is given to the bottle at `/run/bottle/ca.crt`,
 on `/run`'s tmpfs, as it boots, for the image to trust: bottle's base image
 puts it in its trust store as it starts (whose bundle `NODE_EXTRA_CA_CERTS`
-names, for Node tools). A machine with no such hosts has none. The CA carries a name constraint
+names, for Node tools). bottle waits for that before it runs anything in a
+bottle it has started. A machine with no such hosts has none. The CA carries a name constraint
 permitting only those hosts, which the bottle's own TLS clients enforce: a
 certificate for any other site is refused, whoever signs it. A constraint on a
 host also covers the names below it (`github.com` covers `gist.github.com`);
