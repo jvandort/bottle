@@ -6,9 +6,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::succeeds;
-use crate::lanes::Lane;
-use crate::notes;
 use crate::repos::{self, OtherRepo, Repo, Settings};
 use crate::snapshots;
 use crate::store::{self, Content};
@@ -37,7 +34,7 @@ pub struct Thread {
     #[serde(default = "workspace", skip_serializing_if = "is_workspace")]
     pub workspace: String,
     /// Where they have its repo's shared notes checked out, chosen and kept the same way. Unsaid, it's
-    /// notes::REPO_MOUNT itself.
+    /// specs::REPO_NOTES itself.
     #[serde(default = "repo_notes", skip_serializing_if = "is_repo_notes")]
     pub repo_notes: String,
     /// The repos it works in beside its own, each since a bottle of it was made with it. Its own to
@@ -62,11 +59,11 @@ fn is_workspace(path: &str) -> bool {
 }
 
 fn repo_notes() -> String {
-    notes::REPO_MOUNT.into()
+    crate::specs::REPO_NOTES.into()
 }
 
 fn is_repo_notes(path: &str) -> bool {
-    path == notes::REPO_MOUNT
+    path == crate::specs::REPO_NOTES
 }
 
 /// A repo a thread works in beside its own.
@@ -220,31 +217,6 @@ pub fn load_any(repo: &Repo, name: &str) -> Result<Thread, String> {
         ));
     };
     read(&slot)
-}
-
-/// Of `names`, those of other repos' threads (`<repo key>/<thread>`, lanes::Lane::of_repos) that
-/// there are, archived or not. One is there if its repo has it or `repo` still has the remote for
-/// its lane, which goes with the thread: either will do, since a repo that was moved can't be asked.
-pub fn of_other_repos<'a>(repo: &Repo, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let there = |name: &str| {
-        let Some((key, thread)) = name.split_once('/') else {
-            return false;
-        };
-        let remote = Lane::of_repos(key, thread).remote().to_string();
-        // Whether there's a record, not whether it can be read: one that can't is still there.
-        succeeds(
-            &["config", "--get", &format!("remote.{remote}.url")],
-            Some(&repo.path),
-        ) || (is_name(thread)
-            && repos::known()
-                .iter()
-                .any(|r| r.key() == key && store::current_slot(&directory(r, thread)).is_some()))
-    };
-    names
-        .into_iter()
-        .filter(|name| there(name))
-        .map(String::from)
-        .collect()
 }
 
 /// The repo's threads, by name: not the archived ones.

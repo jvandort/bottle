@@ -55,6 +55,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+/// What bottle-runner's own messages start with: what it says of machines and disks is bottle-vm's,
+/// which is in it.
+pub const SAYS: [&str; 2] = ["bottle-runner: ", "bottle-vm: "];
+
 mod commands;
 mod dist;
 mod forward;

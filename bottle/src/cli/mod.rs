@@ -29,9 +29,6 @@ mod thread_commands;
 
 pub(crate) use thread_commands::{archive_asking, claude, delete_asking, thread_table};
 
-const PICK: &str = "choose one from a list";
-const RUNNER_HELP: &str = "the runner to make its bottle on (default: the repo's, from `bottle configure`, else this machine)";
-
 type Outcome = Result<i32, String>;
 
 /// bottle's commands, with `args` (the program's name first).

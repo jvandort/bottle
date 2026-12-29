@@ -203,9 +203,7 @@ pub fn argv(command: &Command) -> Vec<String> {
         .collect()
 }
 
-/// What bottle-runner's own messages start with: what it says of machines and disks is bottle-vm's,
-/// which is in it.
-pub const SAYS: [&str; 2] = ["bottle-runner: ", "bottle-vm: "];
+pub use crate::runner::SAYS;
 
 /// bottle-runner's or this program's message, from the last line either wrote on stderr
 /// ("bottle-vm: ...", "bottle: error: ..."), else stderr as it is.

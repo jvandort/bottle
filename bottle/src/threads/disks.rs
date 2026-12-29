@@ -95,7 +95,7 @@ fn new_name(thread: &Thread, path: &str, sidecar: bool) -> String {
         thread.bottle.clone()
     };
     let at = path.trim_start_matches('/').replace('/', "-");
-    let random = crate::bottles::uuid();
+    let random = crate::uuid();
     format!("{bottle}-{at}-{}", &random[..6])
 }
 

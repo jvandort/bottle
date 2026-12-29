@@ -389,7 +389,7 @@ fn new_name(what: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     let words: Vec<&str> = words.split('-').filter(|w| !w.is_empty()).collect();
-    let random = crate::bottles::uuid();
+    let random = crate::uuid();
     format!("{}-{}", words.join("-"), &random[..8])
 }
 

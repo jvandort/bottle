@@ -1,7 +1,6 @@
 //! Making a bottle: its mounts and sidecar planned, its machine made and set up, rolled back if that fails.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::control::{HEADS, NO_FETCH_THROUGH, Remote, UPSTREAM};
@@ -124,7 +123,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     let now = now();
     let bottle = Bottle {
         name: name.into(),
-        id: uuid(),
+        id: crate::uuid(),
         image: features::BASE.into(),
         created: now,
         status: Made::Creating,
@@ -252,17 +251,6 @@ pub fn features_with(
 ) -> Result<(Vec<String>, Vec<features::repo::RepoFeature>), String> {
     let planned = plan_mounts(mounts)?;
     with_repo_features(specs, mounts, &planned, false)
-}
-
-pub fn uuid() -> String {
-    let mut bytes = [0u8; 16];
-    if let Ok(mut random) = fs::File::open("/dev/urandom") {
-        let _ = std::io::Read::read_exact(&mut random, &mut bytes);
-    }
-    // A version 4 UUID, as hex.
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Each requested mount worked out, with its repo, all at once, as each asks git a few things;

@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 
 use crate::advice::advice;
 use crate::engine::Engine;
+use crate::git::succeeds;
+use crate::lanes::Lane;
 use crate::notes;
 use crate::repos::{self, OtherRepo, Repo};
+use crate::store;
 
 use super::checkouts::{lanes, mounts, register_lanes};
-use super::record::{WorkRepo, every};
+use super::record::{WorkRepo, directory, every, is_name};
 use super::sidecar::{has_it, sidecar_state, sidecar_told};
 use super::{Thread, WORKSPACE, lock, save};
 
@@ -353,6 +356,31 @@ fn with_these(
         });
     }
     Ok(thread)
+}
+
+/// Of `names`, those of other repos' threads (`<repo key>/<thread>`, lanes::Lane::of_repos) that
+/// there are, archived or not. One is there if its repo has it or `repo` still has the remote for
+/// its lane, which goes with the thread: either will do, since a repo that was moved can't be asked.
+pub fn of_other_repos<'a>(repo: &Repo, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let there = |name: &str| {
+        let Some((key, thread)) = name.split_once('/') else {
+            return false;
+        };
+        let remote = Lane::of_repos(key, thread).remote().to_string();
+        // Whether there's a record, not whether it can be read: one that can't is still there.
+        succeeds(
+            &["config", "--get", &format!("remote.{remote}.url")],
+            Some(&repo.path),
+        ) || (is_name(thread)
+            && repos::known()
+                .iter()
+                .any(|r| r.key() == key && store::current_slot(&directory(r, thread)).is_some()))
+    };
+    names
+        .into_iter()
+        .filter(|name| there(name))
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]

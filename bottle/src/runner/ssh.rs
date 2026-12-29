@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::{env, fs, io};
 
-use crate::machines::SAYS;
+use super::SAYS;
 
 use super::commands::mark;
 use super::dist::{dist_for, sums};

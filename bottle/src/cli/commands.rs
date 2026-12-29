@@ -4,7 +4,8 @@ use clap::{Arg, ArgAction, Command};
 
 use crate::repos;
 
-use super::{PICK, RUNNER_HELP};
+const PICK: &str = "choose one from a list";
+const RUNNER_HELP: &str = "the runner to make its bottle on (default: the repo's, from `bottle configure`, else this machine)";
 
 pub(super) fn thread_arg(optional: bool) -> Arg {
     let arg = Arg::new("thread").value_name("THREAD");
