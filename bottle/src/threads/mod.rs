@@ -49,6 +49,7 @@ mod state;
 mod takeover;
 mod wanted;
 
+pub use crate::repos::Settings;
 pub use archive::{archive, archive_now, unarchive};
 pub use checkouts::{places, unchanged, working};
 pub use lifecycle::{
@@ -58,8 +59,8 @@ pub use lifecycle::{
 pub use others::{Given, others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
-    Settings, Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_other_repos,
-    repo_of, snapshot_size, snapshot_taken,
+    Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_other_repos, repo_of,
+    snapshot_size, snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach, copy, exec, start, stop};

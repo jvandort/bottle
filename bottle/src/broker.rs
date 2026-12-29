@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use crate::repos::{self, Repo};
 use crate::specs::Spec;
 
-pub const NAME: &str = "broker";
+pub const NAME: &str = repos::BROKER;
 
 pub fn spec() -> Spec {
     let strings = |s: &[&str]| s.iter().map(|s| s.to_string()).collect();

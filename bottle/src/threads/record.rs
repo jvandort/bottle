@@ -1,7 +1,6 @@
-//! A thread's record: its configuration (Thread, Settings), kept in its slot (see store.rs) with
+//! A thread's record: its configuration (Thread, and its Settings, which are repos'), kept in its slot (see store.rs) with
 //! its snapshot while it has one, and found again by name.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,103 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::git::succeeds;
 use crate::lanes::Lane;
 use crate::notes;
-use crate::repos::{self, OtherRepo, Repo, Which};
+use crate::repos::{self, OtherRepo, Repo, Settings};
 use crate::snapshots;
-use crate::specs::Spec;
 use crate::store::{self, Content};
 
 const RECORD: &str = "thread.json";
-
-/// What a thread has that the repo's settings don't, or a sidecar has that a new one doesn't (its
-/// base): features it adds or changes the options of (by name: one can't be taken away), disks it
-/// adds or changes the size of (by path: the same, and its root's too), and its own memory, runner
-/// and nested virtualization. What it doesn't say, it has as its base has
-/// it, as that is when a bottle's made.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(from = "WrittenSettings")]
-pub struct Settings {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub features: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<String>,
-    /// Whether it has nested virtualization, to run VMs of its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nested: Option<bool>,
-    /// Its disks' sizes, by path, `/` its root's.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub disks: BTreeMap<String, String>,
-}
-
-/// Settings as they're written: as Settings are, or as they were before disks were one thing, its
-/// root's size `disk`.
-#[derive(Deserialize)]
-struct WrittenSettings {
-    #[serde(default)]
-    features: Vec<String>,
-    #[serde(default)]
-    memory: Option<String>,
-    #[serde(default)]
-    disk: Option<String>,
-    #[serde(default)]
-    runner: Option<String>,
-    #[serde(default)]
-    nested: Option<bool>,
-    #[serde(default)]
-    disks: BTreeMap<String, String>,
-}
-
-impl From<WrittenSettings> for Settings {
-    fn from(written: WrittenSettings) -> Settings {
-        Settings {
-            features: written.features,
-            memory: written.memory,
-            runner: written.runner,
-            nested: written.nested,
-            disks: crate::specs::disks_of(written.disk, written.disks),
-        }
-    }
-}
-
-impl Settings {
-    /// `base`, a spec, with these over it.
-    pub fn over(&self, base: &Spec) -> Spec {
-        let mut spec = base.clone();
-        spec.features = repos::merge_features(&base.features, &self.features);
-        if let Some(memory) = &self.memory {
-            spec.memory = memory.clone();
-        }
-        if let Some(nested) = self.nested {
-            spec.nested = nested;
-        }
-        spec.disks.extend(self.disks.clone());
-        spec
-    }
-
-    /// The spec a thread's bottle, or its sidecar, is made from: the repo's, with these over it.
-    pub fn spec(&self, repo: &Repo, which: Which) -> Result<Spec, String> {
-        Ok(self.over(&repo.spec_for(which)?))
-    }
-
-    /// Where a thread's bottle, or its sidecar, is made: its own runner, else the repo's
-    /// (Repo::runner_for says what None is).
-    pub fn runner(&self, repo: &Repo, which: Which) -> Result<Option<String>, String> {
-        match &self.runner {
-            Some(runner) => Ok(Some(runner.clone())),
-            None => repo.runner_for(which),
-        }
-    }
-
-    /// Whether it says anything of a spec: else its spec is its base's.
-    pub fn changes_spec(&self) -> bool {
-        let spec = Settings {
-            runner: None,
-            ..self.clone()
-        };
-        spec != Settings::default()
-    }
-}
 
 /// A thread's configuration: written only by what changes it (new, configure, rename, a runner
 /// given), never by using it. What its bottle is, and when it was last used, is the bottle's
@@ -434,7 +341,9 @@ pub fn notes_dir(repo: &Repo, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::specs::Spec;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn names_are_kebab_case() {
