@@ -34,12 +34,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use ratatui::{Frame, Terminal};
 
-use crate::cli::output::ago;
 use crate::engine::Engine;
 use crate::lanes::{Lane, Place, Refs};
 use crate::repos::{self, Repo};
 use crate::review::{self, Proposal};
 use crate::sizes::{Size, Walk};
+use crate::units::ago;
 use crate::{git, obsidian, prompt, threads};
 
 /// A cell of a table's row.

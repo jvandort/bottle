@@ -9,10 +9,9 @@ use std::{env, fs, io};
 
 use super::SAYS;
 
-use super::commands::mark;
 use super::dist::{dist_for, sums};
 use super::{
-    CONNECT_TIMEOUT, DIST, MANIFEST, MAX_CONTROL_PATH, PERSIST, SSH_FAILED, other, registered,
+    CONNECT_TIMEOUT, DIST, MANIFEST, MAX_CONTROL_PATH, PERSIST, SSH_FAILED, mark, other, registered,
 };
 
 /// A runner, as this machine reaches it.

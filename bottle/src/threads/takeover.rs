@@ -7,7 +7,7 @@
 //! answers it, and bottle serve answers a machine only by the runner it's bound on, so one of the
 //! same name there reaches nothing of the thread's. The runner keeps a note of it (runner::leave,
 //! which detaches it, so its coming back is an attach), and attaching it again asks to delete it,
-//! once the thread has something newer than it: a bottle, or a snapshot taken since (clear_left).
+//! once the thread has something newer than it: a bottle, or a snapshot taken since (left_on).
 //!
 //! Its disks on that runner are left there too, and the new bottle gets new ones, empty: those
 //! left are deleted, unasked, as the runner's attached again (the user agreed to that, taking it
@@ -126,123 +126,126 @@ pub fn takeover(
     Ok(moved)
 }
 
-/// Delete the machines left on runner `name` when their threads were taken over, each that the user
-/// agrees to, told first what it has that its thread's lane doesn't. One whose thread has nothing
-/// newer (no bottle, nor a snapshot taken since) is kept, unasked: it's the thread's latest. One
-/// whose thread isn't found (its repo moved, or it was deleted) is asked about as that. With no
-/// terminal to ask on, each is kept, and the next attach asks again. Then what a sweep there
-/// deletes (builds::sweep): sidecars left by threads that have no bottle, and images nothing wants.
-pub fn clear_left(name: &str) -> Result<(), String> {
+/// A machine left on a runner when its thread was taken over.
+pub struct Left {
+    runner: String,
+    pub machine: String,
+    /// The thread taken over, and its repo's path, as they were then.
+    pub thread: String,
+    repo: String,
+    /// When it was, in seconds.
+    pub at: f64,
+    /// Where in it the thread's repo is.
+    workdir: Option<String>,
+}
+
+/// The machines left on runner `name` when their threads were taken over, those that are still
+/// there: one that's gone is forgotten.
+pub fn left_on(name: &str) -> Result<Vec<Left>, String> {
     let on = runners::get(name)?;
-    let mut failed = Vec::new();
+    let mut left = Vec::new();
     for (machine, about) in runner::left(name).map_err(|e| e.to_string())? {
         if on.state(&machine)?.is_none() {
             runner::unleave(name, &machine).map_err(|e| e.to_string())?;
             continue;
         }
-        let thread_name = about["thread"].as_str().unwrap_or_default();
-        let repo_path = about["repo"].as_str().unwrap_or_default();
-        let at = about["at"].as_f64().unwrap_or_default();
+        let said = |key: &str| about[key].as_str().map(String::from);
+        left.push(Left {
+            runner: name.into(),
+            machine,
+            thread: said("thread").unwrap_or_default(),
+            repo: said("repo").unwrap_or_default(),
+            at: about["at"].as_f64().unwrap_or_default(),
+            workdir: said("workdir"),
+        });
+    }
+    Ok(left)
+}
+
+impl Left {
+    /// What the machine has that its thread's lane doesn't, for the user to read before agreeing to
+    /// delete it: it's started, to be asked. None if its thread has nothing newer (no bottle, nor a
+    /// snapshot taken since): it's the thread's latest, and to be kept. One whose thread isn't found
+    /// (its repo moved, or it was deleted) has what can't be told.
+    pub fn loses(&self) -> Result<Option<Vec<String>>, String> {
+        let on = runners::get(&self.runner)?;
+        let place = format!("{}, left on {}", self.machine, self.runner);
         let found = repos::known()
             .into_iter()
-            .find(|r| r.path.to_str() == Some(repo_path))
-            .and_then(|r| load(&r, thread_name).ok().map(|t| (r, t)));
-        let place = format!("{machine}, left on {name}");
-        let lost = match &found {
-            None => vec![format!(
-                "what it has can't be told: there's no thread {thread_name} in a repo at {repo_path} \
-                 (moved, or deleted)"
-            )],
-            Some((repo, thread)) => {
-                let engine = Engine::default();
-                let bottle =
-                    engine.status(std::slice::from_ref(&thread.bottle))?[&thread.bottle].state;
-                if bottle == State::Missing && !snapshot_taken(repo, thread).is_some_and(|t| t > at)
-                {
-                    println!(
-                        "Kept {machine} on {name}: thread {thread_name}, taken over from it, has nothing newer"
-                    );
-                    continue;
-                }
-                // The thread still has every repo it had then, as its record keeps them. One it's
-                // had since isn't in the machine, which then says nothing of it.
-                let mut all = working(repo, thread);
-                if let (Some(own), Some(workdir)) = (all.first_mut(), about["workdir"].as_str()) {
-                    own.path = workdir.into();
-                }
-                let asked = on.start(&machine).and_then(|()| {
-                    all.into_iter()
-                        .map(|one| {
-                            let script = ["sh".into(), "-c".into(), work_script(&one.path)];
-                            let work = on.exec(&machine, &script, Some(USER), None)?;
-                            Ok((one, work))
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                });
-                match asked {
-                    Ok(found) => {
-                        let mut lost = Vec::new();
-                        for (one, work) in found {
-                            lost.extend(unpushed(&one, &work, &place)?);
-                        }
-                        lost
-                    }
-                    Err(e) => vec![format!("whatever is in it, which couldn't be asked ({e})")],
-                }
+            .find(|r| r.path.to_str() == Some(&self.repo))
+            .and_then(|r| load(&r, &self.thread).ok().map(|t| (r, t)));
+        let Some((repo, thread)) = &found else {
+            return Ok(Some(vec![format!(
+                "what it has can't be told: there's no thread {} in a repo at {} (moved, or deleted)",
+                self.thread, self.repo
+            )]));
+        };
+        let engine = Engine::default();
+        let bottle = engine.status(std::slice::from_ref(&thread.bottle))?[&thread.bottle].state;
+        if bottle == State::Missing && !snapshot_taken(repo, thread).is_some_and(|t| t > self.at) {
+            return Ok(None);
+        }
+        // The thread still has every repo it had then, as its record keeps them. One it's
+        // had since isn't in the machine, which then says nothing of it.
+        let mut all = working(repo, thread);
+        if let (Some(own), Some(workdir)) = (all.first_mut(), &self.workdir) {
+            own.path = workdir.into();
+        }
+        let asked = on.start(&self.machine).and_then(|()| {
+            all.into_iter()
+                .map(|one| {
+                    let script = ["sh".into(), "-c".into(), work_script(&one.path)];
+                    let work = on.exec(&self.machine, &script, Some(USER), None)?;
+                    Ok((one, work))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        });
+        let found = match asked {
+            Ok(found) => found,
+            Err(e) => {
+                return Ok(Some(vec![format!(
+                    "whatever is in it, which couldn't be asked ({e})"
+                )]));
             }
         };
-        println!(
-            "{place} when thread {thread_name} was taken over, {}, has:",
-            crate::cli::output::ago(at)
-        );
-        if lost.is_empty() {
-            println!("  nothing the lane lacks");
+        let mut lost = Vec::new();
+        for (one, work) in found {
+            lost.extend(unpushed(&one, &work, &place)?);
         }
-        for line in &lost {
-            println!("  {line}");
-        }
-        if !runner::ask(&format!("Delete {machine}? [y/N] ")) {
-            println!("Kept {machine} on {name}: `bottle runner attach {name}` asks again");
-            continue;
-        }
-        match on.delete(&machine) {
-            Ok(()) => {
-                runner::unleave(name, &machine).map_err(|e| e.to_string())?;
-                println!("Deleted {machine}");
-            }
-            Err(e) => failed.push(format!("{machine}: {e}")),
+        Ok(Some(lost))
+    }
+
+    /// Deletes it.
+    pub fn delete(&self) -> Result<(), String> {
+        runners::get(&self.runner)?.delete(&self.machine)?;
+        runner::unleave(&self.runner, &self.machine).map_err(|e| e.to_string())
+    }
+}
+
+/// The disks left on runner `name`, each by a thread deleted or given a new one in its place, to be
+/// deleted unasked, as that was agreed to (delete_left_disk). One a machine there still has isn't
+/// among them, but stays with it, for the next attach. One that's gone is forgotten.
+pub fn left_disks_on(name: &str) -> Result<Vec<String>, String> {
+    let left = runner::left_disks(name).map_err(|e| e.to_string())?;
+    if left.is_empty() {
+        return Ok(left);
+    }
+    let there = runners::get(name)?.disks()?;
+    let mut disks = Vec::new();
+    for disk in left {
+        match there.get(&disk) {
+            Some(found) if found.machine.is_some() => {}
+            Some(_) => disks.push(disk),
+            None => runner::unleave_disk(name, &disk).map_err(|e| e.to_string())?,
         }
     }
-    // Disks, each left by a thread deleted or given a new one in its place: deleted unasked, as
-    // that was agreed to. One a machine kept above still has stays with it, for the next attach.
-    let disks = runner::left_disks(name).map_err(|e| e.to_string())?;
-    if !disks.is_empty() {
-        let there = on.disks()?;
-        for disk in disks {
-            match there.get(&disk) {
-                Some(found) if found.machine.is_some() => continue,
-                Some(_) => match on.remove_disk(&disk) {
-                    Ok(()) => println!("Deleted disk {disk}, left on {name}"),
-                    Err(e) => {
-                        failed.push(format!("disk {disk}: {e}"));
-                        continue;
-                    }
-                },
-                None => {}
-            }
-            runner::unleave_disk(name, &disk).map_err(|e| e.to_string())?;
-        }
-    }
-    // Sidecars left by threads paused while it was off, and the images nothing wants.
-    crate::builds::sweep(&on);
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "couldn't delete what's left on {name} ({}): `bottle runner attach {name}` tries again",
-            failed.join("; ")
-        ))
-    }
+    Ok(disks)
+}
+
+/// Deletes disk `disk`, left on runner `name`.
+pub fn delete_left_disk(name: &str, disk: &str) -> Result<(), String> {
+    runners::get(name)?.remove_disk(disk)?;
+    runner::unleave_disk(name, disk).map_err(|e| e.to_string())
 }
 
 fn now() -> f64 {

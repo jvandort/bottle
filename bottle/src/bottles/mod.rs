@@ -47,7 +47,7 @@ pub use state::{Known, State, Status, status};
 
 mod record;
 
-pub use record::{Bottle, Mount, SshGrant, get, load, touch};
+pub use record::{Bottle, Mount, SshGrant, get, load, on, touch};
 
 pub const USER: &str = "genie";
 /// In genie's home.

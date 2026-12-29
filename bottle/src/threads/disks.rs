@@ -452,7 +452,7 @@ pub fn losses(repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
         let used = (listed.get(&disk.runner).and_then(Option::as_ref))
             .and_then(|all| all.get(&disk.name).map(|&(used, _)| used));
         let used = match used {
-            Some(bytes) => format!("{} of it used", crate::cli::output::human_size(bytes)),
+            Some(bytes) => format!("{} of it used", crate::units::human_size(bytes)),
             None => "how much of it is used can't be asked".into(),
         };
         lines.push(format!(

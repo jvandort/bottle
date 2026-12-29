@@ -1083,10 +1083,11 @@ cargo xtask test -- -p bottle
 
 bottle is a Rust program (this directory, in the repo's Cargo workspace; `bin/bottle` builds and runs it from a
 checkout). It runs machines, and has images built, only by running bottle-runner, never by linking what's in it
-(`tests/boundary.rs` checks). What a thread is, is `src/threads.rs`'s; its bottle,
-`src/bottles.rs`'s, through `src/engine.rs`; what you type, `src/cli.rs`'s; bottle
-serve, `src/serve/`'s; features, `src/features.rs`'s (which says what a feature's
-`devcontainer-feature.json` may hold; `features_tests.rs` checks it) and `images.rs`'s (what builds
+(`tests/boundary.rs` checks). What a thread is, is `src/threads/`'s; its bottle,
+`src/bottles/`'s, through `src/engine.rs`; the other machines bottles are on, `src/runner/`'s; what
+you type, what's printed, and what you're asked, `src/cli/`'s; bottle
+serve, `src/serve/`'s; features, `src/features/`'s (which says what a feature's
+`devcontainer-feature.json` may hold; `src/features/format_tests.rs` checks it) and `images.rs`'s (what builds
 their images).
 
 ### bottle-runner

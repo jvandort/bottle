@@ -11,8 +11,8 @@ use crate::repos::{Repo, Which};
 use crate::threads::{self, Settings, Thread};
 use crate::{broker, notes, notes_menu, obsidian, picker, prompt, repos};
 
-use super::output::{ago, human_size};
 use super::{Named, Outcome, arg, args, current, flag};
+use crate::units::{ago, human_size};
 
 /// The thread `given` names, THREAD or REPO/THREAD, which there must be.
 pub(super) fn named_thread(given: &str) -> Result<(Named, Thread), String> {
@@ -407,7 +407,7 @@ fn offer_takeover(
          did since: that bottle is deleted when {runner} is attached again.",
         runner = plan.runner,
         state = plan.state,
-        when = super::output::ago(plan.taken),
+        when = ago(plan.taken),
     );
     if plan.unpushed.is_empty() {
         println!("The snapshot has nothing your lane lacks.");

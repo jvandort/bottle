@@ -497,13 +497,85 @@ pub(super) fn command() -> Command {
                      `ls`, `rm NAME`, `ssh NAME [COMMAND]`, `check NAME|DESTINATION`, `detach NAME [--offline]`, \
                      `attach NAME`). A runner bottle has bottles on is removed only once they're deleted.",
                 )
-                .disable_help_flag(true)
-                .arg(
-                    Arg::new("arguments")
-                        .value_name("...")
-                        .num_args(0..)
-                        .trailing_var_arg(true)
-                        .allow_hyphen_values(true),
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("add")
+                        .about("check a machine, and add it as a runner")
+                        .arg(runner_arg("NAME", "what to call it"))
+                        .arg(
+                            Arg::new("ssh")
+                                .long("ssh")
+                                .value_name("DESTINATION")
+                                .required(true)
+                                .help("where ssh reaches it: a Host of ~/.ssh/config, or user@host"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("ls")
+                        .visible_alias("list")
+                        .about("each runner, how it is, and what's on it")
+                        .arg(json_arg()),
+                )
+                .subcommand(
+                    Command::new("rm")
+                        .about("forget a runner bottle has no bottles on")
+                        .arg(runner_arg("NAME", "the runner")),
+                )
+                .subcommand(
+                    Command::new("ssh")
+                        .about("ssh to a runner, on the connection bottle keeps to it")
+                        .arg(runner_arg("NAME", "the runner"))
+                        .arg(
+                            Arg::new("command")
+                                .value_name("COMMAND")
+                                .num_args(0..)
+                                .trailing_var_arg(true)
+                                .allow_hyphen_values(true)
+                                .help("what to run there (default: a shell)"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("check")
+                        .about("what a machine is, and what it lacks to be a runner")
+                        .arg(runner_arg("NAME|DESTINATION", "a runner, or where ssh reaches a machine"))
+                        .arg(json_arg()),
+                )
+                .subcommand(
+                    Command::new("detach")
+                        .about("get a runner ready to be turned off: its threads paused, the rest stopped")
+                        .arg(runner_arg("NAME", "the runner"))
+                        .arg(
+                            Arg::new("offline")
+                                .long("offline")
+                                .action(ArgAction::SetTrue)
+                                .help("it's off already: ask it nothing"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("attach")
+                        .about("use a detached runner again, once it answers")
+                        .arg(runner_arg("NAME", "the runner")),
+                )
+                .subcommand(
+                    Command::new("home")
+                        .about("its user's home there")
+                        .hide(true)
+                        .arg(runner_arg("NAME", "the runner")),
                 ),
         )
+}
+
+/// A runner command's runner.
+fn runner_arg(value: &'static str, help: &'static str) -> Arg {
+    Arg::new("runner")
+        .value_name(value)
+        .required(true)
+        .help(help)
+}
+
+fn json_arg() -> Arg {
+    Arg::new("json")
+        .long("json")
+        .action(ArgAction::SetTrue)
+        .help("as JSON")
 }

@@ -57,7 +57,7 @@ pub use lifecycle::{
     rename, set_settings, unmerged,
 };
 pub use others::{Given, of_other_repos, others_changed, save_others};
-pub use pause::{losses, pause, snapshot_idle};
+pub use pause::{losses, pause, pause_on, snapshot_idle};
 pub use record::{
     Thread, all, archived, exists, is_name, load, load_any, notes_dir, repo_of, snapshot_size,
     snapshot_taken,
@@ -68,7 +68,7 @@ pub use sidecar::{
     Reaches, delete_left_sidecars, set_sidecar, sidecar_shell, sidecar_start, sidecar_stop,
 };
 pub use state::{last_active, recent, state_of, states};
-pub use takeover::{clear_left, takeover, takeover_plan};
+pub use takeover::{delete_left_disk, left_disks_on, left_on, takeover, takeover_plan};
 pub use wanted::wanted;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than

@@ -95,6 +95,49 @@ fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     Ok(())
 }
 
+/// Pause every thread running on runner `name`, of every repo bottle knows and the broker's, each
+/// asking its agent first, all at once: their names. One that fails is said, and fails the whole,
+/// once all are done.
+pub fn pause_on(name: &str) -> Result<Vec<String>, String> {
+    let there = crate::bottles::on(name)?;
+    let mut running = Vec::new();
+    for repo in crate::repos::known()
+        .into_iter()
+        .chain([crate::broker::repo()])
+    {
+        let on: Vec<Thread> = super::all(&repo)?
+            .into_iter()
+            .filter(|t| there.contains(&t.bottle))
+            .collect();
+        let states = super::states(&Engine::default(), &repo, &on)?;
+        running.extend(
+            on.into_iter()
+                .filter(|t| states[&t.name].status.state == State::Running)
+                .map(|t| (repo.clone(), t)),
+        );
+    }
+    let paused: Vec<Result<String, String>> = std::thread::scope(|scope| {
+        let pausing: Vec<_> = running
+            .iter()
+            .map(|(repo, thread)| {
+                scope.spawn(move || {
+                    // An engine of its own: one keeps what it learns in cells, for one thread.
+                    let engine = Engine::default();
+                    pause(&engine, repo, thread, true)
+                        .map(|()| thread.name.clone())
+                        .map_err(|e| format!("couldn't pause thread {}: {e}", thread.name))
+                })
+            })
+            .collect();
+        pausing.into_iter().map(|p| p.join().unwrap()).collect()
+    });
+    let failed: Vec<String> = paused.iter().filter_map(|p| p.clone().err()).collect();
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
+    Ok(paused.into_iter().filter_map(Result::ok).collect())
+}
+
 /// Snapshot the running thread and keep its bottle, as bottle serve does when the agent's been quiet
 /// a while (serve/idle.rs). Returns whether it was taken. The agent isn't asked, since the bottle
 /// is kept and what only its context holds isn't lost. With `check`, it's put off while the bottle
@@ -321,7 +364,7 @@ fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
     let last = match super::snapshot_size(repo, thread) {
         Some(size) => format!(
             "The last snapshot of this thread took {}.",
-            crate::cli::output::human_size(size)
+            crate::units::human_size(size)
         ),
         None => "This thread has no snapshot yet.".into(),
     };

@@ -1,0 +1,187 @@
+//! Runners added, listed, and forgotten, what one has and lacks, and one detached to be turned off, and
+//! attached again. What's asked of the user on the way, and said, is cli/runner.rs's.
+
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::process::Stdio;
+
+use super::ssh::Runner;
+use super::{Entry, mark, other, registered, registry, write_registry};
+
+/// Checks a machine, copies bottle-runner there, and adds it as runner `name`.
+pub fn add(name: &str, destination: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name == "local"
+        || name.starts_with('-')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        return Err(other(format!(
+            "invalid runner name {name:?}: use letters, digits, '.', '_' or '-', and not local"
+        )));
+    }
+    let mut registry = registry()?;
+    if let Some(known) = registry.runners.get(name)
+        && known.ssh != destination
+    {
+        return Err(other(format!(
+            "runner {name} is already {}; `bottle runner rm {name}` first",
+            known.ssh
+        )));
+    }
+    let runner = Runner::new(name, destination);
+    let missing = runner.missing()?;
+    if !missing.is_empty() {
+        return Err(other(format!(
+            "{destination} can't be a runner yet; it needs: {}",
+            missing.join("; ")
+        )));
+    }
+    runner.ensure_dist()?;
+    registry
+        .runners
+        .entry(name.to_string())
+        .or_insert_with(|| Entry {
+            ssh: destination.to_string(),
+            rest: Default::default(),
+        });
+    write_registry(&registry)
+}
+
+/// A runner added.
+pub struct Listed {
+    pub name: String,
+    /// Where ssh reaches it.
+    pub ssh: String,
+    /// Since when it's been detached, in seconds, if it is.
+    pub detached: Option<f64>,
+}
+
+/// Every runner added, by name.
+pub fn list() -> io::Result<Vec<Listed>> {
+    let listed = registered()?.into_iter().map(|(name, entry)| Listed {
+        name,
+        detached: entry
+            .rest
+            .get("detached")
+            .map(|d| d["at"].as_f64().unwrap_or_default()),
+        ssh: entry.ssh,
+    });
+    Ok(listed.collect())
+}
+
+/// Forgets runner `name`. Nothing there is touched, so what's bottle's there is to be deleted first.
+pub fn remove(name: &str) -> io::Result<()> {
+    let mut registry = registry()?;
+    if registry.runners.remove(name).is_none() {
+        return Err(other(format!("no runner named {name}")));
+    }
+    write_registry(&registry)
+}
+
+/// What a machine is, and what it lacks to be a runner.
+pub struct Checked {
+    pub os: String,
+    pub arch: String,
+    pub kvm: bool,
+    pub git: bool,
+    pub missing: Vec<String>,
+}
+
+/// What runner `target` (a name), or the machine at DESTINATION `target`, is and lacks.
+pub fn check(target: &str) -> io::Result<Checked> {
+    let runner = Runner::named(target).unwrap_or_else(|_| Runner::new(target, target));
+    let found = runner.found()?;
+    let get = |k: &str| found.get(k).cloned().unwrap_or_default();
+    Ok(Checked {
+        os: get("os"),
+        arch: get("arch"),
+        kvm: get("kvm") == "yes",
+        git: get("git") == "yes",
+        missing: runner.missing()?,
+    })
+}
+
+/// This process become ssh to runner `name`, on its shared connection, running `command` there, if
+/// there's any: its stdin, stdout, and terminal are this process's (git's, say). Returns only why it
+/// couldn't.
+pub fn become_ssh(name: &str, command: &[String]) -> io::Error {
+    match Runner::named(name) {
+        Ok(runner) => other(format!("ssh: {}", runner.ssh(None).args(command).exec())),
+        Err(e) => e,
+    }
+}
+
+/// Runner `name` as it was added, its being detached left as it is.
+fn added(name: &str) -> io::Result<Runner> {
+    let entry = registered()?.remove(name);
+    let entry: Entry = entry.ok_or_else(|| other(format!("no runner named {name}")))?;
+    Ok(Runner::new(name, entry.ssh))
+}
+
+/// Whether runner `name` is detached.
+pub fn is_detached(name: &str) -> io::Result<bool> {
+    let entry = registered()?.remove(name);
+    Ok(entry
+        .ok_or_else(|| other(format!("no runner named {name}")))?
+        .detached())
+}
+
+/// The machines running on runner `name`, by their names there.
+pub fn running(name: &str) -> io::Result<Vec<String>> {
+    let runner = added(name)?;
+    runner.ensure_dist()?;
+    let output = runner
+        .cli(&["vm".into(), "ls".into(), "--json".into()], Some(false))
+        .stdin(Stdio::null())
+        .output()?;
+    runner.reached(&output)?;
+    if !output.status.success() {
+        return Err(other(String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let listed: Vec<bottle_formats::listing::Machine> =
+        serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+    Ok(listed
+        .into_iter()
+        .filter(|m| m.state == bottle_formats::listing::State::Running)
+        .map(|m| m.name)
+        .collect())
+}
+
+/// Stops machine `machine` on runner `name`.
+pub fn stop(name: &str, machine: &str) -> io::Result<()> {
+    let runner = added(name)?;
+    let out = runner
+        .cli(&["vm".into(), "stop".into(), machine.into()], Some(false))
+        .stdin(Stdio::null())
+        .output()?;
+    runner.reached(&out)?;
+    if !out.status.success() {
+        return Err(other(format!("couldn't stop {machine} on {name}")));
+    }
+    Ok(())
+}
+
+/// Marks runner `name` detached, its machines `stopped` for that. It isn't asked anything.
+pub fn detach(name: &str, stopped: &[String]) -> io::Result<()> {
+    mark(name, Some(stopped))
+}
+
+/// Attaches runner `name` again, once it answers: the machines stopped when it was detached.
+pub fn attach(name: &str) -> io::Result<Vec<String>> {
+    let entry = registered()?
+        .remove(name)
+        .ok_or_else(|| other(format!("no runner named {name}")))?;
+    let stopped = entry
+        .rest
+        .get("detached")
+        .and_then(|d| d["stopped"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| m.as_str().map(String::from))
+        .collect();
+    Runner::new(name, entry.ssh).found()?;
+    mark(name, None)?;
+    Ok(stopped)
+}

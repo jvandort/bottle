@@ -243,6 +243,17 @@ pub(super) fn records() -> BTreeMap<String, PathBuf> {
         .collect()
 }
 
+/// The bottles on runner `name`, by name.
+pub fn on(name: &str) -> Result<Vec<String>, String> {
+    let mut there: Vec<String> = load()?
+        .into_values()
+        .filter(|b| b.runner == name)
+        .map(|b| b.name)
+        .collect();
+    there.sort();
+    Ok(there)
+}
+
 pub fn load() -> Result<BTreeMap<String, Bottle>, String> {
     let mut bottles = BTreeMap::new();
     for (name, path) in records() {

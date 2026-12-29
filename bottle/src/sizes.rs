@@ -69,7 +69,7 @@ impl Size {
     /// As a table shows it: "1.2M", "-" for none, "…" for one to come.
     pub fn shown(&self) -> String {
         match self {
-            Size::Known(Some(n)) => crate::cli::output::human_size(*n),
+            Size::Known(Some(n)) => crate::units::human_size(*n),
             Size::Known(None) => "-".into(),
             Size::Pending(_) => "…".into(),
         }

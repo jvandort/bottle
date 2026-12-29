@@ -55,6 +55,7 @@ mod store;
 mod tempdir;
 mod threads;
 mod timing;
+mod units;
 mod updates;
 
 use std::env;

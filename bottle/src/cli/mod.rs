@@ -1,9 +1,6 @@
 //! What you can type, and what happens when you do.
 
-use admin::{
-    auth_list, auth_remove, auth_set, repo_list, runner_command, serve_restart, serve_start,
-    serve_stop,
-};
+use admin::{auth_list, auth_remove, auth_set, repo_list, serve_restart, serve_start, serve_stop};
 use commands::command;
 use configure::{
     configure, sidecar_add, sidecar_remove, sidecar_shell, sidecar_start, sidecar_stop,
@@ -24,7 +21,8 @@ use crate::threads::{self};
 mod admin;
 mod commands;
 mod configure;
-pub(crate) mod output;
+mod output;
+mod runner;
 mod thread_commands;
 
 pub(crate) use thread_commands::{archive_asking, claude, delete_asking, thread_table};
@@ -47,7 +45,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         // `bottle vm` is bottle-runner's `vm`, and `bottle disk` its `disk`.
         return crate::machines::passthrough(Some(command), args);
     }
-    // Runners' commands are runner.rs's, and so are their signals: a forward ends on SIGTERM.
+    // Not a runner's commands: Ctrl-C ends one where it is.
     if matches.subcommand_name() != Some("runner") {
         crate::interrupt::install();
     }
@@ -113,7 +111,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
             ("set", sub) => auth_set(sub),
             (_, sub) => auth_remove(sub),
         },
-        _ => return runner_command(sub),
+        _ => runner::main(sub),
     };
     let took = began.elapsed().as_secs_f64();
     // The menu's reported by view, and whatever it left for is its own.
@@ -231,8 +229,8 @@ fn usage_error(command: &str, message: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::commands::command;
-    use super::output::{ago, human_size};
     use super::*;
+    use crate::units::{ago, human_size};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -265,9 +263,16 @@ mod tests {
         let m = command()
             .try_get_matches_from(["bottle", "runner", "add", "box", "--ssh", "box"])
             .unwrap();
+        let (_, sub) = m.subcommand().unwrap().1.subcommand().unwrap();
         assert_eq!(
-            args(m.subcommand().unwrap().1, "arguments"),
-            ["add", "box", "--ssh", "box"]
+            (arg(sub, "runner"), arg(sub, "ssh")),
+            (Some("box"), Some("box"))
         );
+        // What git runs through GIT_SSH_COMMAND, its options the command's.
+        let m = command()
+            .try_get_matches_from(["bottle", "runner", "ssh", "box", "ls", "--json", "-la"])
+            .unwrap();
+        let (_, sub) = m.subcommand().unwrap().1.subcommand().unwrap();
+        assert_eq!(args(sub, "command"), ["ls", "--json", "-la"]);
     }
 }

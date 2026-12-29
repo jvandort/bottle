@@ -1,4 +1,5 @@
-//! `bottle runner`: the other machines bottle makes bottles on, over ssh.
+//! The other machines bottle makes bottles on, over ssh. `bottle runner`'s commands are
+//! cli/runner.rs's, on what's here.
 //!
 //! A runner is a Linux machine with /dev/kvm, reached as the user's own ssh reaches it: a
 //! DESTINATION from ~/.ssh/config, or user@host, with their keys and agent. ssh runs in batch mode,
@@ -33,7 +34,8 @@
 //! anything. Using one again (anything bottle asks of it, `runner ssh`) attaches it again if it answers, and says it's
 //! off if it doesn't; `runner attach` does that alone, and names the machines detaching it stopped.
 //! Machines left there as bottle's no longer (`leave`: a thread's bottle, its thread taken over while
-//! the runner was off) are bottle's CLI's to delete as `runner attach` attaches it (clear_left);
+//! the runner was off) are threads' to delete, as the user agrees, as `runner attach` attaches it
+//! (threads::left_on);
 //! while any is, using it doesn't attach it, but says to. So with disks left there (`leave_disk`:
 //! a deleted thread's, or one a thread was given a new one in place of, while the runner was off),
 //! which attaching it deletes, unasked: whoever left them agreed to that.
@@ -58,20 +60,17 @@ use serde::{Deserialize, Serialize};
 /// What bottle-runner's own messages start with.
 pub const SAYS: &str = "bottle-runner: ";
 
-mod commands;
 mod dist;
 mod forward;
+mod manage;
 mod ssh;
 mod there;
 
-pub use commands::{ask, main};
 pub use forward::forward_until;
+pub use manage::{
+    add, attach, become_ssh, check, detach, is_detached, list, remove, running, stop,
+};
 pub use there::{command, passthrough, reached};
-
-const USAGE: &str = "runner add NAME --ssh DESTINATION | runner ls [--json] | runner rm NAME \
-                     | runner ssh NAME [COMMAND]... | runner check NAME|DESTINATION [--json] \
-                     | runner detach NAME [--offline] | runner attach NAME \
-                     | runner home NAME";
 
 /// ssh's own failures, connecting or authenticating, exit 255.
 const SSH_FAILED: i32 = 255;
@@ -139,6 +138,27 @@ fn write_registry(registry: &Registry) -> io::Result<()> {
 /// Every runner added, by name.
 fn registered() -> io::Result<BTreeMap<String, Entry>> {
     Ok(registry()?.runners)
+}
+
+/// Marks runner `name` detached, having stopped `detached` (Some), or attached (None).
+fn mark(name: &str, detached: Option<&[String]>) -> io::Result<()> {
+    let mut registry = registry()?;
+    let entry = registry
+        .runners
+        .get_mut(name)
+        .ok_or_else(|| other(format!("no runner named {name}")))?;
+    match detached {
+        Some(stopped) => {
+            entry.rest.insert(
+                "detached".into(),
+                serde_json::json!({"at": now(), "stopped": stopped}),
+            );
+        }
+        None => {
+            entry.rest.remove("detached");
+        }
+    }
+    write_registry(&registry)
 }
 
 /// Machines left on runner `name` (`leave`), each a JSON object of what's said of it, by machine.
