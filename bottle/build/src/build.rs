@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use bottle_formats::image::{Network, Step};
-use bottle_vm::machine::{self, New};
+use bottle_vm::New;
 use bottle_vm::{Start, disks};
 
 use crate::{BUILD, other, stall};
@@ -51,7 +51,7 @@ pub enum On<'a> {
 impl On<'_> {
     /// Makes disk `name` on it, `gib` big, but for a copy.
     fn make(&self, name: &str, gib: u64) -> io::Result<()> {
-        let store = disks::store();
+        let store = bottle_vm::disk_store();
         let held = store.lock()?;
         let parent = match self {
             On::Copy(copy) => {
@@ -67,7 +67,7 @@ impl On<'_> {
 
 /// Deletes disk `name`.
 fn remove(name: &str) -> io::Result<()> {
-    let held = disks::store().lock()?;
+    let held = bottle_vm::disk_store().lock()?;
     held.remove(name, &disks::in_use()?)
 }
 
@@ -86,7 +86,7 @@ pub fn abandon() {
     // could end the process first.
     let mut building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     for name in building.take().into_iter().flatten() {
-        let _ = machine::delete_now(&name, true);
+        let _ = bottle_vm::delete_now(&name, true);
         let _ = remove(&name);
     }
 }
@@ -168,7 +168,7 @@ impl Builds<'_> {
         if !bottle_disk::store::is_name(name) {
             return Err(other(format!("{name:?}: not a disk's name")));
         }
-        if disks::store().exists(name) {
+        if bottle_vm::disk_store().exists(name) {
             return Err(other(format!("there's a disk {name} already")));
         }
         let mut machine = Machine::new(self, on, gib, network)?;
@@ -189,13 +189,13 @@ fn left(name: &str) -> bool {
 
 /// Deletes the machines and disks of builds that were killed, and so couldn't.
 pub fn forget_left() {
-    for machine in machine::all() {
+    for machine in bottle_vm::all() {
         let builder = machine.made.as_ref().and_then(|m| m.labels.get(BUILD));
         if builder.is_some() && left(&machine.name) {
-            let _ = machine::delete_now(&machine.name, true);
+            let _ = bottle_vm::delete_now(&machine.name, true);
         }
     }
-    for disk in disks::store().names().unwrap_or_default() {
+    for disk in bottle_vm::disk_store().names().unwrap_or_default() {
         if left(&disk) {
             let _ = remove(&disk);
         }
@@ -247,7 +247,7 @@ impl<'a> Machine<'a> {
         let mut building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
         let known = building.as_mut().ok_or_else(|| other("interrupted"))?;
         on.make(&name, gib)?;
-        if let Err(e) = machine::make(&name, new) {
+        if let Err(e) = bottle_vm::make(&name, new) {
             let _ = remove(&name);
             return Err(e);
         }
@@ -258,7 +258,7 @@ impl<'a> Machine<'a> {
             name,
             kept: false,
         };
-        machine::start(&machine.name, matches!(network, Network::Direct))?;
+        bottle_vm::start(&machine.name, matches!(network, Network::Direct))?;
         Ok(machine)
     }
 
@@ -281,8 +281,8 @@ impl<'a> Machine<'a> {
             let (_, controls) = channel();
             let (name, mut errors) = (&self.name, Saying(say.0, say.1));
             let status = match into {
-                Some(into) => machine::run(name, start, io::empty(), into, &mut errors, controls),
-                None => machine::run(name, start, io::empty(), say, &mut errors, controls),
+                Some(into) => bottle_vm::run(name, start, io::empty(), into, &mut errors, controls),
+                None => bottle_vm::run(name, start, io::empty(), say, &mut errors, controls),
             };
             match status.map_err(|e| self.lost(&format!("{}: {e}", shown(argv))))? {
                 0 => Ok(()),
@@ -294,7 +294,7 @@ impl<'a> Machine<'a> {
     /// The tar `tar`, unpacked in `dir` there.
     fn unpack(&self, dir: &str, tar: impl Read + Send + 'static) -> io::Result<()> {
         self.watched(|say| {
-            machine::unpack_from(&self.name, dir, tar, say).map_err(|e| self.lost(&e.to_string()))
+            bottle_vm::unpack_from(&self.name, dir, tar, say).map_err(|e| self.lost(&e.to_string()))
         })
     }
 
@@ -325,8 +325,8 @@ impl<'a> Machine<'a> {
     /// Keeps its disk as `disk`, with `labels`, its machine gone: stopped first, and refused unless
     /// that left the disk clean.
     fn keep(&mut self, disk: &str, labels: BTreeMap<String, String>) -> io::Result<()> {
-        machine::delete_now(&self.name, false)?;
-        let store = disks::store().lock()?;
+        bottle_vm::delete_now(&self.name, false)?;
+        let store = bottle_vm::disk_store().lock()?;
         if !bottle_disk::clean(&store.existing(&self.name)?)? {
             return Err(other(format!(
                 "{}'s disk wasn't left clean: its VM was killed, or crashed",
@@ -340,7 +340,7 @@ impl<'a> Machine<'a> {
     }
 
     fn logs(&self) -> String {
-        String::from_utf8_lossy(&machine::logs_of(&self.name).unwrap_or_default()).into_owned()
+        String::from_utf8_lossy(&bottle_vm::logs_of(&self.name).unwrap_or_default()).into_owned()
     }
 
     fn tail(&self, lines: usize) -> String {
@@ -363,7 +363,7 @@ impl<'a> Machine<'a> {
                 ..Start::default()
             };
             let ((_, controls), mut said) = (channel(), Vec::new());
-            let status = machine::run(
+            let status = bottle_vm::run(
                 &name,
                 start,
                 io::empty(),
@@ -399,7 +399,7 @@ impl Drop for Machine<'_> {
         if let Some(building) = building.as_mut() {
             building.retain(|name| *name != self.name);
             // Gone already, if its disk was kept.
-            let _ = machine::delete_now(&self.name, true);
+            let _ = bottle_vm::delete_now(&self.name, true);
             if !self.kept {
                 let _ = remove(&self.name);
             }

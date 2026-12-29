@@ -10,8 +10,8 @@ use bottle_agent_client::{Control, Start};
 use bottle_formats::listing::{self, State};
 use bottle_formats::policy::Policy;
 
-use super::lifecycle::Machine;
-use super::{Config, machines, other};
+use crate::lifecycle::Machine;
+use crate::{Config, other};
 
 /// A machine to make.
 pub struct New {
@@ -87,7 +87,7 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
         config.mounts.push((source, mount.target));
     }
     // No other machine is made, or disk deleted, while this one's disks are looked at.
-    let store = crate::disks::store().lock()?;
+    let store = crate::disk_store().lock()?;
     if machine.exists() {
         return Err(other(format!("there's a machine {name} already")));
     }
@@ -227,28 +227,6 @@ pub fn is_running(name: &str) -> bool {
     Machine::new(name).is_ok_and(|m| m.exists() && m.running())
 }
 
-/// The disks mounted in machines, running or not, their roots too: each one's machine and where
-/// it's mounted there, by the disk's name.
-pub fn mounted_disks() -> io::Result<BTreeMap<String, (String, String)>> {
-    let mut mounted = BTreeMap::new();
-    let Ok(entries) = fs::read_dir(machines()) else {
-        return Ok(mounted);
-    };
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(String::from) else {
-            continue;
-        };
-        if let Ok(machine) = Machine::new(&name)
-            && machine.exists()
-        {
-            for (target, disk) in machine.config()?.disks {
-                mounted.insert(disk, (name.clone(), target));
-            }
-        }
-    }
-    Ok(mounted)
-}
-
 /// Deletes machine `name`, stopped first, or with `kill`, its VM killed. Its disks stay, for whoever
 /// made them to delete.
 pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
@@ -261,7 +239,7 @@ pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
     }
     let _ = fs::remove_file(machine.socket());
     // Its config first: once that's gone, it's no machine. Its disks stay.
-    let held = crate::disks::store().lock()?;
+    let held = crate::disk_store().lock()?;
     fs::remove_file(machine.dir.join("config.json"))?;
     drop(held);
     fs::remove_dir_all(&machine.dir)?;

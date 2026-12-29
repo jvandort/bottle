@@ -211,12 +211,12 @@ pub use crate::runner::SAYS;
 pub fn error_of(stderr: &str) -> String {
     let stderr = stderr.trim();
     let starts = std::iter::once(0).chain(stderr.match_indices('\n').map(|(at, _)| at + 1));
-    let messages = starts.filter_map(|at| {
+    let mut messages = starts.filter_map(|at| {
         let from = &stderr[at..];
         from.strip_prefix(SAYS)
             .or_else(|| from.strip_prefix("bottle: error: "))
     });
-    messages.last().unwrap_or(stderr).to_string()
+    messages.next_back().unwrap_or(stderr).to_string()
 }
 
 fn run(cli: &Cli, args: &[String], input: Option<&[u8]>) -> Result<String, Error> {

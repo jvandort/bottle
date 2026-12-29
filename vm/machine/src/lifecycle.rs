@@ -13,15 +13,15 @@ use bottle_agent_client::wait_for_agent;
 use bottle_formats::listing::State;
 use bottle_net::policy::Decide as _;
 
-use super::{Config, STOP_TIMEOUT, machines, other};
+use crate::{Config, STOP_TIMEOUT, machines, other};
 
-pub(super) struct Machine {
-    pub(super) name: String,
-    pub(super) dir: PathBuf,
+pub(crate) struct Machine {
+    pub(crate) name: String,
+    pub(crate) dir: PathBuf,
 }
 
 impl Machine {
-    pub(super) fn new(name: &str) -> io::Result<Machine> {
+    pub(crate) fn new(name: &str) -> io::Result<Machine> {
         if !super::is_name(name) {
             return Err(other(format!(
                 "{name:?}: not a machine name (letters, digits, . _ -)"
@@ -33,11 +33,11 @@ impl Machine {
         })
     }
 
-    pub(super) fn exists(&self) -> bool {
+    pub(crate) fn exists(&self) -> bool {
         self.dir.join("config.json").exists()
     }
 
-    pub(super) fn must_exist(&self) -> io::Result<()> {
+    pub(crate) fn must_exist(&self) -> io::Result<()> {
         if self.exists() {
             Ok(())
         } else {
@@ -45,19 +45,19 @@ impl Machine {
         }
     }
 
-    pub(super) fn config(&self) -> io::Result<Config> {
+    pub(crate) fn config(&self) -> io::Result<Config> {
         let path = self.dir.join("config.json");
         let json = fs::read(&path).map_err(|e| other(format!("{}: {e}", path.display())))?;
         serde_json::from_slice(&json).map_err(|e| other(format!("{}: {e}", path.display())))
     }
 
     /// Its network policy, if it was made with one.
-    pub(super) fn network(&self) -> PathBuf {
+    pub(crate) fn network(&self) -> PathBuf {
         self.dir.join("network.json")
     }
 
     /// Started, if it's stopped and needs nothing to start: it has a network policy of its own.
-    pub(super) fn up(&self) -> io::Result<()> {
+    pub(crate) fn up(&self) -> io::Result<()> {
         if self.exists() && !self.running() && self.network().exists() {
             self.start(&crate::boot::Net::None)?;
         }
@@ -66,7 +66,7 @@ impl Machine {
 
     /// Its agent's socket: in its directory, unless that's too long a path for a unix socket (104
     /// bytes, on macOS), then in a directory of this user's in /tmp.
-    pub(super) fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         let here = self.dir.join("agent.sock");
         if here.as_os_str().len() < 100 {
             return here;
@@ -83,7 +83,7 @@ impl Machine {
         PathBuf::from(format!("/tmp/bottle-krun-{uid}/{hash:016x}.sock"))
     }
 
-    pub(super) fn pid(&self) -> Option<i32> {
+    pub(crate) fn pid(&self) -> Option<i32> {
         fs::read_to_string(self.dir.join("pid"))
             .ok()?
             .trim()
@@ -94,7 +94,7 @@ impl Machine {
     /// Whether its VM runs: its process holds the lock on its pid file (start gives it the lock,
     /// which goes with it however it ends), so a pid file it left, naming a pid since reused by
     /// something else, says nothing runs.
-    pub(super) fn running(&self) -> bool {
+    pub(crate) fn running(&self) -> bool {
         let Ok(file) = fs::File::open(self.dir.join("pid")) else {
             return false;
         };
@@ -104,7 +104,7 @@ impl Machine {
     }
 
     /// Where it is; None if there's no such machine.
-    pub(super) fn state(&self) -> Option<State> {
+    pub(crate) fn state(&self) -> Option<State> {
         if !self.exists() {
             None
         } else if self.running() {
@@ -116,14 +116,14 @@ impl Machine {
         }
     }
 
-    pub(super) fn start(&self, net: &crate::boot::Net) -> io::Result<()> {
+    pub(crate) fn start(&self, net: &crate::boot::Net) -> io::Result<()> {
         self.must_exist()?;
         if self.running() {
             return Err(other(format!("{} is running already", self.name)));
         }
         let config = self.config()?;
         // Its root, and the disks it's on, bottom first.
-        let store = crate::disks::store();
+        let store = crate::disk_store();
         let root = config
             .disks
             .get("/")
@@ -269,7 +269,7 @@ impl Machine {
     }
 
     /// The ends of its boot log and console, which say why it failed, if anything does.
-    pub(super) fn logs(&self) -> String {
+    pub(crate) fn logs(&self) -> String {
         let tail = |name: &str| {
             let text = fs::read_to_string(self.dir.join(name)).unwrap_or_default();
             let lines: Vec<&str> = text.lines().collect();
@@ -282,7 +282,7 @@ impl Machine {
         )
     }
 
-    pub(super) fn stop(&self) -> io::Result<()> {
+    pub(crate) fn stop(&self) -> io::Result<()> {
         self.must_exist()?;
         let Some(pid) = self.pid().filter(|_| self.running()) else {
             let _ = fs::remove_file(self.dir.join("pid"));
@@ -298,7 +298,7 @@ impl Machine {
     }
 
     /// Whether its VM ends within `timeout`.
-    pub(super) fn ends(&self, timeout: Duration) -> bool {
+    pub(crate) fn ends(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         while self.running() {
             if Instant::now() > deadline {
@@ -310,7 +310,7 @@ impl Machine {
     }
 
     /// Its VM's process, `pid`, killed, if it's still its (running says so), and waited for.
-    pub(super) fn kill(&self, pid: i32) {
+    pub(crate) fn kill(&self, pid: i32) {
         use rustix::process::{Pid, Signal, kill_process};
         if let Some(pid) = Pid::from_raw(pid)
             && self.running()

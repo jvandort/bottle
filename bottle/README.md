@@ -1098,7 +1098,7 @@ arguments, and what they print are bottle-runner's, and the libraries have none:
 
 | Command | Library | |
 | --- | --- | --- |
-| `vm ...` | `bottle-vm` (`vm/cli`) | Machines: `bottle vm ls`, say |
+| `vm ...` | `bottle-vm` (`vm/machine`) | Machines: `bottle vm ls`, say |
 | `disk ...` | `bottle-disk` (`vm/disk`) | Disks, each on its parent if it has one: `bottle disk ls` |
 | `build NAME (--parent DISK \| --copy DISK) --size GIB [--label K=V]...` | `bottle-build` (`bottle/build`) | A disk made by steps run in a machine on it |
 | `oci pull REF NAME --size GIB [--label K=V]...` | `bottle-oci` (`bottle/oci`), and `bottle-build` | A registry's image unpacked onto a disk on nothing |

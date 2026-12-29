@@ -15,8 +15,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
 use std::thread::{self, JoinHandle};
 
-use crate::machine;
-
 /// In a machine, whatever $1 names, as a tar of it alone: its last name, and what's under it.
 const PACK: &str = r#"p=$(realpath -e -- "$1") && exec tar -C "$(dirname -- "$p")" -cf - -- "$(basename -- "$p")""#;
 
@@ -124,7 +122,7 @@ pub fn copy(
     // Before anything's packed.
     for side in [src, dst] {
         if let Side::In(name, _) = side
-            && !machine::is_running(name)
+            && !crate::is_running(name)
         {
             return Err(other(format!("{name} isn't running")));
         }
@@ -308,8 +306,8 @@ fn in_machine(
 ) -> Ran {
     let argv = ["sh", "-c", script, "sh", path].map(String::from).into();
     let (mut said, (_, controls)) = (Vec::new(), channel());
-    let ran = machine::as_its_user(name, argv)
-        .and_then(|start| machine::run(name, start, stdin, stdout, &mut said, controls));
+    let ran = crate::as_its_user(name, argv)
+        .and_then(|start| crate::run(name, start, stdin, stdout, &mut said, controls));
     let mut said = String::from_utf8_lossy(&said).trim().to_string();
     if let Err(e) = &ran {
         said = format!("{said}\n{e}").trim().to_string();

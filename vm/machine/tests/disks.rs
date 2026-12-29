@@ -1,5 +1,5 @@
 //! Disks made, on others, labelled, listed, refused, and removed, out of a VM and without root. What
-//! needs a machine that ran is machine.rs's and bottle-runner's tests' (builds.rs).
+//! needs a machine that ran is bottle-runner's tests' (builds.rs).
 //!
 //! One home for all of it, as a home is a process's, so each test's machines and disks have names of
 //! their own.
@@ -10,8 +10,8 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use bottle_vm::New;
 use bottle_vm::disks;
-use bottle_vm::machine::{self, New};
 static HOME: LazyLock<PathBuf> = LazyLock::new(|| {
     let dir = std::env::temp_dir().join(format!("bottle-disks-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -41,25 +41,25 @@ fn make(name: &str, disks: &[(&str, &str)]) -> Result<(), String> {
             .collect(),
         ..New::default()
     };
-    machine::make(name, new).map_err(|e| e.to_string())
+    bottle_vm::make(name, new).map_err(|e| e.to_string())
 }
 
 fn create(name: &str, parent: Option<&str>) -> Result<(), String> {
     LazyLock::force(&HOME);
     let labels = BTreeMap::from([("made".to_string(), "by a test".to_string())]);
-    let held = disks::store().lock().unwrap();
+    let held = bottle_vm::disk_store().lock().unwrap();
     held.create(name, 1, parent, labels, &disks::in_use().unwrap())
         .map_err(|e| e.to_string())
 }
 
 fn remove(disk: &str) -> Result<(), String> {
-    let held = disks::store().lock().unwrap();
+    let held = bottle_vm::disk_store().lock().unwrap();
     held.remove(disk, &disks::in_use().unwrap())
         .map_err(|e| e.to_string())
 }
 
 fn copy(from: &str, name: &str) -> Result<(), String> {
-    let store = disks::store();
+    let store = bottle_vm::disk_store();
     let (held, from) = (store.lock().unwrap(), store.reading(from).unwrap());
     held.copy(&from, name, &disks::in_use().unwrap())
         .map_err(|e| e.to_string())
@@ -70,7 +70,7 @@ fn a_disk_on_another_is_on_its_chain_and_what_its_on_never_changes() {
     create("base", None).unwrap();
     create("feature", Some("base")).unwrap();
     create("root", Some("feature")).unwrap();
-    let store = disks::store();
+    let store = bottle_vm::disk_store();
     assert_eq!(store.chain("root").unwrap(), ["root", "feature", "base"]);
     let meta = store.meta("root").unwrap();
     assert_eq!(meta.labels["made"], "by a test");
@@ -105,7 +105,7 @@ fn a_disk_on_another_is_on_its_chain_and_what_its_on_never_changes() {
     assert_eq!(said, "disk root is mounted by machine on-root");
 
     // A machine's disks outlive it.
-    machine::delete_now("on-root", true).unwrap();
+    bottle_vm::delete_now("on-root", true).unwrap();
     assert!(store.exists("root"));
     for disk in ["root", "feature", "base"] {
         remove(disk).unwrap();
@@ -136,17 +136,17 @@ fn a_machine_has_a_disk_at_its_root_and_only_that_one_is_on_others() {
     .unwrap_err();
     assert!(said.contains("given twice"), "{said}");
     make("m", &[("m-root", "/"), ("m-data", "/data")]).unwrap();
-    let mounted = machine::mounted_disks().unwrap();
+    let mounted = disks::mounted().unwrap();
     assert_eq!(mounted["m-data"], ("m".to_string(), "/data".to_string()));
     assert_eq!(mounted["m-root"], ("m".to_string(), "/".to_string()));
-    machine::delete_now("m", true).unwrap();
+    bottle_vm::delete_now("m", true).unwrap();
 }
 
 #[test]
 fn a_copy_is_on_the_same_parent_without_labels() {
     create("c-under", None).unwrap();
     create("c-one", Some("c-under")).unwrap();
-    let store = disks::store();
+    let store = bottle_vm::disk_store();
     store
         .lock()
         .unwrap()
@@ -193,7 +193,7 @@ fn a_disk_that_wasnt_left_clean_cant_be_a_parent() {
         .unwrap();
     let said = create("on-unclean", Some("unclean")).unwrap_err();
     assert!(said.contains("disk unclean wasn't left clean"), "{said}");
-    assert!(!disks::store().exists("on-unclean"));
+    assert!(!bottle_vm::disk_store().exists("on-unclean"));
 }
 
 /// A layer's note, from before disks had parents, is what's known of it: its labels, and when it
@@ -204,7 +204,7 @@ fn a_layers_note_from_before_is_what_is_known_of_it() {
     let dir = HOME.join("disks");
     fs::write(dir.join("abc.json"), r#"{"labels":{"a":"b"},"made":7}"#).unwrap();
     fs::write(dir.join("abc.ext4"), "").unwrap();
-    let meta = disks::store().meta("abc").unwrap();
+    let meta = bottle_vm::disk_store().meta("abc").unwrap();
     assert_eq!(
         (meta.created, meta.labels["a"].as_str(), meta.parent),
         (7, "b", None)

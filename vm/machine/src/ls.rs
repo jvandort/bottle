@@ -4,8 +4,8 @@ use std::fs;
 
 use bottle_formats::listing;
 
-use super::lifecycle::Machine;
-use super::machines;
+use crate::lifecycle::Machine;
+use crate::machines;
 
 /// Every machine, by name.
 pub fn all() -> Vec<listing::Machine> {

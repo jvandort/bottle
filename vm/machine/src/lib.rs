@@ -1,5 +1,15 @@
-//! Machines: bottles' VMs, kept, by name. Each is made once, and started and stopped any number of
-//! times, its disks kept between.
+//! bottle-vm: this machine's machines, libkrun VMs. Each is made once, and started and stopped by name
+//! any number of times, its disks kept between. Their disks are in a store of bottle-disk's
+//! (disk_store, and what's mounted, disks), and they're copied into and out of (copy).
+//!
+//! It's a library, and its commands are bottle-runner's. Only `boot` is a command line of its own: a
+//! machine's VM is a process, which starting a machine makes by running this program again, with
+//! arguments only this crate writes and reads. So the program that links it must give boot what it's
+//! run with after `boot`.
+//!
+//! Another machine's machines are its bottle-runner's, there, and whoever reaches it runs that (bottle
+//! does, over ssh). Its state is in $BOTTLE_VM_HOME, else ~/.bottle/vm (home), where relocate.rs moves
+//! what it kept in ~/.bottle before bottle took that for its own.
 //!
 //! A machine's disks are of bottle-disk's store, each read-write at its target, and one machine's at
 //! a time. The one at / is its root, where everything it changes goes, over the chain of disks it's
@@ -21,23 +31,61 @@
 //! run is started at each start, with its environment, as everything in it has. Its user and workdir
 //! are who and where a command runs unless it says, and its labels are its creator's.
 
+mod boot;
+mod commands;
+pub mod copy;
+pub mod disks;
+mod libkrun;
+mod lifecycle;
+mod ls;
+mod relocate;
+mod upkeep;
+
 use lifecycle::Machine;
 
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bottle_disk::store::Store;
 use serde::{Deserialize, Serialize};
 
-mod commands;
-mod lifecycle;
-mod ls;
-
+pub use boot::main as boot;
+pub use bottle_agent_client::{Control, Start};
 pub use commands::{
     Changes, Mount, New, as_its_user, configure, delete_now, info_of, is_running, logs_of, make,
-    mounted_disks, run, start, state, stop, unpack_from, up,
+    run, start, state, stop, unpack_from, up,
 };
 pub use ls::all;
+pub use relocate::relocate;
+
+/// How long a VM gets to start answering.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// $BOTTLE_VM_HOME, else ~/.bottle/vm.
+pub fn home() -> PathBuf {
+    std::env::var_os("BOTTLE_VM_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".bottle/vm")
+        })
+}
+
+/// The store of the disks machines here mount: $BOTTLE_VM_HOME/disks.
+pub fn disk_store() -> Store {
+    Store::new(home().join("disks"))
+}
+
+/// `tar`, to pack an archive for a Linux machine: on a Mac, bsdtar without the extended attributes
+/// and Mac metadata it adds (com.apple.provenance, say), which GNU tar there warns of, file by file.
+fn packing_tar() -> std::process::Command {
+    let mut tar = std::process::Command::new("tar");
+    if cfg!(target_os = "macos") {
+        tar.args(["--no-xattrs", "--no-mac-metadata"])
+            .env("COPYFILE_DISABLE", "1");
+    }
+    tar
+}
 
 /// How long a stopped machine's VM gets to end, before it's killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -80,7 +128,7 @@ pub fn other(message: impl Into<String>) -> io::Error {
 
 /// Where machines are: $BOTTLE_VM_HOME/krun/machines.
 fn machines() -> PathBuf {
-    crate::home().join("krun/machines")
+    home().join("krun/machines")
 }
 
 /// Whether `name` is a machine there is.

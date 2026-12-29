@@ -30,7 +30,6 @@ use std::io;
 
 use bottle_formats::listing;
 use bottle_vm::disks::{self, in_use};
-use bottle_vm::machine;
 
 use crate::{other, table};
 
@@ -41,8 +40,8 @@ const USAGE: &str = "disk create NAME --size GIB [--parent DISK] [--label NAME=V
 
 /// Every disk here, by name, with the machine that has it mounted, if one does.
 pub fn list() -> io::Result<Vec<listing::Disk>> {
-    let mounted = machine::mounted_disks()?;
-    let there = disks::store().list()?;
+    let mounted = disks::mounted()?;
+    let there = bottle_vm::disk_store().list()?;
     Ok(there
         .into_iter()
         .map(|d| {
@@ -121,7 +120,7 @@ impl Options {
 /// `disk ARGS`: one of the commands above.
 pub fn main(args: &[String]) -> io::Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let store = disks::store();
+    let store = bottle_vm::disk_store();
     match words.as_slice() {
         ["create", name, rest @ ..] => {
             let o = Options::given(rest, &["--size", "--parent", "--label"])?;

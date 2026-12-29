@@ -43,7 +43,7 @@ use bottle_agent_client::Start;
 use bottle_formats::listing;
 use bottle_formats::policy::Policy;
 use bottle_vm::copy::{self, Side};
-use bottle_vm::machine::{self, Changes, Mount, New};
+use bottle_vm::{Changes, Mount, New};
 
 use crate::exec::{self, Asked};
 use crate::{other, table};
@@ -71,9 +71,9 @@ pub fn main(args: &[String]) -> io::Result<ExitCode> {
     };
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match (command.as_str(), words.as_slice()) {
-        ("ls", []) => print_list(&machine::all()),
-        ("ls", ["--json"]) => println!("{}", serde_json::to_string(&machine::all())?),
-        ("info", ["--json"]) => println!("{}", serde_json::to_string(&machine::info_of())?),
+        ("ls", []) => print_list(&bottle_vm::all()),
+        ("ls", ["--json"]) => println!("{}", serde_json::to_string(&bottle_vm::all())?),
+        ("info", ["--json"]) => println!("{}", serde_json::to_string(&bottle_vm::info_of())?),
         ("cp", [src, dst]) => cp(src, dst)?,
         ("exec", ["--socket", socket, ..]) => {
             let asked = exec::asked(&args[2..]).map_err(|e| usage(&e))?;
@@ -96,15 +96,15 @@ pub fn main(args: &[String]) -> io::Result<ExitCode> {
 fn of_machine(command: &str, name: &str, args: &[String]) -> io::Result<ExitCode> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match (command, words.as_slice()) {
-        ("create", _) => machine::make(name, new(args)?)?,
-        ("start", []) => machine::start(name, false)?,
-        ("start", ["--net-direct"]) => machine::start(name, true)?,
-        ("stop", []) => machine::stop(name)?,
+        ("create", _) => bottle_vm::make(name, new(args)?)?,
+        ("start", []) => bottle_vm::start(name, false)?,
+        ("start", ["--net-direct"]) => bottle_vm::start(name, true)?,
+        ("stop", []) => bottle_vm::stop(name)?,
         ("status", []) => println!("{}", status(name)?.state),
         ("status", ["--json"]) => println!("{}", serde_json::to_string(&status(name)?)?),
-        ("configure", _) => machine::configure(name, changes(args)?)?,
-        ("delete", []) => machine::delete_now(name, false)?,
-        ("delete", ["-f"]) => machine::delete_now(name, true)?,
+        ("configure", _) => bottle_vm::configure(name, changes(args)?)?,
+        ("delete", []) => bottle_vm::delete_now(name, false)?,
+        ("delete", ["-f"]) => bottle_vm::delete_now(name, true)?,
         ("shell", []) => {
             let start = Start {
                 argv: LOGIN.map(String::from).into(),
@@ -129,18 +129,18 @@ fn usage(problem: &str) -> io::Error {
 /// Runs `asked` in machine `name`, started first if `up`, as its user and in its workdir unless it says.
 fn in_machine(name: &str, up: bool, mut asked: Asked) -> io::Result<ExitCode> {
     if up {
-        machine::up(name)?;
+        bottle_vm::up(name)?;
     }
-    let its = machine::as_its_user(name, Vec::new())?;
+    let its = bottle_vm::as_its_user(name, Vec::new())?;
     // Before this terminal's made raw for it.
-    if !machine::is_running(name) {
+    if !bottle_vm::is_running(name) {
         return Err(other(format!("{name} isn't running")));
     }
     asked.start.user = asked.start.user.or(its.user);
     asked.start.cwd = asked.start.cwd.or(its.cwd);
     exec::exec(asked, |start, controls| {
         let (mut out, mut errors) = (io::stdout(), io::stderr());
-        machine::run(name, start, io::stdin(), &mut out, &mut errors, controls)
+        bottle_vm::run(name, start, io::stdin(), &mut out, &mut errors, controls)
     })
 }
 
@@ -158,7 +158,7 @@ fn on_socket(
 }
 
 fn status(name: &str) -> io::Result<listing::Status> {
-    let state = machine::state(name)?.ok_or_else(|| other(format!("no machine {name}")))?;
+    let state = bottle_vm::state(name)?.ok_or_else(|| other(format!("no machine {name}")))?;
     Ok(listing::Status {
         name: name.into(),
         state,
@@ -281,7 +281,7 @@ fn side(arg: &str) -> Side {
         return Side::Stream;
     }
     match arg.split_once(':') {
-        Some((name, path)) if machine::is_machine(name) => Side::In(
+        Some((name, path)) if bottle_vm::is_machine(name) => Side::In(
             name.to_string(),
             if path.is_empty() { "." } else { path }.to_string(),
         ),
