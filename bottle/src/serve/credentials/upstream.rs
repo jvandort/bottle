@@ -1,4 +1,4 @@
-//! The host a credential is for: reached (public addresses only), over TLS, and relayed to.
+//! The host a credential is for: reached (at an address credentials.rs lets it be at), over TLS, and relayed to.
 
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
@@ -10,28 +10,8 @@ use rustix::event::{PollFd, PollFlags, poll};
 
 use crate::serve::http::Refused;
 
-use super::encoding::base64_decode;
 use super::{A_MINUTE, CONNECT_TIMEOUT, STATUS_PEEK};
-
-/// Whether a credential's host may be reached at `ip`: anywhere but this machine itself and its
-/// link. A private address is expected: naming the host is what configuring the credential means.
-pub(super) fn reachable(ip: IpAddr) -> bool {
-    let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
-    };
-    match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_loopback() || v4.is_link_local() || v4.is_multicast() || v4.is_unspecified())
-        }
-        IpAddr::V6(v6) => {
-            !(v6.is_loopback()
-                || v6.is_multicast()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xffc0) == 0xfe80)
-        }
-    }
-}
+use crate::credentials::{base64_decode, reachable};
 
 /// The addresses `host` resolves to that a credential's host may be at; refused if none.
 /// $BOTTLE_SERVE_RESOLVE (`name=ip:port,...`, the tests') answers for its names, wherever they are.
@@ -420,6 +400,19 @@ pub(super) fn status_of(response: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_responses_status_skips_interim_ones() {
+        assert_eq!(
+            status_of(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\n\r\n").as_deref(),
+            Some("201")
+        );
+        assert_eq!(
+            status_of(b"HTTP/1.1 401 Unauthorized\r\n").as_deref(),
+            Some("401")
+        );
+        assert_eq!(status_of(b"garbage"), None);
+    }
 
     #[test]
     fn a_host_has_switched_once_its_final_status_says_so() {

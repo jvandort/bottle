@@ -5,7 +5,7 @@
 //! Keychain, set from stdin (`bottle auth set`).
 //!
 //! A credential never enters a bottle. bottle serve reads it when a bottle is bound
-//! (serve/credentials.rs) and puts it in place of the stand-in on the bottle's requests to the hosts
+//! (credentials/) and puts it in place of the stand-in on the bottle's requests to the hosts
 //! the feature named, on HTTPS connections it makes itself. The agent can spend the credential
 //! against those hosts, and can't read it -- so a bottle that leaks everything it holds leaks no
 //! credential.

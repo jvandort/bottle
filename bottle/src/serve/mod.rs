@@ -32,7 +32,7 @@
 //! only then is it gone: what's routed here stops first, then its forwards.
 
 mod bottles;
-pub(crate) mod credentials;
+mod credentials;
 mod git;
 mod http;
 mod messages;
@@ -54,6 +54,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::control::{Bind, Reply, Request};
+use crate::credentials::{Injection, injections_for};
 use crate::idle::{self, Idle};
 use crate::log::log;
 use crate::machines::LOCAL;
@@ -76,13 +77,13 @@ const OPEN_FILES: u64 = 65536;
 #[derive(Debug)]
 pub struct Bottle {
     pub bind: Arc<Bind>,
-    pub injections: Vec<credentials::Injection>,
+    pub injections: Vec<Injection>,
 }
 
 impl Bottle {
     fn from_bind(bind: Bind) -> Result<Bottle, String> {
         Ok(Bottle {
-            injections: credentials::injections_for(&bind.features, &crate::auth::keychain)?,
+            injections: injections_for(&bind.features, &crate::auth::keychain)?,
             bind: Arc::new(bind),
         })
     }

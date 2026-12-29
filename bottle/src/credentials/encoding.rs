@@ -49,7 +49,7 @@ pub(super) fn base64(bytes: &[u8], padded: bool) -> String {
 }
 
 /// Standard base64, strictly: None if it isn't.
-pub(super) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=');
     let mut out = Vec::new();
     let (mut buffer, mut bits) = (0u32, 0);

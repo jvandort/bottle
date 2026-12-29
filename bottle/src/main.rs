@@ -23,6 +23,7 @@ mod builds;
 mod changes;
 mod cli;
 mod control;
+mod credentials;
 mod daemon;
 mod engine;
 mod features;

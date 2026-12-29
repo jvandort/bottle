@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::features::Rewrite;
+use crate::credentials::{Given, Injection, Refusal};
 use crate::log::log;
 use crate::serve::Bottle;
 use crate::serve::http::{self, Refused};
@@ -16,9 +16,7 @@ use crate::serve::proxy::Header;
 use crate::serve::service::Flow;
 
 use super::upstream::{allowed, open, relay_tls, status_of};
-use super::{
-    ECHOING_METHODS, HOP_HEADERS, Injection, MAX_BODY_BYTES, ROUTING_HEADERS, encoded, presents,
-};
+use super::{HOP_HEADERS, MAX_BODY_BYTES};
 
 /// A request inside a credential's host's TLS, made ready for the host.
 pub(super) struct Request {
@@ -135,10 +133,6 @@ pub(super) fn inside(
     {
         return Err(Refused::bad_request());
     }
-    if ECHOING_METHODS.contains(&head.method.to_uppercase().as_str()) {
-        // The response would carry the credential back into the bottle.
-        return Err(Refused::new(405, "Method Not Allowed", "denied"));
-    }
     let path = if path.is_empty() {
         "/".to_string()
     } else {
@@ -149,102 +143,47 @@ pub(super) fn inside(
     } else {
         format!("{path}?{query}")
     };
-    let Some(route) = crate::routes::canonical(&path) else {
-        return Err(Refused::bad_request());
-    };
     let headers = head.headers();
-    let log_request = |outcome: &str| {
+    let asked: Vec<(String, String)> = head
+        .lines
+        .iter()
+        .map(|l| {
+            let value = l.split_once(':').map_or("", |(_, v)| v);
+            (http::name_of(l), value.to_string())
+        })
+        .collect();
+    let refuse = |why: Refusal| {
+        let (message, outcome) = match why {
+            Refusal::Echoing => return Refused::new(405, "Method Not Allowed", "denied"),
+            Refusal::BadPath => return Refused::bad_request(),
+            Refusal::Forbidden(message) => (message, "forbidden"),
+            Refusal::NotAllowed(message) => (message, "not-allowed"),
+        };
         log!(
             "bottle.egress",
             "{} {} https://{name}{logged} {outcome} 403",
             bottle.bind.bottle,
             head.method
         );
+        route_refused(&headers, &message, outcome)
     };
-    if injection.forbids(&head.method, &route) {
-        log_request("forbidden");
-        return Err(route_refused(
-            &headers,
-            &format!(
-                "bottle refused {} {path} on {name}: the {}'s feature forbids this route, with the credential or without.",
-                head.method,
-                injection.named()
-            ),
-            "forbidden",
-        ));
-    }
-    let values_of = |wanted: &str| -> Vec<String> {
-        head.lines
-            .iter()
-            .filter(|l| http::name_of(l) == wanted.to_lowercase())
-            .map(|l| l.split_once(':').map_or("", |(_, v)| v).to_string())
-            .collect()
+    let judged = injection
+        .judge(name, &head.method, &path, &asked)
+        .map_err(refuse)?;
+    let body = match judged.reads_body() {
+        true => Some(request_body(reader, writer, &headers)?),
+        false => None,
     };
-    // The credential, if the bottle presented the stand-in under this name.
-    let value = values_of(&injection.header)
-        .iter()
-        .find_map(|v| injection.replacing(v));
-    // And where else this route's tool presents it.
-    let rewrites: Vec<&Rewrite> = if injection.credential.is_empty() {
-        vec![]
-    } else {
-        injection
-            .rewrites
-            .iter()
-            .filter(|r| r.route.matches(&head.method, &route))
-            .collect()
-    };
-    let mut rewritten: BTreeMap<String, String> = BTreeMap::new();
-    for r in rewrites.iter().filter(|r| !r.header.is_empty()) {
-        if values_of(&r.header)
-            .iter()
-            .any(|v| presents(r, v, &injection.standin))
-        {
-            rewritten.insert(
-                r.header.to_lowercase(),
-                format!("{}: {}", r.header, encoded(r, &injection.credential)),
-            );
-        }
-    }
-    let (mut body, mut in_body) = (None, false);
-    let fields: Vec<&Rewrite> = rewrites
-        .iter()
-        .copied()
-        .filter(|r| !r.json.is_empty())
-        .collect();
-    if !fields.is_empty() {
-        let read = request_body(reader, writer, &headers)?;
-        let (with, did) = json_with_credential(&read, &fields, injection);
-        body = Some(with);
-        in_body = did;
-    }
-    if (value.is_some() || !rewritten.is_empty() || in_body)
-        && !injection.allows(&head.method, &route)
-    {
-        log_request("not-allowed");
-        return Err(route_refused(
-            &headers,
-            &format!(
-                "bottle refused {} {path} on {name}: the {} goes only on the routes its feature allows, and this isn't one of them.",
-                head.method,
-                injection.named()
-            ),
-            "not-allowed",
-        ));
-    }
-    // The Host header goes with the destination, and the routing headers go altogether, so a
-    // request carrying a credential can't ask one server to answer as another, or for something
-    // else. Nothing else differs between the requests that carry it and those that don't.
-    let mut dropped: Vec<String> = ["host"]
-        .iter()
-        .chain(ROUTING_HEADERS.iter())
-        .map(|s| s.to_string())
-        .collect();
+    let Given {
+        mut dropped,
+        set,
+        body,
+        injected,
+    } = judged.given(body).map_err(refuse)?;
+    // The Host header goes with the destination, so a request carrying a credential can't ask one
+    // server to answer as another.
+    dropped.push("host".into());
     dropped.extend(HOP_HEADERS.iter().map(|s| s.to_string()));
-    if value.is_some() {
-        dropped.push(injection.header.to_lowercase());
-    }
-    dropped.extend(rewritten.keys().cloned());
     if body.is_some() {
         // Read here, and sent whole.
         dropped.extend(["content-length", "transfer-encoding", "expect"].map(String::from));
@@ -261,10 +200,7 @@ pub(super) fn inside(
             .filter(|l| !dropped.contains(&http::name_of(l)))
             .cloned(),
     );
-    lines.extend(rewritten.values().cloned());
-    if let Some(value) = &value {
-        lines.push(format!("{}: {value}", injection.header));
-    }
+    lines.extend(set.iter().map(|(name, value)| format!("{name}: {value}")));
     if let Some(body) = &body {
         lines.push(format!("Content-Length: {}", body.len()));
     }
@@ -298,7 +234,7 @@ pub(super) fn inside(
         method: head.method.clone(),
         upstream,
         path,
-        injected: value.is_some() || !rewritten.is_empty() || in_body,
+        injected,
         upgrade,
     })
 }
@@ -353,45 +289,14 @@ pub(super) fn request_body(
     }
 }
 
-/// `body` with the credential in each rewrite's field that holds the stand-in, and whether one did:
-/// only a JSON object's own fields, and only one that is exactly the stand-in.
-pub(super) fn json_with_credential(
-    body: &[u8],
-    rewrites: &[&Rewrite],
-    injection: &Injection,
-) -> (Vec<u8>, bool) {
-    let Ok(Value::Object(mut document)) = serde_json::from_slice::<Value>(body) else {
-        return (body.to_vec(), false);
-    };
-    let mut any = false;
-    for r in rewrites {
-        if let Some(Value::String(v)) = document.get(&r.json)
-            && presents(r, v, &injection.standin)
-        {
-            document.insert(r.json.clone(), encoded(r, &injection.credential).into());
-            any = true;
-        }
-    }
-    if any {
-        (serde_json::to_vec(&Value::Object(document)).unwrap(), true)
-    } else {
-        (body.to_vec(), false)
-    }
-}
-
 /// A 403 for a route a credential's feature refuses, saying so to whoever reads it: as JSON when
 /// the request asked for it, in the fields API clients show (`message`, as GitHub's errors have it,
 /// and Anthropic's `error.message`); else as text, which git shows as the remote's message.
 pub(super) fn route_refused(
     headers: &BTreeMap<String, String>,
-    why: &str,
+    message: &str,
     outcome: &'static str,
 ) -> Refused {
-    let message = format!(
-        "{why} This is the bottle's policy, not an outage or a bug: don't retry the request, or look for another \
-         way to make it. If your task needs this route, stop and tell the user which request was refused and why \
-         you need it: only they can allow it."
-    );
     let wants_json = |h: &str| headers.get(h).is_some_and(|v| v.contains("json"));
     let (body, content_type) = if wants_json("accept") || wants_json("content-type") {
         let body = json!({"type": "error", "error": {"type": "permission_error", "message": message}, "message": message});

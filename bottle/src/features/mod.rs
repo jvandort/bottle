@@ -23,7 +23,7 @@
 //!
 //! A credential is a secret bottle keeps on the controller and a bottle's tools need
 //! (auth.rs). It never enters a bottle: a credential says which hosts it belongs to, and
-//! bottle serve attaches it to the bottle's requests to those hosts (serve/credentials.rs).
+//! bottle serve attaches it to the bottle's requests to those hosts (credentials/).
 //!
 //!   "customizations": {"bottle": {"credentials": {"teamcity": {
 //!       "description": "TeamCity access token",
