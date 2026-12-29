@@ -1,6 +1,6 @@
 //! What isn't a thread's or a runner's: bottle serve, credentials, repos.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 use clap::ArgMatches;
 
@@ -22,7 +22,13 @@ pub(super) fn serve_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
         );
         return Ok(0);
     }
-    daemon::run(engine.task(), crate::bottles::bindings)
+    // Here, in this command's place, its output this terminal's.
+    let (mut serve, bottles) = daemon::command(engine.task(), crate::bottles::bindings)?;
+    let mut serve = serve.spawn().map_err(|e| format!("bottle serve: {e}"))?;
+    // Closed once it's written, which says that's all of them.
+    let _ = serve.stdin.take().unwrap().write_all(bottles.as_bytes());
+    let status = serve.wait().map_err(|e| e.to_string())?;
+    Ok(status.code().unwrap_or(1))
 }
 
 pub(super) fn serve_restart(engine: &Engine, matches: &ArgMatches) -> Outcome {

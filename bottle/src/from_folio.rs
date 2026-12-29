@@ -305,15 +305,9 @@ fn rewrite_lanes(repo: &Path, old: &Path, new: &Path) -> Result<(), String> {
         if rewritten == value {
             continue;
         }
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["config", "--local", "--replace-all", key, &rewritten])
-            .status()
-            .map_err(|e| format!("git: {e}"))?;
-        if !status.success() {
-            return Err(format!("{}: couldn't set {key}", repo.display()));
-        }
+        let set = ["config", "--local", "--replace-all", key, &rewritten];
+        crate::git::git(&set, Some(repo))
+            .map_err(|e| format!("{}: couldn't set {key}: {e}", repo.display()))?;
     }
     Ok(())
 }

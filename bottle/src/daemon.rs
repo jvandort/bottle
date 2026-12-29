@@ -17,7 +17,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -359,11 +359,9 @@ fn send(message: &Request, timeout: Duration) -> Result<Reply, Failure> {
         .map_err(|e| Failure::Other(format!("bottle serve said {line:?}: {e}")))
 }
 
-/// bottle serve, this program's `serve`, on bottle serve's sockets, given the bottles to answer
-/// (restore): in a session of its own and in /, for one that outlives this command (a
-/// machine's directory may be deleted while it runs, and then every git it runs fails), its output
-/// in its log; else here.
-fn launch(task: &Task, restore: Restore, background: bool) -> Result<Child, String> {
+/// bottle serve, this program's `serve`, on bottle serve's sockets, for whoever asks to run as they
+/// like, and what it's to be given on stdin: the bottles to answer (restore).
+pub fn command(task: &Task, restore: Restore) -> Result<(Command, String), String> {
     let restore: Vec<Request> = restore(task)?
         .into_iter()
         .map(|bind| Request::Bind(Box::new(bind)))
@@ -384,31 +382,35 @@ fn launch(task: &Task, restore: Restore, background: bool) -> Result<Child, Stri
         .env("BOTTLE_FEATURES", crate::features::dir())
         .env("BOTTLE_RUNNER", crate::machines::binary())
         .stdin(Stdio::piped());
-    if background {
-        let log = crate::log::open(LOG).map_err(|e| format!("{}: {e}", log_path().display()))?;
-        command
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log)
-            .current_dir(Path::new("/"));
-        // SAFETY: setsid, a system call with no allocation, and all the child does before it
-        // execs.
-        unsafe {
-            command.pre_exec(|| {
-                let _ = rustix::process::setsid();
-                Ok(())
-            });
-        }
+    Ok((command, restore))
+}
+
+/// bottle serve started, to outlive this process: in a session of its own and in / (a machine's
+/// directory may be deleted while it runs, and then every git it runs fails), its output in its log.
+fn launch(task: &Task, restore: Restore) -> Result<(), String> {
+    let (mut command, restore) = command(task, restore)?;
+    let log = crate::log::open(LOG).map_err(|e| format!("{}: {e}", log_path().display()))?;
+    command
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .current_dir(Path::new("/"));
+    // SAFETY: setsid, a system call with no allocation, and all the child does before it
+    // execs.
+    unsafe {
+        command.pre_exec(|| {
+            let _ = rustix::process::setsid();
+            Ok(())
+        });
     }
     let mut child = command.spawn().map_err(|e| format!("bottle serve: {e}"))?;
     let mut stdin = child.stdin.take().unwrap();
     let _ = stdin.write_all(restore.as_bytes());
-    drop(stdin);
-    Ok(child)
+    Ok(())
 }
 
 fn start_daemon(task: &Task, restore: Restore) -> Result<(), String> {
     crate::log::log!("daemon", "starting bottle serve");
-    launch(task, restore, true)?;
+    launch(task, restore)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         match send(&Request::Ping, DEFAULT_TIMEOUT) {
@@ -420,14 +422,6 @@ fn start_daemon(task: &Task, restore: Restore) -> Result<(), String> {
         "bottle serve didn't start; see {}",
         log_path().display()
     ))
-}
-
-/// bottle serve, in this process's place: `bottle serve start --foreground`.
-pub fn run(task: &Task, restore: Restore) -> Result<i32, String> {
-    let status = launch(task, restore, false)?
-        .wait()
-        .map_err(|e| e.to_string())?;
-    Ok(status.code().unwrap_or(1))
 }
 
 /// bottle serve, as bottle's unit tests have it: what it was told, and nothing started.

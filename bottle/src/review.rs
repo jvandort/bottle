@@ -12,7 +12,7 @@
 //! stay the agent's (`--no-adopt`).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use crate::git::git;
 use crate::repos::{self, Repo};
@@ -171,30 +171,35 @@ pub fn has_curate() -> bool {
     crate::obsidian::on_path(&curate())
 }
 
-/// Check out the branch `tracking` (`<remote>/<branch>`), fetched, in `dir`, on this terminal: your
+/// Check out the branch `tracking` (`<remote>/<branch>`), fetched, in `dir`, on the terminal: your
 /// branch of it if you've one, else a new one. git says why if it can't, as with changes in the way.
-fn check_out(dir: &Path, tracking: &str, branch: &str) -> Result<(), String> {
+fn check_out(on: OnTerminal, dir: &Path, tracking: &str, branch: &str) -> Result<(), String> {
     let upstream = format!("{branch}@{{upstream}}");
     let tracked = git(&["rev-parse", "--abbrev-ref", &upstream], Some(dir));
     if tracked.is_ok_and(|t| t == tracking) {
-        return run(dir, "git", &["switch", branch]);
+        return run(on, dir, "git", &["switch", branch]);
     }
-    run(dir, "git", &["switch", "--track", "-c", branch, tracking])
+    run(
+        on,
+        dir,
+        "git",
+        &["switch", "--track", "-c", branch, tracking],
+    )
 }
 
-/// Runs `program` in `dir`, on this terminal; Err says what failed.
-fn run(dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
-    let status = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && program == curate() {
-                "curate isn't on your PATH: it's bin/curate in bottle's repo".to_string()
-            } else {
-                format!("{program}: {e}")
-            }
-        })?;
+/// What runs a program on the terminal of whoever asked, and waits for it: a review is read and
+/// answered there. The CLI's to give, as this has no terminal of its own.
+pub type OnTerminal<'a> = &'a dyn Fn(&mut Command) -> std::io::Result<ExitStatus>;
+
+/// Runs `program` in `dir`, by `on`; Err says what failed.
+fn run(on: OnTerminal, dir: &Path, program: &str, args: &[&str]) -> Result<(), String> {
+    let status = on(Command::new(program).args(args).current_dir(dir)).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound && program == curate() {
+            "curate isn't on your PATH: it's bin/curate in bottle's repo".to_string()
+        } else {
+            format!("{program}: {e}")
+        }
+    })?;
     if status.success() {
         Ok(())
     } else {
@@ -209,9 +214,14 @@ pub fn tip(p: &Proposal) -> Result<String, String> {
 
 /// Show the proposal's changes, as git shows a diff: paged, in color, with your diff settings.
 /// The commit they're the changes of, for accepting that and nothing since.
-pub fn diff(p: &Proposal) -> Result<String, String> {
+pub fn diff(on: OnTerminal, p: &Proposal) -> Result<String, String> {
     let shown = tip(p)?;
-    run(&p.store.path, "git", &["diff", &format!("main...{shown}")])?;
+    run(
+        on,
+        &p.store.path,
+        "git",
+        &["diff", &format!("main...{shown}")],
+    )?;
     Ok(shown)
 }
 
@@ -244,12 +254,12 @@ fn review_base(dir: &Path, branch: &str) -> Result<Option<String>, String> {
 
 /// Start (or go back to) curate's review of the proposal, for you to carry on with. Where it
 /// starts is curate's to ask, where it left main the best guess. Without curate, it's checked out.
-pub fn begin_review(p: &Proposal) -> Result<(), String> {
+pub fn begin_review(on: OnTerminal, p: &Proposal) -> Result<(), String> {
     let tracking = fetched(p)?;
     if !has_curate() {
-        return check_out(&p.store.path, &tracking, &p.branch);
+        return check_out(on, &p.store.path, &tracking, &p.branch);
     }
-    run(&p.store.path, &curate(), &["review", &tracking])
+    run(on, &p.store.path, &curate(), &["review", &tracking])
 }
 
 /// Start (or go back to) curate's review of the branch `branch` of the lane at `place`, in its repo:
@@ -257,14 +267,18 @@ pub fn begin_review(p: &Proposal) -> Result<(), String> {
 /// terminal, from the branch's history, where it left main the best guess: a branch stacked on
 /// another starts where that one ends, and only you know which. A review already begun is gone back
 /// to. Without curate, it's checked out.
-pub fn begin_branch_review(place: &lanes::Place, branch: &str) -> Result<(), String> {
+pub fn begin_branch_review(
+    on: OnTerminal,
+    place: &lanes::Place,
+    branch: &str,
+) -> Result<(), String> {
     let remote = place.lane.remote();
     git(&["fetch", "-q", remote], Some(&place.repo))?;
     let tracking = format!("{remote}/{branch}");
     if !has_curate() {
-        return check_out(&place.repo, &tracking, branch);
+        return check_out(on, &place.repo, &tracking, branch);
     }
-    run(&place.repo, &curate(), &["review", &tracking])
+    run(on, &place.repo, &curate(), &["review", &tracking])
 }
 
 /// Accept the proposal whole, onto main: what was read was all of it. Its commits stay the
@@ -273,7 +287,7 @@ pub fn begin_branch_review(place: &lanes::Place, branch: &str) -> Result<(), Str
 /// nothing is accepted, as what you'd accept isn't what you read. A review of it begun already
 /// (with `c`) is gone back to and finished; else one is begun where it left main, nothing asked.
 /// Without curate, git merges it.
-pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
+pub fn accept(on: OnTerminal, p: &Proposal, shown: &str) -> Result<String, String> {
     let path = &p.store.path;
     let tracking = fetched(p)?;
     if git(&["rev-parse", &tracking], Some(path))? != shown {
@@ -283,16 +297,16 @@ pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
         ));
     }
     if !has_curate() {
-        return merge(p, &tracking, shown);
+        return merge(on, p, &tracking, shown);
     }
     let base = match review_base(path, &tracking)? {
         Some(base) => {
-            run(path, &curate(), &["review", &tracking])?;
+            run(on, path, &curate(), &["review", &tracking])?;
             base
         }
         None => {
             let base = git(&["merge-base", "main", &tracking], Some(path))?;
-            run(path, &curate(), &["review", &tracking, "--from", &base])?;
+            run(on, path, &curate(), &["review", &tracking, "--from", &base])?;
             base
         }
     };
@@ -301,7 +315,7 @@ pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     if git(&["rev-parse", "main"], Some(path))? != base {
         args.push("--replay");
     }
-    run(path, &curate(), &args).map_err(|e| {
+    run(on, path, &curate(), &args).map_err(|e| {
         format!(
             "{e}: the review is still open in {}, to finish with curate",
             path.display()
@@ -313,12 +327,12 @@ pub fn accept(p: &Proposal, shown: &str) -> Result<String, String> {
     ))
 }
 
-/// Accept the proposal as git merges it into main, on this terminal, then delete it from its lane. A
+/// Accept the proposal as git merges it into main, on the terminal, then delete it from its lane. A
 /// merge git can't finish is left as git leaves it, in the store.
-fn merge(p: &Proposal, tracking: &str, shown: &str) -> Result<String, String> {
+fn merge(on: OnTerminal, p: &Proposal, tracking: &str, shown: &str) -> Result<String, String> {
     let path = &p.store.path;
-    run(path, "git", &["switch", "main"])?;
-    run(path, "git", &["merge", "--no-edit", tracking]).map_err(|e| {
+    run(on, path, "git", &["switch", "main"])?;
+    run(on, path, "git", &["merge", "--no-edit", tracking]).map_err(|e| {
         format!(
             "{e}: finish it in {}, or undo it with `git merge --abort`",
             path.display()
@@ -386,6 +400,12 @@ mod tests {
     use super::*;
     #[cfg(feature = "integration")]
     use crate::tempdir::{self, git as g};
+
+    /// A program run here: these tests' terminal.
+    #[cfg(feature = "integration")]
+    fn here(command: &mut Command) -> std::io::Result<ExitStatus> {
+        command.status()
+    }
 
     fn proposal(files: &[&str]) -> Proposal {
         Proposal {
@@ -525,7 +545,7 @@ mod tests {
         for p in &found {
             // The second has main moved on since it left it: replayed.
             assert!(
-                accept(p, &tip(p).unwrap())
+                accept(&here, p, &tip(p).unwrap())
                     .unwrap()
                     .starts_with("Accepted genie/notes-")
             );
@@ -549,7 +569,7 @@ mod tests {
         let read = tip(p).unwrap();
         // The thread pushes more after it was read.
         lane.proposes(&read, "Voice.md", "genie/notes-1");
-        let refused = accept(p, &read).unwrap_err();
+        let refused = accept(&here, p, &read).unwrap_err();
         assert!(refused.contains("changed since you read it"), "{refused}");
         // Nothing moved: main as it was, the proposal still waiting, no review begun.
         assert_eq!(lane.git(&["rev-parse", "main"]), main);
@@ -620,6 +640,7 @@ mod tests {
         // As begin_review, but with its base given, as there's no terminal to ask on.
         let tracking = fetched(p).unwrap();
         run(
+            &here,
             &lane.store.path,
             &curate(),
             &["review", &tracking, "--from", &main],
@@ -663,7 +684,7 @@ mod tests {
             "genie/notes-2",
         );
         for p in pending(&lane.store).unwrap() {
-            accept(&p, &tip(&p).unwrap()).unwrap();
+            accept(&here, &p, &tip(&p).unwrap()).unwrap();
         }
         let merged = std::fs::read_to_string(lane.store.path.join("rules/index.md")).unwrap();
         assert!(
@@ -684,12 +705,13 @@ mod tests {
         let tracking = fetched(&found[0]).unwrap();
         let base = lane.git(&["merge-base", "main", &tracking]);
         run(
+            &here,
             &lane.store.path,
             &curate(),
             &["review", &tracking, "--from", &base],
         )
         .unwrap();
-        accept(&found[1], &tip(&found[1]).unwrap()).unwrap();
+        accept(&here, &found[1], &tip(&found[1]).unwrap()).unwrap();
         assert!(lane.git(&["show", "main:Voice.md"]).contains("Voice.md"));
         // The first is still there to go back to.
         let listed = Command::new(curate())
@@ -702,7 +724,7 @@ mod tests {
         // And accepting it goes back to it and finishes it, main having moved on since its base.
         let first = &found[0];
         assert!(
-            accept(first, &tip(first).unwrap())
+            accept(&here, first, &tip(first).unwrap())
                 .unwrap()
                 .starts_with("Accepted")
         );

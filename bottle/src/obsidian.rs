@@ -209,15 +209,16 @@ pub fn open_vault(path: &Path) -> Result<String, String> {
         known = Some(register(path)?);
     }
     if let Some(id) = known {
-        let _ = Command::new(command("open"))
-            .arg(format!("obsidian://open?vault={}", url_quote(&id)))
-            .status();
+        let url = format!("obsidian://open?vault={}", url_quote(&id));
+        quiet(&command("open"), &[&url]);
         return Ok(format!("Opened {} in Obsidian.", path.display()));
     }
     let copier = command("pbcopy");
     let copied = on_path(&copier)
         && Command::new(&copier)
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .and_then(|mut child| {
                 child
@@ -228,9 +229,7 @@ pub fn open_vault(path: &Path) -> Result<String, String> {
                 child.wait()
             })
             .is_ok_and(|s| s.success());
-    let _ = Command::new(command("open"))
-        .arg("obsidian://choose-vault")
-        .status();
+    quiet(&command("open"), &["obsidian://choose-vault"]);
     Ok(format!(
         "Obsidian's list of vaults isn't what bottle expects, so it's left alone, and Obsidian's vault manager is \
          open: choose \"Open folder as vault\" and open\n\n    {}\n\n{}in the folder picker, ⌘⇧G and {} (~/.bottle \

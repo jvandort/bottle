@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Stdout, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -2268,6 +2269,11 @@ fn outside<T>(screen: &mut Screen, f: impl FnOnce() -> T) -> io::Result<T> {
     Ok(done)
 }
 
+/// `command` run on the terminal, outside the TUI: what the engine has asked there (review.rs).
+fn on_terminal(command: &mut Command) -> io::Result<ExitStatus> {
+    command.status()
+}
+
 /// Asked on the terminal, a line answered: yes or not.
 fn yes(question: &str) -> bool {
     print!("{question} [y/N] ");
@@ -2287,7 +2293,7 @@ fn shown(e: String) -> String {
 }
 
 fn diff_then_accept(p: &Proposal) -> String {
-    let read = match review::diff(p) {
+    let read = match review::diff(&on_terminal, p) {
         Ok(read) => read,
         Err(e) => return shown(e),
     };
@@ -2298,7 +2304,7 @@ fn diff_then_accept(p: &Proposal) -> String {
     if !yes(&asked) {
         return format!("Left {} from {} as it is", p.branch, p.thread);
     }
-    review::accept(p, &read).unwrap_or_else(shown)
+    review::accept(&on_terminal, p, &read).unwrap_or_else(shown)
 }
 
 /// Delete a proposal from its thread's lane, once you've typed its branch's name, as for any
@@ -2326,7 +2332,7 @@ fn delete_proposal(p: &Proposal) -> String {
 /// Begin (or go back to) curate's review of a proposal, in its store, for you to carry on with
 /// once bottle's gone: where.
 fn review_proposal(p: &Proposal) -> Result<(String, PathBuf), String> {
-    review::begin_review(p)?;
+    review::begin_review(&on_terminal, p)?;
     Ok((
         format!("{} from {}", p.branch, p.thread),
         p.store.path.clone(),
@@ -2336,7 +2342,7 @@ fn review_proposal(p: &Proposal) -> Result<(String, PathBuf), String> {
 /// Begin (or go back to) curate's review of a thread's branch, at `place`, in the repo it's in, for
 /// you to carry on with once bottle's gone: where.
 fn review_branch(place: &Place, branch: &str) -> Result<(String, PathBuf), String> {
-    review::begin_branch_review(place, branch)?;
+    review::begin_branch_review(&on_terminal, place, branch)?;
     let thread = review::thread_of(place.lane.name());
     Ok((format!("{branch} from {thread}"), place.repo.clone()))
 }

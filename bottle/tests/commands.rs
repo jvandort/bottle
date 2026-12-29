@@ -51,6 +51,28 @@ fn said(output: &Output) -> (String, String) {
 }
 
 #[test]
+fn bottle_serve_in_the_foreground_is_the_commands_until_its_stopped() {
+    let home = Home::new("f");
+    let mut serving = Command::new(BOTTLE)
+        .args(["serve", "start", "--foreground"])
+        .env("BOTTLE_HOME", &home.0)
+        .env_remove("BOTTLE_CLI")
+        .spawn()
+        .unwrap();
+    let socket = home.0.join("serve.sock");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !socket.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let again = said(&home.bottle(&["serve", "start"])).0;
+    let running = serving.try_wait().unwrap().is_none();
+    home.bottle(&["serve", "stop"]);
+    let status = serving.wait().unwrap();
+    assert_eq!(again, "bottle serve is already running\n");
+    assert!(running && status.success(), "{running} {status}");
+}
+
+#[test]
 fn bottle_serve_starts_and_stops_and_says_when_it_was_already() {
     let home = Home::new("s");
     assert_eq!(
