@@ -159,10 +159,10 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         "{answer}"
     );
 
-    // The bottles: with list-bottles, the others running.
+    // The threads: with messaging, those it reaches.
     serve.bind(record(
         "b2",
-        json!({"permissions": ["list-bottles"], "path": "/", "labels": {"thread": "t"}}),
+        json!({"permissions": ["messaging"], "path": "/", "labels": {"thread": "t"}}),
     ));
     let list = b"GET / HTTP/1.1\r\n\r\n";
     let answer =
@@ -180,7 +180,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
     ))
     .into_owned();
     assert!(
-        answer.ends_with("[{\"labels\":{},\"name\":\"b\",\"repo\":\"hub\"}]\n"),
+        answer.starts_with("HTTP/1.1 500") && answer.ends_with("bottle knows no zone at /\n"),
         "{answer}"
     );
 
@@ -200,7 +200,7 @@ fn it_answers_what_the_records_say_as_each_sync_finds_them() {
         "y",
         &[],
         json!([
-            record("obs", json!({"permissions": ["list-bottles"], "path": "/"})),
+            record("obs", json!({"permissions": ["messaging"], "path": "/"})),
             record("b", json!({"status": "creating"}))
         ]),
     );
@@ -215,23 +215,26 @@ fn it_answers_what_the_records_say_as_each_sync_finds_them() {
             b"GET / HTTP/1.1\r\n\r\n",
         ))
         .into_owned();
-        serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+        let zone: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        json!([
+            zone["threads"][0]["bottle"],
+            zone["threads"][0]["permissions"]
+        ])
     };
-    assert_eq!(listed(), json!([{"name": "b", "repo": null, "labels": {}}]));
+    let home = serve.dir.join("home");
+    harness::write_zone(&home, "all", "/", &[("obs", "obs"), ("t", "b")]);
+    assert_eq!(listed(), json!(["b", null]));
 
     // Changed: answered as it is now.
-    let home = serve.dir.join("home");
-    harness::write_record(&home, &record("b", json!({"labels": {"thread": "t"}})));
+    let messaging = json!({"permissions": ["messaging"]});
+    harness::write_record(&home, &record("b", messaging));
     serve.ok(json!({"op": "sync"}));
-    assert_eq!(
-        listed(),
-        json!([{"name": "b", "repo": null, "labels": {"thread": "t"}}])
-    );
+    assert_eq!(listed(), json!(["b", ["messaging"]]));
 
     // Broken, as a delete marks it first, or stopped: let go of, and a sync for it says why.
     harness::write_record(&home, &record("b", json!({"status": "broken"})));
     serve.ok(json!({"op": "sync"}));
-    assert_eq!(listed(), json!([]));
+    assert_eq!(listed()[0], Value::Null);
     let mut stopped = record("b", json!({}));
     stopped["stopped"] = json!(true);
     harness::write_record(&home, &stopped);
@@ -242,7 +245,7 @@ fn it_answers_what_the_records_say_as_each_sync_finds_them() {
             .is_some_and(|e| e.contains("b isn't to be answered")),
         "{refused}"
     );
-    assert_eq!(listed(), json!([]));
+    assert_eq!(listed()[0], Value::Null);
 
     // On a runner it can't forward to: a sync for it says why.
     harness::write_record(&home, &record("far", json!({"runner": "far"})));
@@ -481,7 +484,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     );
     serve.bind(record(
         "broker",
-        json!({"permissions": ["list-bottles", "message-any"], "repo": "memories", "zone": "/"}),
+        json!({"permissions": ["messaging"], "repo": "memories", "zone": "/"}),
     ));
     for thread in ["foo", "bar"] {
         serve.bind(record(
@@ -542,7 +545,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     assert_eq!(machine, "broker");
     assert!(argv[5].starts_with("app-foo~"), "{argv:?}");
 
-    // An address works for the bottle it was issued to alone; a bottle without message-any can't
+    // An address works for the bottle it was issued to alone; a bottle without messaging can't
     // send by name; and a forged address is refused as a missing bottle is.
     for (from, to) in [
         ("app-bar", broker_for_foo.as_str()),
@@ -576,7 +579,21 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         "{answer}"
     );
 
-    // The other bottles running, by name, repo and labels, without a host's paths.
+    // The threads it reaches, in their zones as those nest, without a host's paths: a message goes to
+    // the bottle of a running one. A zone with nothing in it isn't there, its directory being gone.
+    let home = serve.dir.join("home");
+    harness::write_zone(&home, "all", "/", &[("broker", "broker")]);
+    harness::write_zone(&home, "src", "/src", &[("desk", "src")]);
+    let app = [("foo", "app-foo"), ("bar", "app-bar"), ("old", "app-old")];
+    harness::write_zone(&home, "app", "/src/app", &app);
+    harness::write_zone(&home, "nothing", "/src/nothing", &[]);
+    harness::write_zone(&home, "far", "/other/app", &[("far", "far")]);
+    serve.bind(record(
+        "src",
+        // Its zone is what counts, not its first mount, which is its notes if that's no repo.
+        json!({"permissions": ["messaging"], "path": "/kept/notes", "zone": "/src"}),
+    ));
+    serve.bind(record("far", json!({"path": "/other/app"})));
     let listed = |to: &str| -> Value {
         let list = String::from_utf8_lossy(&serve.flow(
             "bottles",
@@ -590,19 +607,24 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         .into_owned();
         serde_json::from_str(list.split("\r\n\r\n").nth(1).unwrap()).unwrap()
     };
-    let apps = json!([{"name": "app-bar", "repo": "app", "labels": {"thread": "bar"}},
-                      {"name": "app-foo", "repo": "app", "labels": {"thread": "foo"}}]);
-    assert_eq!(listed("broker"), apps);
-
-    // One of a zone reaches those of the zones beneath it, and no others: its zone is what counts,
-    // not its first mount, which is its notes if that's no repo.
-    let both = json!(["list-bottles", "message-any"]);
-    serve.bind(record(
-        "src",
-        json!({"permissions": both, "path": "/kept/notes", "zone": "/src"}),
-    ));
-    serve.bind(record("far", json!({"path": "/other/app"})));
-    assert_eq!(listed("src"), apps);
+    let src = |you: bool| {
+        let mut desk = json!({"thread": "desk", "active": "1970-01-01T00:00Z", "bottle": "src",
+                              "permissions": ["messaging"]});
+        if you {
+            desk["you"] = json!(true);
+        }
+        json!({"zone": "src", "threads": [desk], "zones": [{"zone": "app", "threads": [
+            {"thread": "old", "active": "1970-01-01T00:02Z"},
+            {"thread": "bar", "active": "1970-01-01T00:01Z", "bottle": "app-bar"},
+            {"thread": "foo", "active": "1970-01-01T00:00Z", "bottle": "app-foo"},
+        ]}]})
+    };
+    assert_eq!(listed("src"), src(true));
+    let all = listed("broker");
+    assert_eq!(all["threads"][0]["you"], json!(true));
+    let far = json!({"zone": "far", "threads": [
+        {"thread": "far", "active": "1970-01-01T00:00Z", "bottle": "far"}]});
+    assert_eq!(all["zones"], json!([far, src(false)]));
     let answer = send("src", "far", "hi");
     assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
 

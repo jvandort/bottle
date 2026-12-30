@@ -113,13 +113,8 @@ mod tests {
                 ("BOTTLE_MIRROR_ENV".into(), "BOTTLE_WORKDIR".into())
             ])
         );
-        let env = machine_env(
-            &["tools".into()],
-            &["list-bottles".into(), "message-any".into()],
-            "/w",
-        )
-        .unwrap();
-        assert_eq!(env["BOTTLE_PERMISSIONS"], "list-bottles,message-any");
+        let env = machine_env(&["tools".into()], &["messaging".into()], "/w").unwrap();
+        assert_eq!(env["BOTTLE_PERMISSIONS"], "messaging");
         assert_eq!(
             env["BOTTLE_MIRROR_ENV"],
             "BOTTLE_PERMISSIONS BOTTLE_WORKDIR"
@@ -160,11 +155,10 @@ mod tests {
         );
         assert!(text.contains("\n### Feature 'tools'\n\n"));
         assert!(!context_of(&bottle(&[], json!({}))).contains("## Features"));
-        let text = context_of(&bottle(&[], json!({"permissions": ["message-any"]})));
+        let text = context_of(&bottle(&[], json!({"permissions": ["messaging"]})));
         assert!(
             text.contains("## Permissions")
-                && text.contains(specs::PERMISSIONS[1].1)
-                && !text.contains(specs::PERMISSIONS[0].1)
+                && text.contains(specs::PERMISSIONS[0].1)
                 && text.contains("In your reach are")
         );
         let detached = Bottle {

@@ -55,9 +55,7 @@ fn configured(f: &mut Bottle) -> Runner {
         "--disk",
         "/cache:5G",
         "--permission",
-        "list-bottles",
-        "--permission",
-        "message-any",
+        "messaging",
     ]);
     f.ok(&[
         "sidecar",

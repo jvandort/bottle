@@ -36,13 +36,6 @@ fn binding(bottle: &Bottle) -> Bind {
             .collect(),
         features: bottle.features.clone(),
         permissions: bottle.permissions(),
-        labels: bottle.spec.labels.clone(),
-        repo: zone.as_ref().map(|path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        }),
         path: zone,
         ssh: bottle
             .ssh

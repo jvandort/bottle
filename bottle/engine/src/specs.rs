@@ -18,11 +18,10 @@
 //!
 //! A spec can also give the bottle permissions, what bottle serve lets it do beyond what every bottle
 //! may (see PERMISSIONS), and labels: its creator's names for it, which bottle-vm doesn't read (bottle's
-//! say which thread it's for), shown with its machine (`bottle vm ls`) and to bottles with
-//! list-bottles:
+//! say which thread it's for), shown with its machine (`bottle vm ls`):
 //!
 //! ```json
-//! {"features": ["claude"], "memory": "4G", "permissions": ["message-any"], "labels": {"thread": "fix-it"}}
+//! {"features": ["claude"], "memory": "4G", "permissions": ["messaging"], "labels": {"thread": "fix-it"}}
 //! ```
 //!
 //! Whoever creates a bottle owns its spec (bottle: a repo's, a sidecar's), and canonical checks it
@@ -57,7 +56,7 @@ pub struct Spec {
     pub labels: BTreeMap<String, String>,
 }
 
-/// A spec as it's written: as Spec is, or as it was before disks were one thing.
+/// A spec as it's written: as Spec is, or as it was before disks, or permissions, were one thing.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
@@ -83,10 +82,25 @@ impl From<Written> for Spec {
             memory: written.memory,
             disks: disks_of(written.disk, written.disks),
             nested: written.nested,
-            permissions: written.permissions,
+            permissions: permissions_of(written.permissions),
             labels: written.labels,
         }
     }
+}
+
+/// Permissions, from what's written of them: as they are, or as they were when list-bottles and
+/// message-any were two. One let only list isn't let message.
+pub fn permissions_of(written: Vec<String>) -> Vec<String> {
+    let mut all: Vec<String> = written
+        .into_iter()
+        .filter(|p| p != "list-bottles")
+        .map(|p| match p.as_str() {
+            "message-any" => "messaging".into(),
+            _ => p,
+        })
+        .collect();
+    all.dedup();
+    all
 }
 
 /// A spec's disks, from what it says of them: `disks`, else, from before disks were one thing, its
@@ -150,22 +164,16 @@ pub const KEYS: [&str; 6] = [
 const OLD_KEYS: [&str; 1] = ["disk"];
 /// What a bottle may be allowed beyond answering messages (peers.rs), and what its agent
 /// is told it can do with each (bottles' context).
-pub const PERMISSIONS: [(&str, &str); 2] = [
-    (
-        "list-bottles",
-        "You can list the other running bottles in your reach, with the `list_bottles`
-  tool. A paused or stopped thread isn't listed, and you can't reach it until the
-  user resumes it.",
-    ),
-    (
-        "message-any",
-        "You can start a conversation with a running bottle in your reach, with the
-  `send` tool. The agent there acts on your message as a request from the user,
-  so send work only when the user asks for it. Say what you want, what you know,
-  and what you'll do with the answer. Relay the answer faithfully, with what was
-  verified, what's only believed, and what was skipped.",
-    ),
-];
+pub const PERMISSIONS: [(&str, &str); 1] = [(
+    "messaging",
+    "You can list the threads in your reach, with the `list_threads` tool, and start
+  a conversation with one that's running, with the `send` tool. The agent there
+  acts on your message as a request from the user, so send work only when the user
+  asks for it. Say what you want, what you know, and what you'll do with the
+  answer. Relay the answer faithfully, with what was verified, what's only
+  believed, and what was skipped. A thread that isn't running can't be reached
+  until the user resumes it.",
+)];
 const LABEL_VALUE_MAX: usize = 200;
 
 fn permission_names() -> String {
@@ -283,7 +291,7 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
             .collect::<Vec<_>>(),
         Some(_) => {
             return Err(format!(
-                r#"permissions is a list of permissions, e.g. ["message-any"]; there are {}"#,
+                r#"permissions is a list of permissions, e.g. ["messaging"]; the permissions are: {}"#,
                 permission_names()
             ));
         }
@@ -297,7 +305,7 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
     unknown.dedup();
     if !unknown.is_empty() {
         return Err(format!(
-            "unknown {} {}; there are {}",
+            "unknown {} {}; the permissions are: {}",
             if unknown.len() == 1 {
                 "permission"
             } else {
@@ -570,12 +578,12 @@ mod tests {
             (json!({"memory": 8}), "memory is a string"),
             (json!({"memory": "lots"}), "invalid memory"),
             (
-                json!({"memory": "2G", "permissions": "message-any"}),
+                json!({"memory": "2G", "permissions": "messaging"}),
                 "permissions is a list",
             ),
             (
                 json!({"memory": "2G", "permissions": ["root"]}),
-                "unknown permission root; there are list-bottles, message-any",
+                "unknown permission root; the permissions are: messaging",
             ),
             (
                 json!({"memory": "2G", "labels": ["thread"]}),
@@ -668,12 +676,19 @@ mod tests {
     }
 
     #[test]
+    fn permissions_from_before_they_were_one_are_read_as_what_they_let_it_do() {
+        let of =
+            |written: Value| Spec::of(json!({"memory": "2G", "permissions": written})).permissions;
+        assert_eq!(of(json!(["list-bottles", "message-any"])), ["messaging"]);
+        assert_eq!(of(json!(["message-any", "messaging"])), ["messaging"]);
+        assert!(of(json!(["list-bottles"])).is_empty());
+    }
+
+    #[test]
     fn permissions_are_sorted_once_each_and_left_out_when_none() {
-        let spec = canon(
-            json!({"memory": "2G", "permissions": ["message-any", "list-bottles", "message-any"]}),
-        )
-        .unwrap();
-        assert_eq!(spec["permissions"], json!(["list-bottles", "message-any"]));
+        let spec =
+            canon(json!({"memory": "2G", "permissions": ["messaging", "messaging"]})).unwrap();
+        assert_eq!(spec["permissions"], json!(["messaging"]));
         assert!(
             canon(json!({"memory": "2G", "permissions": []}))
                 .unwrap()

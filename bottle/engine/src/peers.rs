@@ -1,8 +1,8 @@
 //! What a running bottle may have of the others: a message sent to one (send), ssh to one (sshd), and
-//! the list of them (others). bottle serve carries what a bottle asks here, and says which bottles
+//! the threads there are (threads). bottle serve carries what a bottle asks here, and says which bottles
 //! there are (Bound).
 //!
-//! A message is sent to a bottle's name, for one with the message-any permission, or to an address
+//! A message is sent to a bottle's name, for one with the messaging permission, or to an address
 //! (addresses.rs), for whoever it was issued to. It's delivered by `bottle-event send` in the
 //! recipient (the claude feature's channel), which queues it and waits until its session takes it, or
 //! says none did in time. The recipient has the sender's address with it, to answer by.
@@ -18,7 +18,6 @@
 //! ssh is only ever to a bottle it was granted, by the address it was granted at, and to that very
 //! one: a bottle made again since has another id.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -26,13 +25,12 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
-
 use crate::addresses;
 use crate::control::Bind;
 use crate::log::log;
 use crate::machines::{self, Cli, Exec};
 use crate::task::Task;
+use crate::threads::{Within, within};
 
 /// How long a message waits for its bottle's session to take it, and how much longer the exec that
 /// waits is given.
@@ -45,8 +43,6 @@ const SSHD: &str = "mkdir -p /run/sshd && exec /usr/sbin/sshd -i -e";
 pub trait Bound {
     /// The bottle bound as `name`, if it's bound.
     fn bound(&self, name: &str) -> Option<Arc<Bind>>;
-    /// Every bottle bound, by name.
-    fn all(&self) -> Vec<Arc<Bind>>;
     /// `text`, said to the snapshot address by the bottle `name`, to whoever is listening for it
     /// (control's Listen); whether anyone was.
     fn answer(&self, name: &str, text: &str) -> bool;
@@ -114,14 +110,9 @@ pub fn send(
     let named = if addresses::is_one(to) {
         addresses::target(to, &sender.bottle)
     } else {
-        sender
-            .permissions
-            .iter()
-            .any(|p| p == "message-any")
-            .then(|| to.to_string())
-            .filter(|to| {
-                *to == sender.bottle || bound.bound(to).is_some_and(|there| reaches(sender, &there))
-            })
+        may_message(sender).then(|| to.to_string()).filter(|to| {
+            *to == sender.bottle || bound.bound(to).is_some_and(|there| reaches(sender, &there))
+        })
     };
     if addresses::is_one(to) && named.as_deref() == Some(addresses::SNAPSHOT) {
         if !bound.answer(&sender.bottle, text) {
@@ -240,29 +231,18 @@ fn reaches(bottle: &Bind, there: &Bind) -> bool {
     (bottle.path.as_ref()).is_some_and(|from| path.starts_with(from))
 }
 
-/// A running bottle, as another that may list them sees it.
-#[derive(Debug, Serialize)]
-pub struct Peer {
-    pub labels: BTreeMap<String, String>,
-    pub name: String,
-    pub repo: Option<String>,
+/// Whether `bottle` may message those it reaches by name, and be told of them (threads).
+fn may_message(bottle: &Bind) -> bool {
+    bottle.permissions.iter().any(|p| p == "messaging")
 }
 
-/// The other running bottles it reaches, for one with the list-bottles permission; None without it.
-pub fn others(bound: &dyn Bound, bottle: &Bind) -> Option<Vec<Peer>> {
-    if !bottle.permissions.iter().any(|p| p == "list-bottles") {
-        return None;
-    }
-    let others = bound
-        .all()
-        .into_iter()
-        .filter(|b| b.bottle != bottle.bottle && reaches(bottle, b));
-    let peers = others.map(|b| Peer {
-        labels: b.labels.clone(),
-        name: b.bottle.clone(),
-        repo: b.repo.clone(),
-    });
-    Some(peers.collect())
+/// The threads `bottle` reaches, in their zones, its own thread among them; None if it isn't let
+/// message them.
+pub fn threads(bound: &dyn Bound, bottle: &Bind) -> Option<Result<Within, String>> {
+    may_message(bottle).then(|| {
+        let top = (bottle.path.as_deref()).ok_or("bottle doesn't know the zone it's in")?;
+        within(top, &bottle.bottle, &|name| bound.bound(name).is_some())
+    })
 }
 
 #[cfg(test)]
@@ -278,9 +258,6 @@ mod tests {
     impl Bound for Nobody {
         fn bound(&self, _: &str) -> Option<Arc<Bind>> {
             None
-        }
-        fn all(&self) -> Vec<Arc<Bind>> {
-            Vec::new()
         }
         fn answer(&self, name: &str, text: &str) -> bool {
             let Some(heard) = &self.0 else {
@@ -300,8 +277,6 @@ mod tests {
             repos: Vec::new(),
             features: Vec::new(),
             permissions: Vec::new(),
-            labels: Default::default(),
-            repo: None,
             path: Some("/src/app".into()),
             ssh: Vec::new(),
         }
@@ -333,22 +308,19 @@ mod tests {
         fn bound(&self, name: &str) -> Option<Arc<Bind>> {
             self.0.iter().find(|b| b.bottle == name).cloned()
         }
-        fn all(&self) -> Vec<Arc<Bind>> {
-            self.0.clone()
-        }
         fn answer(&self, _: &str, _: &str) -> bool {
             false
         }
     }
 
     #[test]
-    fn a_name_is_for_those_with_message_any_and_never_ones_own() {
+    fn a_name_is_for_those_let_message_and_never_ones_own() {
         let _home = crate::tempdir::isolated();
         let mut foo = bottle("app-foo");
         let these = These(vec![Arc::new(bottle("app-bar"))]);
         let refused = send(&unwatched(), &these, &foo, "app-bar", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
-        foo.permissions = vec!["message-any".into()];
+        foo.permissions = vec!["messaging".into()];
         let refused = send(&unwatched(), &these, &foo, "app-gone", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
         let refused = send(&unwatched(), &these, &foo, "app-foo", "hello").unwrap_err();
@@ -360,7 +332,7 @@ mod tests {
         let _home = crate::tempdir::isolated();
         let at = |name: &str, path: Option<&str>| Bind {
             path: path.map(Into::into),
-            permissions: vec!["list-bottles".into(), "message-any".into()],
+            permissions: vec!["messaging".into()],
             ..bottle(name)
         };
         let all = [
@@ -373,9 +345,12 @@ mod tests {
             at("unknown", None),
         ];
         let these = These(all.iter().cloned().map(Arc::new).collect());
-        let listed = |from: &Bind| -> Vec<String> {
-            let peers = others(&these, from).unwrap();
-            peers.into_iter().map(|p| p.name).collect()
+        let listed = |from: &Bind| -> Vec<&str> {
+            let others = all.iter().filter(|b| b.bottle != from.bottle);
+            others
+                .filter(|b| reaches(from, b))
+                .map(|b| b.bottle.as_str())
+                .collect()
         };
         assert_eq!(
             listed(&all[0]),
@@ -413,18 +388,5 @@ mod tests {
         assert!(granted(&These(vec![]), &foo, "192.0.2.1").is_err());
         bar.id = "another".into();
         assert!(granted(&These(vec![Arc::new(bar)]), &foo, "192.0.2.1").is_err());
-    }
-
-    #[test]
-    fn the_others_are_listed_for_those_who_may() {
-        let mut foo = bottle("app-foo");
-        let these = These(vec![Arc::new(foo.clone()), Arc::new(bottle("app-bar"))]);
-        assert!(others(&these, &foo).is_none());
-        foo.permissions = vec!["list-bottles".into()];
-        let listed = others(&these, &foo).unwrap();
-        assert_eq!(
-            listed.iter().map(|p| &p.name).collect::<Vec<_>>(),
-            ["app-bar"]
-        );
     }
 }

@@ -371,8 +371,8 @@ pub(super) fn command() -> Command {
                      keep it, so it can't be taken from a thread (the repo only; repeatable)",
                 ))
                 .arg(Arg::new("permission").long("permission").value_name("PERMISSION").action(ArgAction::Append).help(
-                    "let the agent do more: list-bottles, to list the running threads, and message-any, to send \
-                     them messages, both only of repos at this one's directory or beneath it (repeatable)",
+                    "let the agent do more: messaging, to list the threads in this zone and those beneath it, and \
+                     message the running ones (repeatable)",
                 ))
                 .arg(Arg::new("no-permission").long("no-permission").value_name("PERMISSION").action(ArgAction::Append).help(
                     "take a permission away; a thread's own only, as one the repo gives can't be (repeatable)",

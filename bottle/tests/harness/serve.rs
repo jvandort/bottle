@@ -277,6 +277,23 @@ pub fn write_record(home: &Path, record: &Value) {
     fs::write(path, record.to_string()).unwrap();
 }
 
+/// A zone called `name` at `path`, with a thread for each of `threads`, its bottle named as given,
+/// written in bottle home `home`.
+pub fn write_zone(home: &Path, name: &str, path: &str, threads: &[(&str, &str)]) {
+    let dir = home.join(super::Repo::at(name, Path::new(path)).key());
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({"name": name, "path": path, "plain": true});
+    fs::write(dir.join("repo.json"), record.to_string()).unwrap();
+    for (created, (thread, bottle)) in threads.iter().enumerate() {
+        let slot = dir.join(thread).join("1");
+        fs::create_dir_all(&slot).unwrap();
+        let record = json!({"name": thread, "bottle": bottle, "created": created * 60,
+                            "base": null, "settings": {}, "sidecar": null});
+        fs::write(slot.join("thread.json"), record.to_string()).unwrap();
+        std::os::unix::fs::symlink("1", dir.join(thread).join("current")).unwrap();
+    }
+}
+
 /// Bottle `name`'s record deleted from bottle home `home`.
 pub fn remove_record(home: &Path, name: &str) {
     fs::remove_file(record_path(home, name)).unwrap();

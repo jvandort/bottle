@@ -50,6 +50,7 @@ mod sidecar;
 mod state;
 mod takeover;
 mod wanted;
+mod within;
 mod zone;
 
 pub use crate::zones::Settings;
@@ -74,6 +75,7 @@ pub use sidecar::{
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{Left, takeover, takeover_plan};
 pub use wanted::wanted;
+pub use within::{Within, within};
 pub use zone::remove_zone;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than

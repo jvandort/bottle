@@ -1,5 +1,5 @@
-//! The bottles service: for a bottle with the list-bottles permission, `GET http://bottle.internal/`,
-//! the other running bottles: each one's name, repo and labels; and for any, `POST
+//! The bottles service: for a bottle with the messaging permission, `GET http://bottle.internal/`, the
+//! threads it reaches, in their zones (threads::within); and for any, `POST
 //! http://bottle.internal/activity`, its agent at work (activity.rs), whatever the body says, and
 //! `POST http://bottle.internal/typing`, someone typing at its Claude, which counts only while a
 //! snapshot is due (activity::typing).
@@ -73,29 +73,41 @@ impl Bottles {
                 &mut writer,
                 405,
                 "Method Not Allowed",
-                b"GET / for the running bottles, or POST /activity or /typing\n",
+                b"GET / for the threads you reach, or POST /activity or /typing\n",
                 "text/plain",
             );
             return Flow::new("bottles", "bad-request");
         }
-        let Some(peers) = bottle_engine::peers::others(caller.bound, &caller.bottle.bind) else {
+        let Some(threads) = bottle_engine::peers::threads(caller.bound, &caller.bottle.bind) else {
             http::respond(
                 &mut writer,
                 403,
                 "Forbidden",
-                b"listing bottles needs the list-bottles permission\n",
+                b"listing threads needs the messaging permission\n",
                 "text/plain",
             );
             return Flow::new("bottles", "refused");
         };
-        let peers = serde_json::to_string(&peers).expect("bottles are JSON");
+        let threads = match threads {
+            Ok(threads) => serde_json::to_string(&threads).expect("threads are JSON"),
+            Err(e) => {
+                http::respond(
+                    &mut writer,
+                    500,
+                    "Internal Server Error",
+                    format!("{e}\n").as_bytes(),
+                    "text/plain",
+                );
+                return Flow::new("bottles", "threads-failed");
+            }
+        };
         http::respond(
             &mut writer,
             200,
             "OK",
-            format!("{peers}\n").as_bytes(),
+            format!("{threads}\n").as_bytes(),
             "application/json",
         );
-        Flow::new("bottles", "bottles")
+        Flow::new("bottles", "threads")
     }
 }

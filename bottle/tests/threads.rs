@@ -760,9 +760,9 @@ fn permissions_are_the_repos_and_a_threads_own_from_its_next_bottle() {
     let f = started();
     let permissions = |thread: &str| f.record(thread)["spec"].get("permissions").cloned();
     // Its own, which the bottle it has doesn't get.
-    let said = f.ok(&["configure", "fix-it", "--permission", "message-any"]);
+    let said = f.ok(&["configure", "fix-it", "--permission", "messaging"]);
     assert!(
-        said.contains("permissions [message-any (overridden)]"),
+        said.contains("permissions [messaging (overridden)]"),
         "{said}"
     );
     assert!(
@@ -772,19 +772,15 @@ fn permissions_are_the_repos_and_a_threads_own_from_its_next_bottle() {
     assert_eq!(permissions("fix-it"), None);
     f.ok(&["pause", "fix-it"]);
     f.ok(&["start", "fix-it"]);
-    assert_eq!(permissions("fix-it"), Some(json!(["message-any"])));
-    // The repo's, for every thread, beside its own.
-    let said = f.ok(&["configure", "--permission", "list-bottles"]);
-    assert!(said.contains("permissions [list-bottles]"), "{said}");
+    assert_eq!(permissions("fix-it"), Some(json!(["messaging"])));
+    // The repo's, for every thread.
+    let said = f.ok(&["configure", "--permission", "messaging"]);
+    assert!(said.contains("permissions [messaging]"), "{said}");
     f.ok(&["new", "other"]);
-    assert_eq!(permissions("other"), Some(json!(["list-bottles"])));
-    let said = f.ok(&["configure", "fix-it"]);
-    assert!(
-        said.contains("permissions [list-bottles, message-any (overridden)]"),
-        "{said}"
-    );
+    assert_eq!(permissions("other"), Some(json!(["messaging"])));
     // Taken away: a thread's own only from it.
-    let out = f.bottle(&["configure", "fix-it", "--no-permission", "list-bottles"]);
+    f.ok(&["configure", "fix-it", "--no-permission", "messaging"]);
+    let out = f.bottle(&["configure", "fix-it", "--no-permission", "messaging"]);
     assert_ne!(out.code, 0);
     assert!(
         out.stderr
@@ -792,8 +788,7 @@ fn permissions_are_the_repos_and_a_threads_own_from_its_next_bottle() {
         "{}",
         out.stderr
     );
-    f.ok(&["configure", "fix-it", "--no-permission", "message-any"]);
-    f.ok(&["configure", "--no-permission", "list-bottles"]);
+    f.ok(&["configure", "--no-permission", "messaging"]);
     f.ok(&["pause", "fix-it"]);
     f.ok(&["start", "fix-it"]);
     assert_eq!(permissions("fix-it"), None);
@@ -804,7 +799,7 @@ fn permissions_are_the_repos_and_a_threads_own_from_its_next_bottle() {
         "{}",
         out.stderr
     );
-    let out = f.bottle(&["sidecar", "configure", "--permission", "message-any"]);
+    let out = f.bottle(&["sidecar", "configure", "--permission", "messaging"]);
     assert_eq!(out.code, 2, "{}", out.stderr);
 }
 

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use crate::bottles::{State, Status};
+use crate::bottles::{Bottle, State, Status};
 use crate::engine::Engine;
 use crate::snapshots;
 use crate::zones::Zone;
@@ -15,13 +15,12 @@ use super::{Thread, snapshot};
 /// When the thread was last used, its state row (states) saying: its bottle's last use; a paused
 /// thread's, when it was paused; else when it was made.
 pub fn last_active(zone: &Zone, thread: &Thread, row: &Row) -> f64 {
-    if let Some(when) = row
-        .status
-        .bottle
-        .as_ref()
-        .map(|b| b.last_active)
-        .filter(|w| *w != 0.0)
-    {
+    last_used(zone, thread, row.status.bottle.as_ref())
+}
+
+/// As last_active, `bottle` its bottle's record, if it has one.
+pub(super) fn last_used(zone: &Zone, thread: &Thread, bottle: Option<&Bottle>) -> f64 {
+    if let Some(when) = bottle.map(|b| b.last_active).filter(|w| *w != 0.0) {
         return when;
     }
     match snapshot(zone, thread) {

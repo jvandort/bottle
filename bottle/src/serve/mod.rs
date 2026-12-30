@@ -271,6 +271,19 @@ pub struct Server {
 }
 
 impl Server {
+    /// Every bottle bound, by name.
+    fn all(&self) -> Vec<Arc<Bind>> {
+        let mut all: Vec<Arc<Bind>> = self
+            .bottles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|b| b.bind.clone())
+            .collect();
+        all.sort_by(|a, b| a.bottle.cmp(&b.bottle));
+        all
+    }
+
     /// The bottle `machine`, on `runner`, was bound as: a machine of the same name elsewhere (one
     /// left on a runner that was off when its thread was taken over) is none.
     fn bottle_of(&self, machine: &str, runner: &str) -> Option<Arc<Bottle>> {
@@ -671,18 +684,6 @@ impl Bound for Server {
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .map(|b| b.bind.clone())
-    }
-
-    fn all(&self) -> Vec<Arc<Bind>> {
-        let mut all: Vec<Arc<Bind>> = self
-            .bottles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .map(|b| b.bind.clone())
-            .collect();
-        all.sort_by(|a, b| a.bottle.cmp(&b.bottle));
-        all
     }
 
     fn answer(&self, name: &str, text: &str) -> bool {

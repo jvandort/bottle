@@ -125,7 +125,7 @@ ln -sfn "$home/BOTTLE.md" "$home/.claude/CLAUDE.md"
 # notes.rs): each repo's and the global. A rule loads with every session, or,
 # with paths:, when a file it names is read. The repos' are linked to as a
 # session starts, as where they are depends on the thread (sessions.rs). A
-# bottle without the global (the broker's) has a link to nothing, which Claude
+# bottle without the global (a sidecar) has a link to nothing, which Claude
 # passes over.
 install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude/rules"
 ln -sfn /global-notes/rules "$home/.claude/rules/global"

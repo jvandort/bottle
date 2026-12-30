@@ -3,7 +3,6 @@
 //! it (Bind). Types only: both ends, and what builds a bind (bottles.rs), depend on this, and it on
 //! nothing of theirs.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -79,10 +78,6 @@ pub struct Bind {
     pub features: Vec<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
-    #[serde(default)]
-    pub labels: BTreeMap<String, String>,
-    #[serde(default)]
-    pub repo: Option<String>,
     /// Its thread's zone's directory: its permissions reach the bottles of that zone and those beneath
     /// it (peers.rs). Unsaid, they reach none.
     #[serde(default)]

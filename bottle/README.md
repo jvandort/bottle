@@ -144,10 +144,10 @@ notes, the notes the zone's threads share, and the global notes. `bottle
 configure --git` gives it repos to work in, as it does any thread. A directory
 that becomes a repo after it's made a zone stays as it was.
 
-Give a zone's threads permissions, and they can find and message the threads in it
-and in the zones beneath it (see Bottles):
+Give a zone's threads the `messaging` permission, and they can list and message the threads
+in it and in the zones beneath it (see Bottles):
 
-    cd ~/work && bottle configure --permission list-bottles --permission message-any
+    cd ~/work && bottle configure --permission messaging
 
 `bottle zone rm` refuses a zone with threads, archived ones too, or with anything
 in its notes. There's no forcing it: delete those first. It never touches the
@@ -716,7 +716,7 @@ what it needs beyond what it declares):
   is an address for answering the sender, issued to the recipient and good
   from no other bottle, and answers once that session has taken it (404 for no
   running bottle the sender may reach that way, 504 for no session that took it
-  in time). Only a bottle with the `message-any` permission (see its spec, below)
+  in time). Only a bottle with the `messaging` permission (see its spec, below)
   can start a conversation, by a bottle's name; any other can only answer.
   Claude Code
   runs the channel when started with `--dangerously-load-development-channels
@@ -837,17 +837,18 @@ is read as if it said it in `disks`.
 Its VM gets every core of the machine it runs on, up to 16.
 
 A spec can also give the bottle `permissions`, what bottle serve lets it do beyond
-what every bottle may: `message-any`, to send messages to a running bottle by
-its name rather than only answer one; and `list-bottles`, to list the other
-running bottles, each one's name, repo and `labels` (which a spec can give,
-`{"labels": {"thread": "fix-it"}}`; bottle's say which thread a bottle is for).
+what every bottle may. There's one, `messaging`: to list threads, and to send messages
+to a running one's bottle by its name rather than only answer one. The list is the zones
+in reach, as they nest, each with its threads but the archived ones: when each was last active,
+its bottle's name if it's running, and its permissions. A spec can also give `labels`
+(`{"labels": {"thread": "fix-it"}}`; bottle's say which thread a bottle is for).
 bottle serve checks the bottle's spec, never the bottle; the bottle sees its
 permissions as `BOTTLE_PERMISSIONS`, so its tools know what to offer. A thread's
 bottle has them only if you give them to it, or to its repo, with `bottle
 configure --permission`. They reach only the threads of its own zone and those
 beneath it (see Zones): a thread of `~/work` reaches those of `~/work/app`, and not
 those of `~/personal/app`. Whoever is asked can answer, whatever its zone. An
-agent acts on a message as it would on you, so give `message-any` only to a thread you'd
+agent acts on a message as it would on you, so give `messaging` only to a thread you'd
 trust with every thread it reaches. Taken away, a permission is gone with the thread's next bottle.
 
 Each of its repos is checked out at a path of its own, any absolute path
@@ -932,7 +933,7 @@ itself, by the network policy it was made with (`network.json` in its
 directory): public destinations go straight there; private addresses are
 refused, but for a name allowed private; bottle serve's services are routed to its sockets, one per
 service (`~/.bottle/services`; a runner's machines', forwarded there, on sockets of that runner's own, so a machine is answered only as a bottle on the runner it's on): git (`git.bottle.internal`, the bottle's git remotes), messages
-(`messages.bottle.internal`), the bottles running (`bottle.internal`, with list-bottles), ssh to
+(`messages.bottle.internal`), the threads in reach (`bottle.internal`, with messaging), ssh to
 other bottles, and credentials' hosts. Each name is under `.internal`, which is kept for private
 use: no one else's. A refused
 connection is reset, and logged in the machine's `boot.log`. A bottle's names
@@ -966,7 +967,7 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane, its remote, and its notes |
 | `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk PATH:SIZE] [--no-disk PATH] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disks, where it runs, and whether it can run VMs; shown without options |
-| `bottle configure [THREAD] [--permission P] [--no-permission P]` | Whether its agent can list and message the threads of repos beneath its own (see Bottles) |
+| `bottle configure [THREAD] [--permission P] [--no-permission P]` | Whether its agent can list and message the threads of its zone and those beneath (see Bottles) |
 | `bottle configure [THREAD] [--git PATH]`, `bottle configure --no-git NAME` | The other repos its threads, or one thread, work in too (see Threads) |
 | `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
 | `bottle sidecar add` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar: `shell`, `exec` and `cp` as for its bottle |
@@ -1038,7 +1039,7 @@ takes one away, and `--runner` sets where its threads' bottles are made (see Run
 `--no-runner`: this machine again). Bottle checks the spec
 before bottle saves it: that it's valid, while whether its memory fits is
 checked against the runner each bottle is made on. `--permission` gives them
-`message-any` or `list-bottles` (see Bottles), and `--no-permission` takes it away. A repo's spec can't give
+`messaging` (see Bottles), and `--no-permission` takes it away. A repo's spec can't give
 `labels`: bottle labels each thread's bottle with its thread itself. Every repo's spec has `tools`, which has the shpool
 every thread's sessions run in: it can't be taken away, and a spec saved
 without it gets it. `--git` and `--no-git` are for the other repos its threads

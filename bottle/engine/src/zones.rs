@@ -160,7 +160,7 @@ pub struct Settings {
 }
 
 /// Settings as they're written: as Settings are, or as they were before disks were one thing, its
-/// root's size `disk`.
+/// root's size `disk`, or permissions were (specs::permissions_of).
 #[derive(Deserialize)]
 struct WrittenSettings {
     #[serde(default)]
@@ -187,7 +187,7 @@ impl From<WrittenSettings> for Settings {
             runner: written.runner,
             nested: written.nested,
             disks: crate::specs::disks_of(written.disk, written.disks),
-            permissions: written.permissions,
+            permissions: crate::specs::permissions_of(written.permissions),
         }
     }
 }
@@ -905,7 +905,7 @@ mod tests {
             spec[key] = value;
             Spec::of(spec)
         };
-        let permitted = with("permissions", json!(["message-any"]));
+        let permitted = with("permissions", json!(["messaging"]));
         assert!(check_zone_spec(permitted.clone(), Which::Own).is_ok());
         assert!(
             check_zone_spec(permitted, Which::Sidecar)
