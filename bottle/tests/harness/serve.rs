@@ -208,7 +208,8 @@ pub fn header(
 /// A ready bottle's record, as bottle writes one, its machine its name: what bottle serve makes of it
 /// is as `extra` says, which takes what bottle serve is told of a bottle (control::Bind). A repo's
 /// git_dir is the repo it's mounted from, as its mount's is, and `repo` is the name of the first
-/// one's, or of a repo that's gone, which `path` says the path of instead.
+/// one's, or of a repo that's gone, which `path` says the path of instead. `zone` is its zone's
+/// directory, if that isn't its first repo's.
 pub fn record(bottle: &str, extra: Value) -> Value {
     let field = |k: &str, default: Value| extra.get(k).cloned().unwrap_or(default);
     let mut mounts: Vec<Value> = field("repos", json!([]))
@@ -246,7 +247,8 @@ pub fn record(bottle: &str, extra: Value) -> Value {
            "spec": {"memory": "1G", "permissions": field("permissions", json!([])),
                     "labels": field("labels", json!({}))},
            "mounts": mounts, "context": "", "runner": field("runner", json!("local")),
-           "ssh": field("ssh", json!([])), "network_version": 0, "last_active": 0.0})
+           "ssh": field("ssh", json!([])), "network_version": 0, "last_active": 0.0,
+           "zone": field("zone", Value::Null)})
 }
 
 /// A remote as a record keeps it, from its spec, NAME:fetch=VIEW[,push=NS], unchecked.

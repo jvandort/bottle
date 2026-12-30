@@ -2,14 +2,20 @@
 //! they share, and the threads themselves.
 //!
 //! Each repo bottle is used in is one, and there's no making it: the first bottle command in the repo
-//! gives it a directory, ~/.bottle/<key>/. The key is the zone's name and a hash of its path,
-//! `<name>-<hash>`: readable, and two zones with the same name never collide. The path is the repo's
-//! toplevel as `git rev-parse --show-toplevel` gives it, which on macOS resolves symlinks and has the
-//! casing that's on disk, so however the directory is typed, the key is the same. Moving a zone's
-//! directory orphans what bottle knows about it; that's for later.
+//! that has something to keep gives it a directory, ~/.bottle/<key>/. Any other directory is one once
+//! `bottle zone init` makes it so (init): `~/work`, say, for threads that work across the repos in it.
+//! The key is the zone's name and a hash of its path, `<name>-<hash>`: readable, and two zones with
+//! the same name never collide. A repo's path is its toplevel as `git rev-parse --show-toplevel` gives
+//! it, which on macOS resolves symlinks and has the casing that's on disk, so however the directory is
+//! typed, the key is the same. Moving a zone's directory orphans what bottle knows about it; that's
+//! for later.
 //!
 //! A zone isn't its repo, though it's at the repo's directory: what git has there is the repo's
-//! (repos.rs, Zone::repo), and the broker's zone has none.
+//! (repos.rs, Zone::repo). A zone made of a plain directory has none, even if it's made a repo later,
+//! and neither has the broker's.
+//!
+//! Zones nest. A command is of the repo it's run in, else of the nearest plain zone at or above it
+//! (current), and what a thread is let do to others reaches its own zone and those beneath (peers.rs).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,6 +38,13 @@ pub const REQUIRED_FEATURES: [(&str, &str); 1] =
 pub const DEFAULT_MEMORY: &str = "2G";
 /// Under bottle's home, the repos bottle owns (owned_path).
 const OWNED: &str = "repos";
+/// What bottle keeps of a zone in its directory, beside its threads' and its notes: its record, its
+/// threads' spec, and its lock.
+const RECORD: &str = "repo.json";
+const SPEC: &str = "spec.json";
+const LOCK: &str = "repo.lock";
+pub(crate) const SETTINGS: [&str; 3] = [SPEC, RECORD, LOCK];
+
 /// Which of a thread's bottles something is of. What either has is said, kept and shown the same way:
 /// the repo's for its threads, over a new one's, and a thread's own over that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +244,8 @@ impl Settings {
 pub struct Zone {
     pub name: String,
     pub path: PathBuf,
+    /// Whether it's of a plain directory, rather than a repo: said as it's made, and kept.
+    pub plain: bool,
 }
 
 impl Zone {
@@ -238,6 +253,7 @@ impl Zone {
         Zone {
             name: name.into(),
             path: path.into(),
+            plain: false,
         }
     }
 
@@ -245,9 +261,29 @@ impl Zone {
         repos::key(&self.name, &self.path)
     }
 
-    /// The repo at its directory, which its threads work in; None for the broker's, which has none.
+    /// The repo at its directory, which its threads work in; None for a plain one's and the broker's,
+    /// which have none.
     pub fn repo(&self) -> Option<Repo> {
-        (self.path != owned_path(BROKER)).then(|| Repo::new(&self.name, &self.path))
+        (!self.plain && self.path != owned_path(BROKER)).then(|| Repo::new(&self.name, &self.path))
+    }
+
+    /// What to call it to you, and what you can call it (find): its name, or its key if another of
+    /// `known` has the name.
+    pub fn called(&self, known: &[Zone]) -> String {
+        match known.iter().filter(|z| z.name == self.name).count() {
+            0 | 1 => self.name.clone(),
+            _ => self.key(),
+        }
+    }
+
+    /// What its threads' agents are told it is, in Markdown: "the `app` repo", without the "the".
+    pub fn title(&self) -> String {
+        let kind = if self.repo().is_some() {
+            "repo"
+        } else {
+            "zone"
+        };
+        format!("`{}` {kind}", self.name)
     }
 
     pub fn directory(&self) -> PathBuf {
@@ -255,11 +291,11 @@ impl Zone {
     }
 
     fn spec_path(&self) -> PathBuf {
-        self.directory().join("spec.json")
+        self.directory().join(SPEC)
     }
 
     fn record_path(&self) -> PathBuf {
-        self.directory().join("repo.json")
+        self.directory().join(RECORD)
     }
 
     /// The repo's bottle spec, as last saved; None until it has one. One saved before bottle needed a
@@ -276,10 +312,10 @@ impl Zone {
 
     /// The lock on its settings, held while they're read and written, so that what one writer
     /// changes another doesn't undo. Each change is short.
-    fn lock(&self) -> Result<Held, String> {
+    pub(crate) fn lock(&self) -> Result<Held, String> {
         let dir = self.directory();
         fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Lock::at(dir.join("repo.lock")).wait("changing its settings")
+        Lock::at(dir.join(LOCK)).wait("changing its settings")
     }
 
     /// Give the repo its directory, if it hasn't one yet.
@@ -306,6 +342,7 @@ impl Zone {
         let record = Record {
             name: &self.name,
             path: self.path.to_string_lossy().into_owned(),
+            plain: self.plain,
             runner: runner.as_deref().filter(|r| !r.is_empty()),
             repos: &repos,
             sidecar: &sidecar,
@@ -420,6 +457,8 @@ impl Zone {
 struct Record<'a> {
     name: &'a str,
     path: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    plain: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     runner: Option<&'a str>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -454,22 +493,89 @@ pub fn owned_path(name: &str) -> PathBuf {
     crate::home().join(OWNED).join(name)
 }
 
-/// The repo the working directory (or `cwd`) is in.
+/// The zone the working directory (or `cwd`) is in: its repo's, whether or not bottle knows it yet,
+/// else the nearest plain one at or above it.
+///
+/// A repo's comes first so that a zone above it, `~` say, never takes in what's done in a repo bottle
+/// hasn't been used in. Nothing's made of a directory that isn't a repo but by init.
 pub fn current(cwd: Option<&Path>) -> Result<Zone, String> {
-    let toplevel = git(&["rev-parse", "--show-toplevel"], cwd)
-        .map(PathBuf::from)
-        .map_err(|_| "not in a git repo; bottle works on the repo you're in".to_string())?;
-    Ok(Zone::new(name(&toplevel)?, toplevel))
+    if let Some(toplevel) = toplevel_of(cwd) {
+        return of_repo(&toplevel);
+    }
+    let here = match cwd {
+        Some(cwd) => cwd.to_path_buf(),
+        None => std::env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let here = here.canonicalize().unwrap_or(here);
+    let known = known();
+    here.ancestors()
+        .find_map(|dir| known.iter().find(|z| z.plain && z.path == dir))
+        .cloned()
+        .ok_or_else(|| {
+            "not in a git repo, nor in a zone: `bottle zone init` makes this directory one".into()
+        })
 }
 
-/// Every repo bottle has a directory for, wherever it's run.
+/// The root of the repo that the working directory (or `cwd`) is in.
+fn toplevel_of(cwd: Option<&Path>) -> Option<PathBuf> {
+    let toplevel = git(&["rev-parse", "--show-toplevel"], cwd).ok()?;
+    Some(toplevel.into())
+}
+
+/// The zone at the repo's `toplevel`: as it's remembered, else as it would be.
+fn of_repo(toplevel: &Path) -> Result<Zone, String> {
+    Ok(remembered(toplevel)?.unwrap_or_else(|| Zone::new(repos::fresh_name(toplevel), toplevel)))
+}
+
+/// Make the directory `dir` a zone, called `name`, else as a repo there or the directory is. It's of
+/// the repo if `dir` is one's root, and refused within one, where no command would find it.
+pub fn init(dir: &Path, name: Option<&str>) -> Result<Zone, String> {
+    let path = (dir.canonicalize()).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !path.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let toplevel = toplevel_of(Some(&path));
+    if let Some(toplevel) = toplevel.as_ref().filter(|t| **t != path) {
+        return Err(format!(
+            "{} is in a git repo, whose zone is at its root: {}",
+            path.display(),
+            toplevel.display()
+        ));
+    }
+    if let Some(zone) = remembered(&path)? {
+        return Err(format!(
+            "{} is a zone already, called {}",
+            path.display(),
+            zone.name
+        ));
+    }
+    let name = match name {
+        None => repos::fresh_name(&path),
+        Some(name) if repos::usable(name) == name => name.into(),
+        Some(name) => {
+            return Err(format!(
+                "a zone can't be called {}: {} would do",
+                crate::quoted(name),
+                repos::usable(name)
+            ));
+        }
+    };
+    let zone = Zone {
+        plain: toplevel.is_none(),
+        ..Zone::new(name, path)
+    };
+    zone.remember()?;
+    Ok(zone)
+}
+
+/// Every zone bottle has a directory for, wherever it's run.
 pub fn known() -> Vec<Zone> {
     let home = crate::home();
     let mut records: Vec<PathBuf> = fs::read_dir(&home)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path().join("repo.json"))
+        .map(|e| e.path().join(RECORD))
         .filter(|p| p.is_file())
         .collect();
     records.sort();
@@ -477,23 +583,52 @@ pub fn known() -> Vec<Zone> {
         .iter()
         .filter_map(|p| store::read_json(p).ok().flatten())
         .filter_map(|data| {
-            Some(Zone::new(
-                data.get("name")?.as_str()?,
-                data.get("path")?.as_str()?,
-            ))
+            let plain = data.get("plain").and_then(Value::as_bool);
+            Some(Zone {
+                plain: plain.unwrap_or(false),
+                ..Zone::new(data.get("name")?.as_str()?, data.get("path")?.as_str()?)
+            })
         })
         .collect()
 }
 
-/// The repos REPO in REPO/THREAD may be, as a command names a thread of another repo than the one
-/// it's run in: those of that name, or the one of that key, which tells two of one name apart. Not
-/// the broker's, which has a command of its own.
+/// The zone `given` names, as ZONE does in a command: the one of that key, else the one of that name,
+/// else the one whose whole path it is. A relative path isn't taken for one, and the directory needn't
+/// be there any more. Refused if more than one has the name.
+pub fn find(given: &str) -> Result<Zone, String> {
+    let mut found = named(given);
+    match found.len() {
+        0 => Err(format!(
+            "bottle knows no zone named {}; `bottle zone ls` lists those it does",
+            crate::quoted(given)
+        )),
+        1 => Ok(found.remove(0)),
+        _ => Err(format!(
+            "more than one zone is named {}; say which by its key: {}",
+            crate::quoted(given),
+            found
+                .iter()
+                .map(|z| format!("{} ({})", z.key(), z.path.display()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The zones that `given` may be: one, unless it's a name that more than one has (find). Not the
+/// broker's, which has a command of its own.
 pub fn named(given: &str) -> Vec<Zone> {
-    known()
-        .into_iter()
-        .filter(|r| r.path != owned_path(BROKER))
-        .filter(|r| r.name == given || r.key() == given)
-        .collect()
+    let mut all = known();
+    all.retain(|z| z.path != owned_path(BROKER));
+    let is: [fn(&Zone, &str) -> bool; 3] = [
+        |z, given| z.key() == given,
+        |z, given| z.name == given,
+        |z, given| z.path == Path::new(given),
+    ];
+    is.iter()
+        .map(|is| all.iter().filter(|z| is(z, given)).cloned().collect())
+        .find(|found: &Vec<Zone>| !found.is_empty())
+        .unwrap_or_default()
 }
 
 /// The name bottle already knows the toplevel by, else the origin remote's repo name, else the
@@ -502,16 +637,16 @@ pub fn named(given: &str) -> Vec<Zone> {
 /// remembered by. Adding or changing origin later would otherwise move it to a new, empty
 /// directory and lose its threads.
 pub fn name(toplevel: &Path) -> Result<String, String> {
-    Ok(remembered_name(toplevel)?.unwrap_or_else(|| repos::fresh_name(toplevel)))
+    Ok(of_repo(toplevel)?.name)
 }
 
-/// The name of the record bottle has for the toplevel. Two records for one toplevel could only
+/// The zone bottle has a record of at `toplevel`. Two records for one toplevel could only
 /// have been made before the name was kept, and either may have threads, so bottle won't guess.
-fn remembered_name(toplevel: &Path) -> Result<Option<String>, String> {
+fn remembered(toplevel: &Path) -> Result<Option<Zone>, String> {
     let found: Vec<Zone> = known().into_iter().filter(|r| r.path == toplevel).collect();
     match found.as_slice() {
         [] => Ok(None),
-        [zone] => Ok(Some(zone.name.clone())),
+        [zone] => Ok(Some(zone.clone())),
         _ => Err(format!(
             "bottle has more than one directory for {}, made under different names: {}. Keep the \
              one you want and move the others' threads into it, or delete them",
@@ -555,7 +690,7 @@ mod tests {
         assert_eq!(current(Some(&path)).unwrap().name, "odd-name");
         assert_eq!(
             current(Some(tmp.path())).unwrap_err(),
-            "not in a git repo; bottle works on the repo you're in"
+            "not in a git repo, nor in a zone: `bottle zone init` makes this directory one"
         );
         assert!(known().is_empty());
         zone.update_spec_for(Which::Own, |_| {
@@ -653,6 +788,89 @@ mod tests {
         ]);
         assert_eq!(name(&clone).unwrap(), "repo");
         assert_eq!(current(Some(&clone)).unwrap().name, "repo");
+    }
+
+    /// `~`, with `~/work` in it, and a repo in each: a command's zone is its repo's, and else the
+    /// nearest plain one.
+    #[test]
+    fn a_command_is_of_its_repo_else_the_nearest_zone_above() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let home = tmp.path().join("me");
+        let work = home.join("work");
+        fs::create_dir_all(work.join("notes/deep")).unwrap();
+        fs::create_dir_all(home.join("elsewhere")).unwrap();
+        let app = tempdir::repo(&work.join("app"));
+        let at = |dir: &Path| current(Some(dir)).map(|z| z.path);
+        assert!(at(&work).unwrap_err().contains("`bottle zone init`"));
+        assert_eq!(at(&app).unwrap(), app);
+
+        let whole = init(&home, Some("home")).unwrap();
+        assert!(whole.plain && whole.repo().is_none());
+        assert_eq!(whole.name, "home");
+        assert_eq!(at(&work.join("notes")).unwrap(), home);
+        init(&work, None).unwrap();
+        assert_eq!(at(&work.join("notes/deep")).unwrap(), work);
+        assert_eq!(at(&home.join("elsewhere")).unwrap(), home);
+        // Not one bottle knows, but a repo, so its own.
+        let app = current(Some(&app)).unwrap();
+        assert!(!app.plain && app.repo().is_some());
+        assert_eq!(known().len(), 2);
+
+        // It's as it was made, though it's a repo now, and with its settings changed.
+        g(&["init", "-q", work.to_str().unwrap()]);
+        let now = current(Some(&work)).unwrap();
+        now.save_runner_for(Which::Own, Some("desktop")).unwrap();
+        assert!(current(Some(&work)).unwrap().plain);
+    }
+
+    #[test]
+    fn a_zone_is_made_once_of_a_directory_by_a_name_that_will_do() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let app = tempdir::repo(&tmp.path().join("app"));
+        fs::create_dir(app.join("sub")).unwrap();
+        let refused = |dir: &Path, name| init(dir, name).unwrap_err();
+        assert!(refused(&app.join("sub"), None).contains("in a git repo"));
+        assert!(refused(&tmp.path().join("nope"), None).contains("nope"));
+        assert_eq!(
+            refused(&app, Some("my app")),
+            "a zone can't be called \"my app\": my-app would do"
+        );
+        assert!(!init(&app, None).unwrap().plain);
+        assert!(refused(&app, None).ends_with("is a zone already, called app"));
+        assert_eq!(super::find(app.to_str().unwrap()).unwrap().name, "app");
+        assert!(super::find(app.join("sub").to_str().unwrap()).is_err());
+        // Gone, it can still be named, to be removed.
+        fs::remove_dir_all(&app).unwrap();
+        assert_eq!(super::find(app.to_str().unwrap()).unwrap().name, "app");
+    }
+
+    #[test]
+    fn a_zone_is_found_by_its_key_then_its_name_then_its_whole_path() {
+        let _env = tempdir::isolated();
+        let tmp = tempdir::Dir::new();
+        let make = |dir: &str, name: &str| {
+            let dir = tmp.path().join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            init(&dir, Some(name)).unwrap()
+        };
+        let (one, two) = (make("one", "app"), make("two", "app"));
+        // Called what another's key is.
+        let three = make("three", &one.key());
+        assert_eq!(find(&one.key()).unwrap(), one);
+        assert_eq!(find(&three.key()).unwrap(), three);
+        assert_eq!(find(two.path.to_str().unwrap()).unwrap(), two);
+        let said = find("app").unwrap_err();
+        assert!(
+            said.contains(&one.key()) && said.contains(&two.key()),
+            "{said}"
+        );
+        assert!(find("two").unwrap_err().contains("knows no zone named"));
+        let all = known();
+        assert_eq!(two.called(&all), two.key());
+        assert_eq!(three.called(&all), three.name);
+        assert_eq!(two.called(std::slice::from_ref(&two)), "app");
     }
 
     #[test]

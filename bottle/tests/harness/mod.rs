@@ -132,6 +132,14 @@ impl Repo {
         }
     }
 
+    /// One called `name` at `path`, a repo or not.
+    pub fn at(name: &str, path: &Path) -> Repo {
+        Repo {
+            name: name.into(),
+            path: path.into(),
+        }
+    }
+
     pub fn key(&self) -> String {
         format!("{}-{}", self.name, path_hash(&self.path))
     }

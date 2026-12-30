@@ -7,9 +7,9 @@
 //! recipient (the claude feature's channel), which queues it and waits until its session takes it, or
 //! says none did in time. The recipient has the sender's address with it, to answer by.
 //!
-//! A permission reaches only the bottles whose repos are at the sender's repo's directory or beneath
-//! it (reaches): a thread of ~/work's messages those of ~/work/app, and not those of ~/personal/app.
-//! An address reaches whoever it's from, wherever its repo is, so whoever is asked can answer.
+//! A permission reaches only the bottles of the sender's own zone and of those beneath it (reaches): a
+//! thread of ~/work's messages those of ~/work/app, and not those of ~/personal/app. An address
+//! reaches whoever it's from, whatever its zone, so whoever is asked can answer.
 //!
 //! An address can also be bottle's own, SNAPSHOT's, issued with the event that asks the agent to get
 //! ready for a snapshot (threads/pause.rs). A message to it isn't delivered, but goes to whoever is
@@ -233,8 +233,8 @@ pub fn sshd(
     exec_command(task, &there, &["sh", "-c", SSHD].map(String::from), "root").map_err(NoSsh::Failed)
 }
 
-/// Whether the permissions `bottle` has reach `there`: its repo is where `bottle`'s is, or beneath it.
-/// Where one's repo isn't known, it reaches none.
+/// Whether the permissions `bottle` has reach `there`: its zone is `bottle`'s, or beneath it. One whose
+/// own zone isn't known reaches none.
 fn reaches(bottle: &Bind, there: &Bind) -> bool {
     let path = there.path.as_deref().unwrap_or(Path::new("/"));
     (bottle.path.as_ref()).is_some_and(|from| path.starts_with(from))

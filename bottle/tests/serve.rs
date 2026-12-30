@@ -594,9 +594,13 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
                       {"name": "app-foo", "repo": "app", "labels": {"thread": "foo"}}]);
     assert_eq!(listed("broker"), apps);
 
-    // One of a repo's reaches those of the repos beneath it, and no others.
+    // One of a zone reaches those of the zones beneath it, and no others: its zone is what counts,
+    // not its first mount, which is its notes if that's no repo.
     let both = json!(["list-bottles", "message-any"]);
-    serve.bind(record("src", json!({"permissions": both, "path": "/src"})));
+    serve.bind(record(
+        "src",
+        json!({"permissions": both, "path": "/kept/notes", "zone": "/src"}),
+    ));
     serve.bind(record("far", json!({"path": "/other/app"})));
     assert_eq!(listed("src"), apps);
     let answer = send("src", "far", "hi");

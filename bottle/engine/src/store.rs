@@ -4,9 +4,9 @@
 //! $BOTTLE_HOME (default ~/.bottle)/
 //!   apt/                       what apt repositories said they have (see updates.rs)
 //!   repos/broker/              where the broker kept its notes, before notes.rs (see broker.rs)
-//!   <repo key>/                one per repo (see zones.rs)
-//!     repo.json                the repo's path and name
-//!     spec.json                the repo's bottle spec, canonical
+//!   <zone key>/                one per zone, a repo's or not (see zones.rs)
+//!     repo.json                the zone's path and name, and its settings but the spec
+//!     spec.json                its threads' bottles' spec, canonical
 //!     <thread>/
 //!       current -> <slot>/     the thread's state as it is now
 //!       <slot>/                thread.json, and later the snapshot archives

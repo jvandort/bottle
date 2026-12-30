@@ -486,12 +486,11 @@ enum Source {
     Work(PathBuf),
 }
 
-/// What a repo has for threads to leave things in, in the order its view shows them.
+/// What a zone has for threads to leave things in, in the order its view shows them.
 fn sources(zone: &Zone) -> Vec<Source> {
-    vec![
-        Source::Notes("shared notes", review::repo_store(zone)),
-        Source::Work(zone.path.clone()),
-    ]
+    let mut all = vec![Source::Notes("shared notes", review::repo_store(zone))];
+    all.extend(zone.repo().map(|own| Source::Work(own.path)));
+    all
 }
 
 impl Source {
@@ -556,7 +555,7 @@ fn way_up(view: &View, label: String, note: String) -> Item {
     }
 }
 
-/// The global view: the global notes and what threads propose to them, then every repo to go
+/// The global view: the global notes and what threads propose to them, then every zone to go
 /// into.
 fn global_items(current: Option<&Zone>) -> Result<Vec<Item>, String> {
     let mut items = Source::Notes("global notes", review::global_store()).items()?;
@@ -584,7 +583,7 @@ fn global_items(current: Option<&Zone>) -> Result<Vec<Item>, String> {
         });
     }
     if !rows.is_empty() {
-        items.push(Item::Heading("Repos".into()));
+        items.push(Item::Heading("Zones".into()));
         items.extend(rows);
     }
     Ok(items)
@@ -607,11 +606,12 @@ fn zone_items(engine: &Engine, zone: &Zone) -> Result<Vec<Item>, String> {
             .into_iter()
             .map(|source| scope.spawn(move || span("what waits here", || source.items())))
             .collect();
-        let refs = scope.spawn(|| span("refs", || Refs::read(&zone.path)));
+        let refs = scope.spawn(|| span("refs", || Refs::read(&zone.repo()?.path).ok()));
         let archived = scope.spawn(|| span("archived threads", || threads::archived(zone)));
         let remnants = scope.spawn(|| {
-            span("branches and reviews", || {
-                bottle_engine::remnants::Remnants::read(&zone.path)
+            span("branches and reviews", || match zone.repo() {
+                Some(own) => bottle_engine::remnants::Remnants::read(&own.path),
+                None => Ok(Default::default()),
             })
         });
         let listed = span("threads' table", || threads::listed(engine, zone));
@@ -622,7 +622,7 @@ fn zone_items(engine: &Engine, zone: &Zone) -> Result<Vec<Item>, String> {
                 .map(|s| s.join().unwrap())
                 .collect::<Result<Vec<_>, _>>(),
             listed,
-            refs.join().unwrap().ok(),
+            refs.join().unwrap(),
             archived.join().unwrap(),
             remnants.join().unwrap(),
         )
@@ -1003,7 +1003,13 @@ fn thread_items(zone: &Zone, thread: &str) -> Result<Vec<Item>, String> {
     // One whose record can't be read still has its lane.
     let working = threads::load_any(zone, thread).map(|t| threads::working(zone, &t));
     let working = working.unwrap_or_default();
-    if working.len() < 2 {
+    if zone.repo().is_none() && working.is_empty() {
+        items.push(Item::Note(
+            "It works in no repo, so it has no branches.".into(),
+        ));
+        return Ok(items);
+    }
+    if zone.repo().is_some() && working.len() < 2 {
         items.extend(lane_items(
             &Place {
                 repo: zone.path.clone(),
@@ -2930,7 +2936,7 @@ mod tests {
         // The global view has no way up, and goes into a repo.
         let mut m = Tui::new(vec![
             open("global notes"),
-            Item::Heading("Repos".into()),
+            Item::Heading("Zones".into()),
             Item::Go {
                 view: View::Zone(zone.clone()),
                 label: "bottle".into(),

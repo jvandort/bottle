@@ -11,11 +11,11 @@ pub(super) fn thread_arg(optional: bool) -> Arg {
     let arg = Arg::new("thread").value_name("THREAD");
     if optional {
         arg.required(false).help(format!(
-            "the thread, or REPO/THREAD, another repo's (default: {PICK})"
+            "the thread, or ZONE/THREAD, another zone's (default: {PICK})"
         ))
     } else {
         arg.required(true)
-            .help("the thread, or REPO/THREAD, another repo's")
+            .help("the thread, or ZONE/THREAD, another zone's")
     }
 }
 
@@ -48,11 +48,11 @@ pub(super) fn exec_and_cp(sidecar: bool) -> [Command; 2] {
         .about(format!("copy into or out of {what}"))
         .long_about(format!(
             "Copy a file or a directory as `cp -r` would: into DST if it's a directory, else as DST. THREAD:PATH \
-             (or REPO/THREAD:PATH, another repo's) is a path in {what} (a relative one from its first mount), \
+             (or ZONE/THREAD:PATH, another zone's) is a path in {what} (a relative one from its first mount), \
              wherever it runs; any other is a path here: {when}."
         ))
-        .arg(Arg::new("src").value_name("SRC").required(true).help("THREAD:PATH, REPO/THREAD:PATH, or a path here"))
-        .arg(Arg::new("dst").value_name("DST").required(true).help("THREAD:PATH, REPO/THREAD:PATH, or a path here"));
+        .arg(Arg::new("src").value_name("SRC").required(true).help("THREAD:PATH, ZONE/THREAD:PATH, or a path here"))
+        .arg(Arg::new("dst").value_name("DST").required(true).help("THREAD:PATH, ZONE/THREAD:PATH, or a path here"));
     [exec, cp]
 }
 
@@ -172,7 +172,7 @@ pub(super) fn command() -> Command {
                          Bottle checks the spec before it's saved.",
                     )
                     .arg(Arg::new("thread").value_name("THREAD").help(
-                        "the thread whose sidecar to configure, or REPO/THREAD, another repo's (default: all the \
+                        "the thread whose sidecar to configure, or ZONE/THREAD, another zone's (default: all the \
                          repo's)",
                     )),
                 "the runner it's made on (`bottle runner ls` lists them)",
@@ -231,7 +231,7 @@ pub(super) fn command() -> Command {
                     Arg::new("thread")
                         .value_name("THREAD")
                         .required(true)
-                        .help("its name: lowercase words joined by '-', e.g. fix-flaky-test; or REPO/THREAD, in another repo"),
+                        .help("its name: lowercase words joined by '-', e.g. fix-flaky-test; or ZONE/THREAD, in another zone"),
                 )
                 .arg(
                     Arg::new("from")
@@ -327,7 +327,7 @@ pub(super) fn command() -> Command {
                     "Bring an archived thread back as it was, paused: its bottle/THREAD remote, and the upstreams \
                      of your branches that tracked it.",
                 )
-                .arg(Arg::new("thread").value_name("THREAD").required(true).help("the archived thread, or REPO/THREAD, another repo's")),
+                .arg(Arg::new("thread").value_name("THREAD").required(true).help("the archived thread, or ZONE/THREAD, another zone's")),
         )
         .subcommand(
             Command::new("delete")
@@ -360,7 +360,7 @@ pub(super) fn command() -> Command {
                 .arg(
                     Arg::new("thread")
                         .value_name("THREAD")
-                        .help("the thread to configure, or REPO/THREAD, another repo's (default: the repo you're in)"),
+                        .help("the thread to configure, or ZONE/THREAD, another zone's (default: the zone you're in)"),
                 )
                 .arg(Arg::new("git").long("git").value_name("PATH").action(ArgAction::Append).help(
                     "another repo the repo's threads, or the one given, work in too, beside it in their bottles, \
@@ -398,11 +398,50 @@ pub(super) fn command() -> Command {
                 ),
         )
         .subcommand(
-            Command::new("repo").about("the repos bottle knows").subcommand_required(true).subcommand(
-                Command::new("list")
-                    .visible_alias("ls")
-                    .about("every repo bottle has state for, wherever you are"),
-            ),
+            Command::new("zone")
+                .about("directories with threads: each repo's, and any you make")
+                .long_about(
+                    "A zone is a directory with threads, and the settings and notes they share. Each repo \
+                     is one, with nothing to make. Any other directory is one once you `init` it, such as one \
+                     that holds repos, for threads that work across them. A command is of the repo it's run \
+                     in, else of the nearest zone at or above the directory it's run in.",
+                )
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("init")
+                        .about("make a directory a zone")
+                        .arg(
+                            Arg::new("dir")
+                                .value_name("DIR")
+                                .help("the directory (default: the one you're in)"),
+                        )
+                        .arg(
+                            Arg::new("name")
+                                .long("name")
+                                .value_name("NAME")
+                                .help("what it's called (default: as the directory, or the repo there)"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("list")
+                        .visible_alias("ls")
+                        .about("every zone bottle has state for, wherever you are"),
+                )
+                .subcommand(
+                    Command::new("remove")
+                        .visible_alias("rm")
+                        .about("forget a zone, and its settings")
+                        .long_about(
+                            "Forget a zone, and its settings. One with threads, archived ones too, or with \
+                             notes, is refused: delete those first. The directory itself isn't touched.",
+                        )
+                        .arg(
+                            Arg::new("zone")
+                                .value_name("ZONE")
+                                .required(true)
+.help("its name, key or whole path, as `zone ls` shows them"),
+                        ),
+                ),
         )
         .subcommand(
             Command::new("serve")

@@ -30,9 +30,10 @@ The host lets this bottle do more than most:
   and what you'll do with the answer. Relay the answer faithfully, with what was
   verified, what's only believed, and what was skipped.
 
-In your reach are the bottles whose own repo, on the user's machine, is in the
-same directory as yours or beneath it. Any bottle you message can answer you,
-and you can answer any that messages you.
+In your reach are the bottles of the threads in your zone, and in the zones
+beneath it. A zone is a directory of the user's that has threads, such as a repo
+or a directory of repos. Any bottle you message can answer you, and you can
+answer any that messages you.
 
 ## Features
 

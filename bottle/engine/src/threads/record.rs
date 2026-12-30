@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::repos;
 use crate::snapshots;
 use crate::store::{self, Content};
-use crate::zones::{self, OtherRepo, Settings, Zone};
+use crate::zones::{OtherRepo, Settings, Zone};
 
 const RECORD: &str = "thread.json";
 
@@ -158,32 +158,6 @@ pub fn exists(zone: &Zone, name: &str) -> bool {
 pub(super) fn recorded(zone: &Zone, name: &str) -> Option<Thread> {
     let slot = store::current_slot(&directory(zone, name)).filter(|_| is_name(name))?;
     read(&slot).ok()
-}
-
-/// The repo of the thread REPO/`name`, `given` its REPO (see zones::named). Of several with the
-/// name, it's the one that has such a thread, if only one does.
-pub fn zone_of(given: &str, name: &str) -> Result<Zone, String> {
-    let mut found = zones::named(given);
-    let has = |r: &Zone| store::current_slot(&directory(r, name)).is_some();
-    if is_name(name) && found.iter().filter(|r| has(r)).count() == 1 {
-        found.retain(has);
-    }
-    match found.as_slice() {
-        [zone] => Ok(zone.clone()),
-        [] => Err(format!(
-            "bottle knows no repo named {}; `bottle repo ls` lists those it does",
-            crate::quoted(given)
-        )),
-        _ => Err(format!(
-            "more than one repo is named {}; say which by its key: {}",
-            crate::quoted(given),
-            found
-                .iter()
-                .map(|r| format!("{}/{name} ({})", r.key(), r.path.display()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
 }
 
 /// Why `name` can't be a new thread's, if there's a thread of it already: archived or not.

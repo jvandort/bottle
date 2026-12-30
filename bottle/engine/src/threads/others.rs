@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::advice::advice;
 use crate::engine::Engine;
 use crate::git::succeeds;
 use crate::lanes::Lane;
@@ -15,7 +14,7 @@ use crate::store;
 use crate::task::Task;
 use crate::zones::{self, OtherRepo, Zone};
 
-use super::checkouts::{lanes, mounts, register_lanes};
+use super::checkouts::{lanes, mounts, register_lanes, thread_advice};
 use super::record::{WorkRepo, directory, every, is_name};
 use super::sidecar::{has_it, sidecar_state, sidecar_told};
 use super::{Thread, WORKSPACE, lock, save};
@@ -267,7 +266,7 @@ pub(super) fn bring_repos(
         } else {
             String::new()
         };
-        let context = advice(&has.name, &zone.name, &checkouts, &told);
+        let context = thread_advice(zone, &has, &checkouts, &told);
         engine.add_mounts(&has.bottle, &all, work, &context)
     })();
     if let Err(e) = brought {

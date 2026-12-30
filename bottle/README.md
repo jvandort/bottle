@@ -120,6 +120,39 @@ pause, configure, rename, or delete it while bottle serve is taking its idle
 snapshot, or while another command is at work on it, says so and waits. Ctrl-C
 gives up.
 
+## Zones
+
+A zone is a directory with threads, with the settings and shared notes its
+threads have. Every repo is one, with nothing to set up. To have threads
+somewhere that isn't a repo, make it a zone:
+
+```sh
+bottle zone init ~/work             # make a directory a zone (default: the one you're in)
+bottle zone init ~ --name home      # called home, so its threads are home/THREAD from anywhere
+bottle zone ls                      # every zone, and how many threads it has
+bottle zone rm ~/work               # forget one, and its settings, by its name, key or whole path
+```
+
+A command works on the repo you're in, or, outside one, on the nearest zone at or
+above where you are. So with `~` and `~/work` both zones, `bottle claude broker`
+starts a thread of `~/work` in `~/work/docs`, one of `~` in `~/personal`, and one of
+the repo's own in `~/work/app`, even if bottle has never been used there. Before
+a thread is started this way, bottle says which directory it'd be in.
+
+A thread of a zone that isn't a repo has no code or branches. Its bottle has its
+notes, the notes the zone's threads share, and the global notes. `bottle
+configure --git` gives it repos to work in, as it does any thread. A directory
+that becomes a repo after it's made a zone stays as it was.
+
+Give a zone's threads permissions, and they can find and message the threads in it
+and in the zones beneath it (see Bottles):
+
+    cd ~/work && bottle configure --permission list-bottles --permission message-any
+
+`bottle zone rm` refuses a zone with threads, archived ones too, or with anything
+in its notes. There's no forcing it: delete those first. It never touches the
+directory itself.
+
 ## Notes
 
 Every thread has notes of its own: a repo its agent keeps at `/notes` in its
@@ -837,9 +870,9 @@ running bottles, each one's name, repo and `labels` (which a spec can give,
 bottle serve checks the bottle's spec, never the bottle; the bottle sees its
 permissions as `BOTTLE_PERMISSIONS`, so its tools know what to offer. A thread's
 bottle has them only if you give them to it, or to its repo, with `bottle
-configure --permission`. They reach only the threads of repos at its own repo's
-directory or beneath it: a thread of `~/work` reaches those of `~/work/app`, and not
-those of `~/personal/app`. Whoever is asked can answer, wherever its repo is. An
+configure --permission`. They reach only the threads of its own zone and those
+beneath it (see Zones): a thread of `~/work` reaches those of `~/work/app`, and not
+those of `~/personal/app`. Whoever is asked can answer, whatever its zone. An
 agent acts on a message as it would on you, so give `message-any` only to a thread you'd
 trust with every thread it reaches. Taken away, a permission is gone with the thread's next bottle.
 
@@ -995,16 +1028,16 @@ goes, with how long it's taken. The same steps are in the log, in parentheses,
 and within them what the bottle spent the time on, such as each fetch of a new
 bottle's repos.
 
-A thread is named THREAD in its own repo. From anywhere else, in another repo or
-none, it's REPO/THREAD, in every command that takes a thread:
+A thread is named THREAD in its own zone. From anywhere else, it's ZONE/THREAD, in
+every command that takes a thread:
 
     bottle exec bottle/perf -- git status
     bottle cp build.log bottle/perf:/tmp/
 
-REPO is the repo's name, or its key as `bottle repo ls` shows it
-(`bottle-eef4d7e8`), which tells two repos of one name apart. If only one of them
-has the thread, the name is enough. In `cp`, a path here that looks like one is
-given as `./REPO/THREAD:PATH`.
+ZONE is the zone's name, a repo's being the repo's, or its key (`bottle-eef4d7e8`),
+which is its name and a hash of its path. If two zones have one name, only their
+keys will do, and `bottle zone ls` shows those. In `cp`, a path here that looks like one is
+given as `./ZONE/THREAD:PATH`.
 
 Leave the thread out, on a terminal, and you choose it from a list: the
 repo's threads, most recently active first, with their state. Move with j/k

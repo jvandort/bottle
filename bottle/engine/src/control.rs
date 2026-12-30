@@ -65,7 +65,7 @@ impl Reply {
 
 /// What bottle serve makes of a bottle's record: its machine, on its runner, and what that routes to
 /// bottle serve to answer: its repos, features (whose credentials it attaches), permissions, labels
-/// and first repo's name (as the list of bottles has them), and the bottles it may ssh to.
+/// and zone's directory's name (as the list of bottles has them), and the bottles it may ssh to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bind {
     pub bottle: String,
@@ -83,8 +83,8 @@ pub struct Bind {
     pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub repo: Option<String>,
-    /// Where its thread's repo is on this machine: its permissions reach the bottles whose repos are
-    /// there or beneath it (peers.rs). Unsaid, they reach none.
+    /// Its thread's zone's directory: its permissions reach the bottles of that zone and those beneath
+    /// it (peers.rs). Unsaid, they reach none.
     #[serde(default)]
     pub path: Option<PathBuf>,
     #[serde(default)]

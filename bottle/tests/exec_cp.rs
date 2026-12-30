@@ -178,7 +178,7 @@ fn a_repo_or_thread_there_isnt_is_said_to_be_missing() {
         out.stderr
     };
     let said = run(&["exec", "nowhere/fix-it", "--", "true"]);
-    assert!(said.contains("knows no repo named"), "{said}");
+    assert!(said.contains("knows no zone named"), "{said}");
     let missing = format!("{}/fix-ti", f.key());
     let said = run(&["exec", &missing, "--", "true"]);
     assert!(said.contains("no thread named"), "{said}");
@@ -188,29 +188,20 @@ fn a_repo_or_thread_there_isnt_is_said_to_be_missing() {
 }
 
 #[test]
-fn two_repos_of_one_name_are_told_apart_by_the_thread_or_their_keys() {
+fn two_repos_of_one_name_are_told_apart_by_their_keys() {
     let f = started();
     let key = f.key();
     let name = key.rsplit_once('-').unwrap().0;
     fs::create_dir_all(f.tmp.join("again")).unwrap();
     let twin = f.make_repo(&format!("again/{name}"));
-    f.ok_in(&twin, &["new", "only-here"]);
     let other = elsewhere(&f);
-    // Only one has each.
-    f.ok_in(&other, &["exec", &format!("{name}/fix-it"), "--", "true"]);
-    f.ok_in(
-        &other,
-        &["exec", &format!("{name}/only-here"), "--", "true"],
-    );
-    // Both have it.
-    f.ok_in(&twin, &["new", "fix-it"]);
-    let both = format!("{name}/fix-it");
-    let out = f.run(&["exec", &both, "--", "true"], Some(&other), "", &[]);
-    assert_ne!(out.code, 0);
-    assert!(
-        out.stderr.contains(&format!("{key}/fix-it")),
-        "{}",
-        out.stderr
-    );
+    f.ok_in(&twin, &["new", "only-here"]);
+    // Whichever of them has the thread.
+    for thread in ["fix-it", "only-here"] {
+        let named = format!("{name}/{thread}");
+        let out = f.run(&["exec", &named, "--", "true"], Some(&other), "", &[]);
+        assert_ne!(out.code, 0);
+        assert!(out.stderr.contains(&key), "{}", out.stderr);
+    }
     f.ok_in(&other, &["exec", &format!("{key}/fix-it"), "--", "true"]);
 }

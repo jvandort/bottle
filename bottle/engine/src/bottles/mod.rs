@@ -148,6 +148,7 @@ mod tests {
             last_active: 0.0,
             stopped: false,
             disks: vec![],
+            zone: None,
         };
         let context_of = |b: &Bottle| context(b).unwrap();
         let text = context_of(&bottle(&["jvm:version=21", "tools"], json!({})));

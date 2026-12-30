@@ -45,9 +45,9 @@ enum Of {
     Shared(notes::Shared),
 }
 
-/// The thread's checkouts, in the order its bottle has them: its repo's, which its sessions start
-/// in, the other repos' it works in, its notes, and the notes it shares. The broker's: its notes
-/// alone.
+/// The thread's checkouts, in the order its bottle has them: its repo's, if its zone is one, the
+/// other repos' it works in, its notes, and the notes it shares. Its sessions start in the first. The
+/// broker's: its notes alone.
 pub(super) fn checkouts(zone: &Zone, thread: &Thread) -> Vec<Checkout> {
     let notes = |first: String| Checkout {
         path: notes::MOUNT.into(),
@@ -131,6 +131,11 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
             },
         })
         .collect()
+}
+
+/// What the thread's agent is told, its bottle having `told`, and `sidecar` of its sidecar.
+pub(super) fn thread_advice(zone: &Zone, thread: &Thread, told: &[Told], sidecar: &str) -> String {
+    advice::advice(&thread.name, &zone.name, &thread.repo_notes, told, sidecar)
 }
 
 /// The mounts the thread's bottle is made with, its stores of notes made first if they aren't

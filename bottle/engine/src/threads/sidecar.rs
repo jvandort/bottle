@@ -1,13 +1,13 @@
 //! A thread's sidecar: a bottle of its own, which the thread's may ssh to.
 
-use crate::advice::{advice, sidecar as sidecar_advice, sidecar_itself};
+use crate::advice::{sidecar as sidecar_advice, sidecar_itself};
 use crate::bottles::State;
 use crate::engine::{self, Engine, Mount, Order};
 use crate::specs::Spec;
 use crate::task::Task;
 use crate::zones::{Which, Zone, check_zone_spec};
 
-use super::checkouts::mounts;
+use super::checkouts::{checkouts, mounts, paths, thread_advice};
 use super::state::state_of;
 use super::{Settings, Thread, directory, lock, save};
 
@@ -43,10 +43,11 @@ pub(super) fn make_sidecar(
     engine.create(&Order {
         owner: &directory(zone, &thread.name),
         name: &thread.sidecar_bottle(),
+        zone: Some(&zone.path),
         spec: &spec,
         mounts: repos_,
         restored: &[],
-        context: &sidecar_itself(&thread.name, &zone.name),
+        context: &sidecar_itself(&thread.name, &zone.title()),
         runner: Some(&runner),
         sidecar: None,
         disks: &disks,
@@ -99,7 +100,7 @@ pub(super) fn sidecar_told(zone: &Zone, thread: &Thread) -> Result<String, Strin
     Ok(sidecar_advice(
         &sidecar.runner(zone, Which::Sidecar)?.unwrap_or_default(),
         &sidecar.spec(zone, Which::Sidecar)?,
-        &thread.workspace,
+        &paths(&checkouts(zone, thread))[0],
     ))
 }
 
@@ -113,7 +114,7 @@ fn bring_sidecar(
 ) -> Result<(), String> {
     let (repos_, checkouts) = mounts(zone, thread)?;
     let told = sidecar_told(zone, thread)?;
-    let context = advice(&thread.name, &zone.name, &checkouts, &told);
+    let context = thread_advice(zone, thread, &checkouts, &told);
     make_sidecar(held, engine, zone, thread, &repos_)?;
     engine
         .join(&thread.bottle, &thread.sidecar_bottle(), &context)

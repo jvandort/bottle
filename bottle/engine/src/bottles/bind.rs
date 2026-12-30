@@ -19,6 +19,8 @@ pub fn git_dir(mount: &Mount) -> Option<PathBuf> {
 
 /// What bottle serve makes of the bottle's record: all it needs of it.
 fn binding(bottle: &Bottle) -> Bind {
+    let first = || bottle.mounts.first().map(|m| PathBuf::from(&m.repo));
+    let zone = bottle.zone.clone().or_else(first);
     Bind {
         bottle: bottle.name.clone(),
         machine: bottle.machine().into(),
@@ -36,9 +38,8 @@ fn binding(bottle: &Bottle) -> Bind {
         features: bottle.features.clone(),
         permissions: bottle.permissions(),
         labels: bottle.spec.labels.clone(),
-        repo: bottle.mounts.first().map(|m| {
-            Path::new(&m.repo)
-                .file_name()
+        repo: zone.as_ref().map(|path| {
+            path.file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned()
@@ -46,7 +47,7 @@ fn binding(bottle: &Bottle) -> Bind {
         // The broker's isn't a repo of yours, and reaches them all.
         path: match bottle.name.as_str() {
             zones::BROKER => Some("/".into()),
-            _ => bottle.mounts.first().map(|m| PathBuf::from(&m.repo)),
+            _ => zone,
         },
         ssh: bottle
             .ssh

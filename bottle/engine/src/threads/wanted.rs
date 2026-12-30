@@ -93,19 +93,19 @@ pub fn wanted() -> Result<Vec<Wanted>, String> {
     Ok(found.wanted)
 }
 
-/// The repo's next thread's: its settings', its repo's own feature at the repo's default start.
+/// The zone's next thread's: its settings', and its repo's own feature at the repo's default start.
 fn next_threads(found: &mut Found, zone: &Zone) {
     let (Ok(spec), Ok(runner)) = (zone.spec_for(Which::Own), zone.runner_for(Which::Own)) else {
         return;
     };
-    let own = MountRequest {
+    let own = zone.repo().map(|own| MountRequest {
         path: String::new(),
-        repo: zone.path.clone(),
+        repo: own.path,
         checkout: None,
         remotes: Vec::new(),
         fetched: false,
         tracks: None,
         feature: Some(Needed::Must),
-    };
-    found.want(runner, spec.features, &[own]);
+    });
+    found.want(runner, spec.features, own.as_slice());
 }

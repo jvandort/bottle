@@ -13,7 +13,7 @@ use bottle_engine::{broker, notes, obsidian, zones};
 
 use super::{Named, Outcome, arg, args, current, flag, picker, prompt, replaced};
 
-/// The thread `given` names, THREAD or REPO/THREAD, which there must be.
+/// The thread `given` names, THREAD or ZONE/THREAD, which there must be.
 pub(super) fn named_thread(given: &str) -> Result<(Named, Thread), String> {
     let named = Named::parse(given)?;
     let thread = threads::load(&named.zone, named.name.as_deref().unwrap_or_default())?;
@@ -43,7 +43,7 @@ pub(super) fn exec(engine: &Engine, matches: &ArgMatches, sidecar: bool, command
 }
 
 pub(super) fn cp(engine: &Engine, matches: &ArgMatches, sidecar: bool, command: &str) -> Outcome {
-    // THREAD:PATH, if what's before the first colon is a thread of the repo's, or REPO/THREAD, REPO
+    // THREAD:PATH, if what's before the first colon is a thread of the repo's, or ZONE/THREAD, ZONE
     // one bottle knows, whether or not it has the thread; else a path here.
     let here = current();
     let side = |given: &str| -> Result<(Option<(Named, Thread)>, String), String> {
@@ -116,7 +116,7 @@ pub(super) fn start(
     );
     let thread = threads::create(engine, zone, name, base, false, runner)?;
     println!(
-        "Started thread {} in bottle {}. Its branches: {}",
+        "Started thread {} in bottle {}.{}",
         thread.name,
         thread.bottle,
         named.fetch(&thread.name)
@@ -152,8 +152,22 @@ fn agreed_to_start(named: &Named, name: &str, command: &str) -> Result<bool, Str
             names.join(", ")
         );
     }
-    let answer = prompt::input(&format!("Start a new thread {name}? [y/N] "))
-        .map(|a| a.trim().to_lowercase());
+    // One above where you are may not be the one you meant.
+    if zone.plain
+        && named.given.is_none()
+        && let Ok(here) = std::env::current_dir()
+        && here != zone.path
+    {
+        println!(
+            "{} isn't a zone of its own (`bottle zone init` makes it one).",
+            here.display()
+        );
+    }
+    let answer = prompt::input(&format!(
+        "Start a new thread {name} in {}? [y/N] ",
+        zone.path.display()
+    ))
+    .map(|a| a.trim().to_lowercase());
     if matches!(answer.as_deref(), Some("y" | "yes")) {
         return Ok(true);
     }
@@ -518,7 +532,7 @@ pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, old) = named_thread(arg(matches, "thread").unwrap())?;
     let thread = threads::rename(engine, &named.zone, &old, arg(matches, "new").unwrap())?;
     println!(
-        "Renamed thread {} to {}. Its branches: {}; resume it with: bottle claude {}{}",
+        "Renamed thread {} to {}.{} Resume it with: bottle claude {}{}",
         old.name,
         thread.name,
         named.fetch(&thread.name),
@@ -579,7 +593,7 @@ pub(super) fn unarchive(engine: &Engine, matches: &ArgMatches) -> Outcome {
         named.name.as_deref().unwrap_or_default(),
     )?;
     println!(
-        "Unarchived thread {}. Its branches: {}; resume it with: bottle claude {}{}",
+        "Unarchived thread {}.{} Resume it with: bottle claude {}{}",
         thread.name,
         named.fetch(&thread.name),
         named.called(&thread.name),

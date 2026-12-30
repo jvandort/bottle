@@ -1,6 +1,9 @@
 //! What you can type, and what happens when you do.
 
-use admin::{auth_list, auth_remove, auth_set, repo_list, serve_restart, serve_start, serve_stop};
+use admin::{
+    auth_list, auth_remove, auth_set, serve_restart, serve_start, serve_stop, zone_init, zone_list,
+    zone_remove,
+};
 use commands::command;
 use configure::{
     configure, sidecar_add, sidecar_remove, sidecar_shell, sidecar_start, sidecar_stop,
@@ -108,7 +111,11 @@ pub fn main(args: Vec<String>) -> ExitCode {
             }
         }
         "broker" => broker_command(engine, sub),
-        "repo" => repo_list(),
+        "zone" => match sub.subcommand().unwrap() {
+            ("init", sub) => zone_init(sub),
+            ("remove", sub) => zone_remove(sub),
+            _ => zone_list(),
+        },
         "serve" => match sub.subcommand().unwrap() {
             ("start", sub) => serve_start(engine, sub),
             ("restart", sub) => serve_restart(engine, sub),
@@ -168,13 +175,13 @@ fn current() -> Result<Zone, String> {
     zones::current(None)
 }
 
-/// The thread a command is given, and its repo: THREAD, of the repo the working directory is in, or
-/// REPO/THREAD, of any repo bottle knows, wherever it's run.
+/// The thread a command is given, and its zone: THREAD, of the zone the working directory is in, or
+/// ZONE/THREAD, of any zone bottle knows, wherever it's run.
 struct Named {
     zone: Zone,
     /// None if none was given.
     name: Option<String>,
-    /// REPO, as it was given.
+    /// ZONE, as it was given.
     given: Option<String>,
 }
 
@@ -192,7 +199,7 @@ impl Named {
 
     fn parse(thread: &str) -> Result<Named, String> {
         let (zone, name, given) = match thread.split_once('/') {
-            Some((given, name)) => (threads::zone_of(given, name)?, name, Some(given.into())),
+            Some((given, name)) => (zones::find(given)?, name, Some(given.into())),
             None => (current()?, thread, None),
         };
         Ok(Named {
@@ -210,8 +217,12 @@ impl Named {
         }
     }
 
-    /// The command that fetches the branches of the repo's thread `name`, run where this one was.
+    /// Where the branches of the zone's thread `name` are, as a sentence to follow another: the command
+    /// that fetches them, run where this one was. Nothing for a zone that isn't a repo.
     fn fetch(&self, name: &str) -> String {
+        if self.zone.repo().is_none() {
+            return String::new();
+        }
         let there = match &self.given {
             Some(_) => format!(
                 "-C {} ",
@@ -219,7 +230,7 @@ impl Named {
             ),
             None => String::new(),
         };
-        format!("git {there}fetch bottle/{name}")
+        format!(" Its branches: git {there}fetch bottle/{name}")
     }
 }
 

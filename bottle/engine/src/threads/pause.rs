@@ -666,9 +666,9 @@ pub(super) fn unpushed_in_snapshot(
 ) -> Result<Vec<String>, String> {
     let slot = snapshot(zone, thread).unwrap();
     let mut lost = Vec::new();
-    for (n, one) in working(zone, thread).into_iter().enumerate() {
-        // The first is its own, which any bottle has, one made before maybe elsewhere.
-        if !but.is_empty() && (n == 0 || but.contains(&one.path)) {
+    for one in working(zone, thread) {
+        // Its own is one which any bottle has, one made before maybe elsewhere.
+        if !but.is_empty() && (!one.other || but.contains(&one.path)) {
             continue;
         }
         // A snapshot from before the thread had the repo has nothing of it.

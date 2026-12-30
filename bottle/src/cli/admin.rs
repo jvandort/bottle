@@ -120,9 +120,31 @@ pub(super) fn auth_remove(matches: &ArgMatches) -> Outcome {
     Ok(0)
 }
 
-pub(super) fn repo_list() -> Outcome {
-    let mut rows = vec![["REPO", "PATH", "THREADS"].map(String::from).to_vec()];
-    for zone in zones::known() {
+pub(super) fn zone_init(matches: &ArgMatches) -> Outcome {
+    let zone = zones::init(
+        arg(matches, "dir").unwrap_or(".").as_ref(),
+        arg(matches, "name"),
+    )?;
+    println!(
+        "{} is a zone, called {}. From anywhere, its threads are {}/THREAD.",
+        zone.path.display(),
+        zone.name,
+        zone.called(&zones::known())
+    );
+    Ok(0)
+}
+
+pub(super) fn zone_remove(matches: &ArgMatches) -> Outcome {
+    let given = arg(matches, "zone").unwrap();
+    threads::remove_zone(&zones::find(given)?)?;
+    println!("Removed {given}");
+    Ok(0)
+}
+
+pub(super) fn zone_list() -> Outcome {
+    let mut rows = vec![["ZONE", "PATH", "THREADS"].map(String::from).to_vec()];
+    let known = zones::known();
+    for zone in &known {
         let place = if zone.path == zones::owned_path(broker::NAME) {
             "(the broker)".to_string()
         } else if zone.path.is_dir() {
@@ -131,9 +153,9 @@ pub(super) fn repo_list() -> Outcome {
             format!("{} (gone)", zone.path.display())
         };
         rows.push(vec![
-            zone.key(),
+            zone.called(&known),
             place,
-            threads::all(&zone)?.len().to_string(),
+            threads::all(zone)?.len().to_string(),
         ]);
     }
     table(&rows);

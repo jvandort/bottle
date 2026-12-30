@@ -71,13 +71,16 @@ fn put_away(
             "thread {name} is {state}: only a paused thread is archived (`bottle pause {name}` first)"
         ));
     }
-    // Its own repo's lane is the first.
+    // Its own repo's lane is the first, if its zone is a repo.
     let lanes = lanes(zone, thread);
     let mut tracked = lanes
         .iter()
         .map(|(path, lane)| Ok((path.clone(), tracking(path, lane)?)))
         .collect::<Result<Vec<_>, String>>()?;
-    let (_, own) = tracked.remove(0);
+    let own = match zone.repo() {
+        Some(_) => tracked.remove(0).1,
+        None => Vec::new(),
+    };
     tracked.retain(|(_, tracking)| !tracking.is_empty());
     let archived = Thread {
         archived: Some(Archived {
@@ -120,7 +123,7 @@ pub fn unarchive(task: &Task, zone: &Zone, name: &str) -> Result<Thread, String>
     let archived = thread.archived.clone().ok_or_else(none)?;
     for (n, (path, lane)) in lanes(zone, &thread).into_iter().enumerate() {
         let tracked = match n {
-            0 => Some(&archived.tracking),
+            0 if zone.repo().is_some() => Some(&archived.tracking),
             _ => archived
                 .elsewhere
                 .iter()

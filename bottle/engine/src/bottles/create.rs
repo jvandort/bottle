@@ -32,6 +32,8 @@ use super::{Bottle, CONTEXT_FILE, Mount, NETWORK, ORIGIN, SshGrant, USER, load};
 #[derive(Clone, Copy)]
 pub struct Order<'a> {
     pub owner: &'a Path,
+    /// Its zone's directory, as Bottle::zone has it.
+    pub zone: Option<&'a Path>,
     pub name: &'a str,
     pub spec: &'a Spec,
     pub mounts: &'a [MountRequest],
@@ -83,6 +85,7 @@ pub enum Needed {
 pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
     let Order {
         owner,
+        zone,
         name,
         spec,
         mounts,
@@ -138,6 +141,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         last_active: now,
         stopped: false,
         disks: disks.to_vec(),
+        zone: zone.map(Path::to_path_buf),
     };
     let repos: Vec<Repo> = planned.into_iter().map(|(_, r)| r).collect();
     let bring_up =

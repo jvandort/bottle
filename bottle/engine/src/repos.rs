@@ -59,7 +59,12 @@ pub(crate) fn fresh_name(toplevel: &Path) -> String {
     } else {
         from_origin
     };
-    // Runs of anything else, a '-'; then no '-', '.' or '_' at either end.
+    usable(&raw)
+}
+
+/// `raw` as something a bottle may be named after: runs of what can't be in a name a '-', then no
+/// '-', '.' or '_' at either end.
+pub(crate) fn usable(raw: &str) -> String {
     let mut name = String::new();
     let mut in_run = false;
     for c in raw.chars() {

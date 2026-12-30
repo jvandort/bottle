@@ -50,6 +50,7 @@ mod sidecar;
 mod state;
 mod takeover;
 mod wanted;
+mod zone;
 
 pub use crate::zones::Settings;
 pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchive};
@@ -64,7 +65,7 @@ pub use others::{Given, of_other_repos, others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
     Thread, all, archived, exists, is_name, load, load_any, notes_dir, snapshot_size,
-    snapshot_taken, zone_of,
+    snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach_command, copy, exec_command, start, stop};
@@ -74,6 +75,7 @@ pub use sidecar::{
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{Left, takeover, takeover_plan};
 pub use wanted::wanted;
+pub use zone::remove_zone;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than
 /// one, where its own is.

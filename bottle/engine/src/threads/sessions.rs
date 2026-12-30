@@ -232,9 +232,16 @@ pub(super) fn ensure_running(
             resume(held, engine, zone, thread, force)?;
         }
         State::Missing => {
+            let pushed = match zone.repo() {
+                Some(_) => format!(
+                    " What was pushed is in your repo: `git fetch bottle/{}`.",
+                    thread.name
+                ),
+                None => String::new(),
+            };
             return Err(format!(
-                "thread {name}'s bottle, {bottle}, is gone, and with it everything that wasn't pushed. What was \
-                 pushed is in your repo: `git fetch bottle/{name}`. `bottle delete {name}` removes what's left of \
+                "thread {name}'s bottle, {bottle}, is gone, and with it everything that wasn't \
+                 pushed.{pushed} `bottle delete {name}` removes what's left of \
                  the thread",
                 name = thread.name,
                 bottle = thread.bottle

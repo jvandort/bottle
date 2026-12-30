@@ -366,7 +366,7 @@ fn a_threads_own_that_moved_is_found_again_once_the_threads_told_where() {
     assert!(out.stderr.contains(told), "{}", out.stderr);
     f.ok(&["configure", "fix-it", &git_arg(&third)]);
     // Bottle knows it there from then on, before any bottle's made.
-    let known = f.ok(&["repo", "list"]);
+    let known = f.ok(&["zone", "list"]);
     assert!(known.contains(third.to_str().unwrap()), "{known}");
     f.ok(&["shell", "fix-it"]);
     assert_eq!(f.thread("fix-it")["repos"][0]["repo"], json!(third));

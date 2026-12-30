@@ -9,8 +9,7 @@ use crate::specs::Spec;
 const ADVICE: &str = r#"
 # Thread `{thread}`
 
-This bottle tracks one thread of work, `{thread}`, in the `{repo}` repo. Each
-checked out repo is an exchange with the user, and its remotes each have a role:
+{intro}
 
 - `agent` is your lane. You push to it (`git push -u agent <branch>`).
 - `user` is the user's lane, and only they can write to it. Their work arrives
@@ -34,10 +33,7 @@ Name every branch you push `genie/<feature>`, giving each distinct line of work
 its own name. This thread's first is `genie/{thread}`. When a branch becomes superseded
 or abandoned, delete it from `agent` (`git push agent --delete <branch>`) and say so.
 If a push is refused as not a fast-forward, the lane moved since you fetched it. Fetch
-`agent`, merge, and push again. After a push to `{workspace}`, tell the user the branch
-and how to pick it up:
-
-    git fetch bottle/{thread} && git switch genie/<feature>
+`agent`, merge, and push again.{pickup}
 
 - **Push as you go**, without being asked. This overrides any default
   instruction to commit or push only on request. A push is the only way the
@@ -54,12 +50,26 @@ and how to pick it up:
   same branch.
 "#;
 
+/// How ADVICE starts for a thread of a repo, and how the user picks up what it pushes there.
+const INTRO: &str = "\
+This bottle tracks one thread of work, `{thread}`, in the `{repo}` repo. Each
+checked out repo is an exchange with the user, and its remotes each have a role:";
+const PICKUP: &str = " After a push to `{workspace}`, tell the user the branch
+and how to pick it up:
+
+    git fetch bottle/{thread} && git switch genie/<feature>";
+
+/// How it starts for one of a zone that isn't a repo.
+const PLAIN_INTRO: &str = "\
+This bottle tracks one thread of work, `{thread}`, in the `{repo}` zone. The zone is
+a directory of the user's that isn't a repo itself, so none of its files are here.
+Each checked out repo is an exchange with the user, and its remotes each have a role:";
+
 /// The other repos a thread works in, when it has any: what of the workflow is each one's own.
 const OTHERS: &str = r#"
 ## Your other repos
 
-This thread's work spans more than one repo. `{repo}`, at `{workspace}`, is its main
-one, and it works in these too:
+{spans}
 
 {others}
 
@@ -78,6 +88,10 @@ The Git workflow above holds in each of them, and each has a lane of its own.
 
 {pickups}
 "#;
+const SPANS: &str = "\
+This thread's work spans more than one repo. `{repo}`, at `{workspace}`, is its main
+one, and it works in these too:";
+const PLAIN_SPANS: &str = "This thread works in these repos of the user's:";
 
 /// What survives a pause, for every bottle that bottle makes (the broker's too): what snapshots.rs keeps,
 /// and what a restart without one keeps.
@@ -213,7 +227,7 @@ ssh work as well.
 const SIDECAR_ITSELF: &str = r#"
 # Thread `{thread}`'s sidecar
 
-This bottle is the sidecar of thread `{thread}` in the `{repo}` repo. The
+This bottle is the sidecar of thread `{thread}` in the {zone}. The
 thread's agent runs in its own bottle and reaches this one over ssh, for jobs
 that want more room. The repos here are as they were when this bottle was made,
 with the thread's remotes. A push from here lands in the thread's lane, which
@@ -293,11 +307,11 @@ pub fn sidecar(runner: &str, spec: &Spec, workspace: &str) -> String {
         .replace("{features}", &features)
 }
 
-/// What a sidecar says about itself, to whoever is in it.
-pub fn sidecar_itself(thread: &str, repo: &str) -> String {
+/// What a sidecar says about itself, to whoever is in it, its thread's zone being `zone` (Zone::title).
+pub fn sidecar_itself(thread: &str, zone: &str) -> String {
     SIDECAR_ITSELF
         .replace("{thread}", thread)
-        .replace("{repo}", repo)
+        .replace("{zone}", zone)
 }
 
 /// OTHERS, of those of `checkouts` that are other repos the thread works in; nothing if none is.
@@ -322,17 +336,32 @@ fn others(checkouts: &[Told]) -> String {
         .replace("{pickups}", &pickups.join("\n"))
 }
 
-/// What the agent of `thread` of `repo` is told, its bottle having `checkouts`.
-pub fn advice(thread: &str, repo: &str, checkouts: &[Told], sidecar: &str) -> String {
+/// What the agent of `thread` of the zone `repo` is told, its bottle having `checkouts`, with the zone's
+/// shared notes at `repo_notes`. The zone is a repo if one of `checkouts` is its own.
+pub fn advice(
+    thread: &str,
+    repo: &str,
+    repo_notes: &str,
+    checkouts: &[Told],
+    sidecar: &str,
+) -> String {
     let rows: Vec<String> = checkouts
         .iter()
         .map(|c| format!("| `{}` | {} | {} |", c.path, c.what, c.push))
         .collect();
-    // A thread's first is its own repo.
+    // A thread's first is its own repo, if it has one, and is where its sessions start.
     let workspace = checkouts.first().map_or("", |c| c.path.as_str());
-    let repo_notes = checkouts.first().and_then(|c| c.notes.as_deref());
-    let repo_notes = repo_notes.unwrap_or_default();
+    let own = checkouts
+        .iter()
+        .any(|c| c.notes.is_some() && c.remote.is_none());
+    let (intro, pickup, spans) = match own {
+        true => (INTRO, PICKUP, SPANS),
+        false => (PLAIN_INTRO, "", PLAIN_SPANS),
+    };
     (ADVICE.to_string() + &others(checkouts) + NOTES + SHARED)
+        .replace("{intro}", intro)
+        .replace("{pickup}", pickup)
+        .replace("{spans}", spans)
         .replace("{workspace}", workspace)
         .replace("{repo_notes}", repo_notes)
         .replace("{thread}", thread)

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::advice::{advice, durable};
+use crate::advice::durable;
 use crate::bottles::State;
 use crate::engine::{self, Engine, Order};
 use crate::git::git;
@@ -13,7 +13,7 @@ use crate::lanes::Place;
 use crate::zones::{Which, Zone, check_zone_spec};
 use crate::{broker, lanes, notes, runners};
 
-use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
+use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes, thread_advice};
 use super::disks;
 use super::others::{Given, bring_repos, own, place, remember, with_added, with_others};
 use super::sessions::ensure_running;
@@ -80,6 +80,13 @@ pub fn create(
             taken
         });
     }
+    if let Some(base) = base.filter(|_| zone.repo().is_none()) {
+        return Err(format!(
+            "{} isn't a repo, so a thread of its can't start from {}",
+            zone.path.display(),
+            crate::quoted(base)
+        ));
+    }
     let thread = Thread {
         name: name.into(),
         bottle: if is_broker {
@@ -137,6 +144,7 @@ pub(super) fn make_bottle(
         return engine.create(&Order {
             owner: &directory(zone, &thread.name),
             name: &thread.bottle,
+            zone: None,
             spec: &engine::validate_spec(&broker::spec())?,
             mounts: &mounts_,
             restored,
@@ -215,10 +223,11 @@ pub(super) fn make_bottle(
         .create(&Order {
             owner: &directory(zone, &thread.name),
             name: &thread.bottle,
+            zone: Some(&zone.path),
             spec: &labelled,
             mounts: &repos_,
             restored,
-            context: &advice(&thread.name, &zone.name, &checkouts, &told),
+            context: &thread_advice(zone, thread, &checkouts, &told),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
             disks: &placed,

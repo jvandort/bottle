@@ -814,7 +814,7 @@ fn every_repo_is_listed_wherever_its_run() {
     let other = f.make_repo("other");
     f.ok(&["new", "a"]);
     f.ok_in(&other, &["configure", "--memory", "2G"]);
-    let out = f.ok_in(&f.tmp, &["repo", "list"]);
+    let out = f.ok_in(&f.tmp, &["zone", "list"]);
     let mut rows: Vec<Vec<&str>> = out
         .lines()
         .skip(1)

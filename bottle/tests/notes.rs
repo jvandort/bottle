@@ -520,7 +520,7 @@ fn bottle_notes_elsewhere_lists_the_global_view_each_repo_marked() {
         out,
         format!(
             "global notes\t{}\t1 proposal to review\nglobal\tproject/fix-it\tgenie/notes-2\t1 file\n\
-             Repos\nproject\t1 proposal to review\n",
+             Zones\nproject\t1 proposal to review\n",
             global_notes(&f).display()
         )
     );
@@ -594,7 +594,7 @@ fn a_repos_shared_notes_no_thread_has_made_are_there_to_open_and_made_then() {
     let f = started();
     fs::remove_dir_all(repo_notes(&f)).unwrap();
     // The global view still has the repo, and its view the shared notes.
-    assert!(f.ok_in(&f.tmp, &[]).contains("Repos\nproject\n"));
+    assert!(f.ok_in(&f.tmp, &[]).contains("Zones\nproject\n"));
     assert!(f.ok(&[]).contains(&format!(
         "shared notes\t{}\tno proposals\n",
         repo_notes(&f).display()
