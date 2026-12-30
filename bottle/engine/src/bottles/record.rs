@@ -188,7 +188,7 @@ pub struct Bottle {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<(String, String)>,
     /// The directory of its thread's zone, on this machine: where its permissions reach from, and what
-    /// the others see it as. None for the broker's, and one made before this was kept, whose zone is
+    /// the others see it as. None for one made before this was kept, whose zone is
     /// its first repo's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<PathBuf>,

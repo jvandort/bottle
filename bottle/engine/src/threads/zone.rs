@@ -11,9 +11,6 @@ use crate::zones::{self, Zone};
 /// anything else, a thread (archived too) or notes with something in them, whatever's asked: that's
 /// to be deleted for what it is. The directory it's of isn't touched.
 pub fn remove_zone(zone: &Zone) -> Result<(), String> {
-    if zone.path == zones::owned_path(zones::BROKER) {
-        return Err("the broker's zone is bottle's own".into());
-    }
     let dir = zone.directory();
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     let _held = zone.lock()?;

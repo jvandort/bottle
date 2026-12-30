@@ -6,7 +6,7 @@
 //! (remote `bottle`), so bottle's follow keeps the notes you open in Obsidian current.
 //!
 //! They're the thread's: they move with a rename, since they're in the thread's directory, and a
-//! delete deletes them, but for the broker's, which a new broker finds. The lane's namespaces are
+//! delete deletes them. The lane's namespaces are
 //! named once for all, notes-out and notes-in, since the repo is one thread's alone.
 //!
 //! Beside them, every thread has stores of notes it shares (Shared): one for each repo it works in,

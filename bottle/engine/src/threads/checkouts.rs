@@ -46,8 +46,7 @@ enum Of {
 }
 
 /// The thread's checkouts, in the order its bottle has them: its repo's, if its zone is one, the
-/// other repos' it works in, its notes, and the notes it shares. Its sessions start in the first. The
-/// broker's: its notes alone.
+/// other repos' it works in, its notes, and the notes it shares. Its sessions start in the first.
 pub(super) fn checkouts(zone: &Zone, thread: &Thread) -> Vec<Checkout> {
     let notes = |first: String| Checkout {
         path: notes::MOUNT.into(),
@@ -59,9 +58,6 @@ pub(super) fn checkouts(zone: &Zone, thread: &Thread) -> Vec<Checkout> {
             first,
         },
     };
-    if thread.broker {
-        return vec![notes("The broker's notes".into())];
-    }
     let own = zone.repo().map(|own| Checkout {
         path: thread.workspace.clone(),
         archive: snapshots::archive_name(&thread.workspace),
@@ -202,7 +198,7 @@ impl Working {
     }
 }
 
-/// The repos the thread works in, its own first; none for the broker. Not the stores of notes it
+/// The repos the thread works in, its own first. Not the stores of notes it
 /// shares, whose lanes notes.rs has.
 pub fn working(zone: &Zone, thread: &Thread) -> Vec<Working> {
     checkouts(zone, thread)
@@ -381,20 +377,16 @@ mod tests {
             notes: "/repo-notes2/tool".into(),
             repo: tool.clone(),
         }];
-        let thread = Thread {
-            repos,
-            ..thread(false)
-        };
+        let thread = Thread { repos, ..thread() };
         (tool, thread)
     }
 
-    fn thread(broker: bool) -> Thread {
+    fn thread() -> Thread {
         Thread {
             name: "fix-it".into(),
             bottle: "app-1234-fix-it".into(),
             created: 0.0,
             base: Some("release".into()),
-            broker,
             settings: Settings::default(),
             sidecar: None,
             workspace: crate::threads::WORKSPACE.into(),
@@ -408,7 +400,7 @@ mod tests {
     #[test]
     fn a_thread_checks_out_its_repo_first_then_its_notes_and_the_notes_it_shares() {
         let zone = Zone::new("app", "/src/app");
-        let all = checkouts(&zone, &thread(false));
+        let all = checkouts(&zone, &thread());
         assert_eq!(
             paths(&all),
             ["/workspace", "/notes", "/repo-notes", "/global-notes"]
@@ -429,7 +421,7 @@ mod tests {
     #[test]
     fn the_work_is_mounted_from_its_base_and_served_the_lane() {
         let zone = Zone::new("app", "/src/app");
-        let work = checkouts(&zone, &thread(false)).remove(0).mount().unwrap();
+        let work = checkouts(&zone, &thread()).remove(0).mount().unwrap();
         assert_eq!(work.repo, PathBuf::from("/src/app"));
         assert_eq!(work.checkout.as_deref(), Some("release"));
         assert_eq!(
@@ -495,17 +487,10 @@ mod tests {
     }
 
     #[test]
-    fn the_broker_checks_out_its_notes_alone() {
-        let zone = Zone::new("broker", "/home/broker");
-        assert_eq!(paths(&checkouts(&zone, &thread(true))), ["/notes"]);
-        assert!(lanes(&zone, &thread(true)).is_empty());
-    }
-
-    #[test]
     fn a_thread_has_its_lane_in_its_repo() {
         let zone = Zone::new("app", "/src/app");
         assert_eq!(
-            lanes(&zone, &thread(false)),
+            lanes(&zone, &thread()),
             [(PathBuf::from("/src/app"), Lane::of("fix-it"))]
         );
     }

@@ -57,9 +57,6 @@ pub(super) fn make_sidecar(
 /// Delete the thread's sidecar, if it has one; false if its runner is off, which leaves it to be
 /// deleted when the thread next gets one.
 pub(super) fn delete_sidecar(engine: &Engine, thread: &Thread) -> Result<bool, String> {
-    if thread.broker {
-        return Ok(true);
-    }
     let name = thread.sidecar_bottle();
     let row = &engine.status(std::slice::from_ref(&name))?[&name];
     if row.state.runner_off() {
@@ -206,9 +203,6 @@ pub(super) fn refit(engine: &Engine, bottle: &str, spec: Result<Spec, String>) {
 
 /// Stop the thread's sidecar with its bottle, if it has one there: not one whose runner is off.
 pub(super) fn stop_sidecar(engine: &Engine, thread: &Thread) -> Result<(), String> {
-    if thread.broker {
-        return Ok(());
-    }
     // By its bottle, not the thread's settings: one taken away since is there until a pause.
     let name = thread.sidecar_bottle();
     let state = engine.status(std::slice::from_ref(&name))?[&name].state;
@@ -338,9 +332,6 @@ pub fn set_sidecar(
     thread: &Thread,
     change: impl FnOnce(Option<&Settings>) -> Result<Option<Settings>, String>,
 ) -> Result<(Thread, Reaches), String> {
-    if thread.broker {
-        return Err("the broker has no sidecar".into());
-    }
     let (held, thread) = &lock::take(engine.task(), zone, thread, "configured")?;
     let sidecar = change(thread.sidecar.as_ref())?;
     if let Some(sidecar) = &sidecar {
@@ -386,8 +377,7 @@ pub fn delete_left_sidecars(task: &Task, runner: &str) {
     let left = |thread: &Thread,
                 bottles: &std::collections::BTreeMap<String, crate::bottles::Bottle>|
      -> bool {
-        !thread.broker
-            && !bottles.contains_key(&thread.bottle)
+        !bottles.contains_key(&thread.bottle)
             && (bottles.get(&thread.sidecar_bottle())).is_some_and(|b| b.runner == runner)
     };
     let Ok(bottles) = crate::bottles::load() else {

@@ -1,15 +1,14 @@
-//! The thread commands: new, claude/shell, exec, cp, stop, start, pause, notes, broker, rename, list, delete.
+//! The thread commands: new, claude/shell, exec, cp, stop, start, pause, rename, list, delete.
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
 
 use clap::ArgMatches;
 
 use bottle_engine::Engine;
 use bottle_engine::threads::{self, Settings, Thread};
 use bottle_engine::units::ago;
+use bottle_engine::zones;
 use bottle_engine::zones::Zone;
-use bottle_engine::{broker, notes, obsidian, zones};
 
 use super::{Named, Outcome, arg, args, current, flag, picker, prompt, replaced};
 
@@ -114,7 +113,7 @@ pub(super) fn start(
         "Starting thread {name} in {}...",
         zone.path.display()
     );
-    let thread = threads::create(engine, zone, name, base, false, runner)?;
+    let thread = threads::create(engine, zone, name, base, runner)?;
     println!(
         "Started thread {} in bottle {}.{}",
         thread.name,
@@ -480,54 +479,6 @@ fn offer_takeover(
     Ok(Some(thread))
 }
 
-pub(super) fn broker_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
-    let command = arg(matches, "command").unwrap_or("claude");
-    let thread = threads::broker()?;
-    let notes_path = broker::notes_path(&broker::zone());
-    if command == "notes" {
-        return open_notes(&notes::ensure(&notes_path, "The broker's notes")?);
-    }
-    let thread = match thread {
-        Some(thread) => thread,
-        None if command == "pause" => {
-            return Err("there's no broker to pause; `bottle broker` starts it".into());
-        }
-        None => {
-            bottle_engine::task::say!(engine.task(), "threads", "Starting the broker...");
-            let thread = threads::start_broker(engine)?;
-            println!("Started the broker. Its notes: {}", notes_path.display());
-            let _ = std::io::stdout().flush();
-            thread
-        }
-    };
-    if command == "pause" {
-        bottle_engine::task::say!(engine.task(), "threads", "Pausing the broker...");
-        threads::pause(engine, &broker::zone(), &thread, true)?;
-        println!("Paused the broker. Resume it with: bottle broker");
-        return Ok(0);
-    }
-    let session = if command == "claude" {
-        threads::CLAUDE
-    } else {
-        threads::SHELL
-    };
-    attached(engine, &broker::zone(), &thread, session, false)?;
-    Ok(0)
-}
-
-/// Open the vault in Obsidian, if it's installed; else say where it is.
-pub(super) fn open_notes(path: &Path) -> Outcome {
-    if obsidian::installed() {
-        println!("{}", obsidian::open_vault(path)?);
-    } else {
-        println!(
-            "The notes are in {}: open that folder as a vault in Obsidian.",
-            path.display()
-        );
-    }
-    Ok(0)
-}
-
 pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, old) = named_thread(arg(matches, "thread").unwrap())?;
     let thread = threads::rename(engine, &named.zone, &old, arg(matches, "new").unwrap())?;
@@ -569,7 +520,7 @@ pub(super) fn archive_asking(
 ) -> Result<bool, String> {
     let name = &thread.name;
     let state = threads::state_of(engine, zone, thread)?;
-    if !thread.broker && threads::pauses_first(state) && std::io::stdin().is_terminal() {
+    if threads::pauses_first(state) && std::io::stdin().is_terminal() {
         let typed = prompt::input(&format!(
             "Thread {name} is {state}, and only a paused thread is archived. Pause it first, asking its agent \
              to get ready? [y/N] "

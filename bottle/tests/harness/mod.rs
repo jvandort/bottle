@@ -980,16 +980,6 @@ impl Bottle {
             })
             .collect()
     }
-
-    /// The broker's directory: its repo's is where its vault used to be (broker.rs).
-    pub fn broker_dir(&self) -> PathBuf {
-        self.home
-            .join(format!(
-                "broker-{}",
-                path_hash(&self.home.join("repos").join("broker"))
-            ))
-            .join("broker")
-    }
 }
 
 /// A TCP server on 127.0.0.1 standing in for a bottle's machine: each connection carried to bottle

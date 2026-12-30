@@ -1,4 +1,4 @@
-//! Opening notes -- a thread's, or the broker's -- in Obsidian, on a Mac.
+//! Opening notes, a thread's or those threads share, in Obsidian, on a Mac.
 //!
 //! Obsidian has no documented way to make a folder a vault: its URIs only open vaults it already
 //! knows, and its CLI can't add one. So bottle does what "Open folder as vault" does itself, the

@@ -9,8 +9,7 @@ use configure::{
     configure, sidecar_add, sidecar_remove, sidecar_shell, sidecar_start, sidecar_stop,
 };
 use thread_commands::{
-    archive, attach, broker_command, cp, delete, exec, new, pause, rename, start_command, stop,
-    unarchive,
+    archive, attach, cp, delete, exec, new, pause, rename, start_command, stop, unarchive,
 };
 
 use std::process::ExitCode;
@@ -110,7 +109,6 @@ pub fn main(args: Vec<String>) -> ExitCode {
                 _ => cp(engine, sub, true, "sidecar cp"),
             }
         }
-        "broker" => broker_command(engine, sub),
         "zone" => match sub.subcommand().unwrap() {
             ("init", sub) => zone_init(sub),
             ("remove", sub) => zone_remove(sub),

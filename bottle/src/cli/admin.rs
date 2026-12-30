@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use clap::ArgMatches;
 
 use bottle_engine::Engine;
-use bottle_engine::{auth, broker, daemon, features, threads, zones};
+use bottle_engine::{auth, daemon, features, threads, zones};
 
 use super::output::table;
 use super::{Outcome, arg, flag, prompt};
@@ -145,9 +145,7 @@ pub(super) fn zone_list() -> Outcome {
     let mut rows = vec![["ZONE", "PATH", "THREADS"].map(String::from).to_vec()];
     let known = zones::known();
     for zone in &known {
-        let place = if zone.path == zones::owned_path(broker::NAME) {
-            "(the broker)".to_string()
-        } else if zone.path.is_dir() {
+        let place = if zone.path.is_dir() {
             zone.path.display().to_string()
         } else {
             format!("{} (gone)", zone.path.display())

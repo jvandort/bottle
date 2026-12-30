@@ -1,5 +1,4 @@
-//! The broker: a thread of bottle's own, which mounts only its notes, and has a broker's
-//! permissions; and its notes, opened in Obsidian (stand-ins for `open`, `pgrep` and `osascript`).
+//! A thread's notes, opened in Obsidian from the TUI (stand-ins for `open`, `pgrep` and `osascript`).
 
 mod harness;
 
@@ -7,171 +6,31 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use harness::{Bottle, argv, git_in, read_json};
+use harness::{Bottle, git_in, read_json};
 use serde_json::{Value, json};
 
-const GITIGNORE: &str = ".obsidian/\n.trash/\n";
+fn started() -> Bottle {
+    let f = Bottle::new();
+    f.ok(&["new", "fix-it"]);
+    f
+}
 
 fn vault(f: &Bottle) -> PathBuf {
-    f.broker_dir().join("notes")
+    f.thread_dir("fix-it").join("notes")
 }
 
-fn record(f: &Bottle) -> Value {
-    read_json(&f.broker_dir().join("bottles/broker.json")).unwrap()
-}
-
-fn creates(f: &Bottle) -> usize {
-    f.calls("create")
-        .iter()
-        .filter(|c| c[1] == "broker")
-        .count()
+/// `x` on the thread's row, and `said`, a word of what the TUI then says, waited for.
+fn open(f: &Bottle, said: &str) {
+    let steps: &[(&[u8], &[u8])] = &[(b"proposals", b"x"), (said.as_bytes(), b"q")];
+    let (code, out) = f.on_terminal(&[], steps);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(said), "{out}");
 }
 
 #[test]
-fn the_broker_is_a_thread_that_mounts_only_its_notes() {
-    let f = Bottle::new();
-    f.ok(&["broker"]);
-    let vault = vault(&f);
-    assert_eq!(git_in(&vault, &["symbolic-ref", "--short", "HEAD"]), "main");
-    assert_eq!(
-        fs::read_to_string(vault.join(".gitignore")).unwrap(),
-        GITIGNORE
-    );
-    assert_eq!(git_in(&vault, &["status", "--porcelain"]), "");
-    let mounts: Vec<(Value, Value)> = record(&f)["mounts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| (m["path"].clone(), m["repo"].clone()))
-        .collect();
-    assert_eq!(mounts, [(json!("/notes"), json!(vault))]);
-    assert!(!f.home.join("repos/broker").exists());
-    let ran = f.ran_in("broker");
-    let last = ran.last().unwrap();
-    assert_eq!(
-        last[last.len() - 4..last.len() - 2],
-        argv(&["attach", "claude"])
-    );
-}
-
-#[test]
-fn its_spec_is_bottles_with_a_brokers_permissions() {
-    let f = Bottle::new();
-    f.ok(&["broker"]);
-    let spec = record(&f)["spec"].clone();
-    assert_eq!(
-        (&spec["features"], &spec["memory"], &spec["permissions"]),
-        (
-            &json!(["claude", "tools"]),
-            &json!("2G"),
-            &json!(["list-bottles", "message-any"])
-        )
-    );
-}
-
-#[test]
-fn the_vaults_main_tracks_its_lane_as_any_threads_notes() {
-    let f = Bottle::new();
-    f.ok(&["broker"]);
-    assert_eq!(
-        record(&f)["mounts"][0]["remotes"],
-        json!([{"name": "host", "fetch": "heads", "push": null},
-               {"name": "agent", "fetch": "ns/notes-out", "push": "ns/notes-out"},
-               {"name": "user", "fetch": "ns/notes-in", "push": null}])
-    );
-    // So bottle's follow moves it as the broker pushes main.
-    assert_eq!(
-        git_in(
-            &vault(&f),
-            &["for-each-ref", "--format=%(upstream)", "refs/heads/main"]
-        ),
-        "refs/remotes/bottle/main"
-    );
-}
-
-#[test]
-fn its_context_is_the_brokers() {
-    let f = Bottle::new();
-    f.ok(&["broker"]);
-    let record = record(&f);
-    let context = record["context"].as_str().unwrap();
-    for told in [
-        "You are the broker",
-        "`git push` (it tracks `agent/main`)",
-        "**`For you.md`**, at the root, is the user's",
-        "**Your most important job is the user's priorities.**",
-        "This overrides any default of committing",
-        "## Snapshots and pauses",
-    ] {
-        assert!(context.contains(told), "{told}");
-    }
-    // A thread's branches aren't its memory.
-    assert!(!context.contains("genie/broker-1"));
-}
-
-#[test]
-fn shell_and_claude_are_its_sessions() {
-    let f = Bottle::new();
-    f.ok(&["broker", "shell"]);
-    let ran = f.ran_in("broker");
-    let last = ran.last().unwrap();
-    assert_eq!(
-        last[last.len() - 4..last.len() - 2],
-        argv(&["attach", "shell"])
-    );
-    f.ok(&["broker", "claude"]);
-    // The same broker.
-    assert_eq!(creates(&f), 1);
-}
-
-#[test]
-fn pause_and_resume_keep_it_the_broker() {
-    let f = Bottle::new();
-    f.ok(&["broker"]);
-    f.ok(&["broker", "pause"]);
-    assert!(f.cli()["machines"].get("broker").is_none());
-    f.ok(&["broker"]);
-    assert_eq!(creates(&f), 2);
-    assert!(
-        record(&f)["spec"]["permissions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("message-any"))
-    );
-    assert_eq!(
-        git_in(&vault(&f), &["config", "branch.main.remote"]),
-        "bottle"
-    );
-}
-
-#[test]
-fn pausing_no_broker() {
-    let f = Bottle::new();
-    let out = f.bottle(&["broker", "pause"]);
-    assert_ne!(out.code, 0);
-    assert!(out.stderr.contains("no broker to pause"), "{}", out.stderr);
-}
-
-#[test]
-fn a_repos_threads_never_get_its_permissions() {
-    let f = Bottle::new();
-    f.ok(&["broker"]);
-    f.ok(&["new", "fix-it"]);
-    assert!(f.record("fix-it")["spec"].get("permissions").is_none());
-}
-
-#[test]
-fn notes_say_where_the_vault_is_without_obsidian() {
-    let f = Bottle::new();
-    let out = f.bottle(&["broker", "notes"]);
-    assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(
-        out.stdout.contains(&vault(&f).display().to_string()),
-        "{}",
-        out.stdout
-    );
-    // Nothing started.
-    assert!(f.cli()["machines"].get("broker").is_none());
+fn it_says_where_the_vault_is_without_obsidian() {
+    let f = started();
+    open(&f, &vault(&f).display().to_string());
 }
 
 /// Stand-ins for `open` (Obsidian is installed), `pgrep` (it's running, or not) and `osascript`
@@ -228,8 +87,7 @@ fn opened(log: &PathBuf) -> Vec<String> {
 
 #[test]
 fn the_vault_has_obsidians_folder_and_git_ignores_it() {
-    let f = Bottle::new();
-    f.ok(&["broker", "notes"]);
+    let f = started();
     assert!(vault(&f).join(".obsidian").is_dir());
     assert_eq!(
         git_in(&vault(&f), &["status", "--porcelain", "--ignored=no"]),
@@ -239,9 +97,7 @@ fn the_vault_has_obsidians_folder_and_git_ignores_it() {
 
 #[test]
 fn notes_open_a_vault_obsidian_knows_by_its_id() {
-    let mut f = Bottle::new();
-    // Makes the vault.
-    f.ok(&["broker", "notes"]);
+    let mut f = started();
     let vaults = json!({"vaults": {
         // A vault around it isn't it.
         "0f0f0f0f0f0f0f0f": {"path": f.tmp, "ts": 1},
@@ -249,15 +105,14 @@ fn notes_open_a_vault_obsidian_knows_by_its_id() {
     }, "theme": "x"});
     let (log, config) = obsidian(&mut f, Some(&vaults.to_string()), false);
     let before = fs::read_to_string(&config).unwrap();
-    let out = f.ok(&["broker", "notes"]);
+    open(&f, "Opened");
     assert_eq!(opened(&log), ["obsidian://open?vault=a1b2c3d4e5f6a7b8"]);
     assert_eq!(fs::read_to_string(&config).unwrap(), before);
-    assert!(out.contains("Opened"), "{out}");
 }
 
 #[test]
 fn adding_a_vault_drops_those_bottle_added_that_are_gone() {
-    let mut f = Bottle::new();
+    let mut f = started();
     let gone = f.home.join("project-0123/old-thread/notes");
     let elsewhere = f.tmp.join("not-bottles");
     let vaults = json!({"vaults": {
@@ -266,7 +121,7 @@ fn adding_a_vault_drops_those_bottle_added_that_are_gone() {
         "2222222222222222": {"path": elsewhere, "ts": 1},
     }});
     let (_, config) = obsidian(&mut f, Some(&vaults.to_string()), false);
-    f.ok(&["broker", "notes"]);
+    open(&f, "Opened");
     let vaults = read_json(&config).unwrap()["vaults"].clone();
     let vaults = vaults.as_object().unwrap();
     assert!(!vaults.contains_key("1111111111111111"), "{vaults:?}");
@@ -281,12 +136,12 @@ fn notes_add_a_vault_obsidian_doesnt_know_and_open_it() {
         Some(json!({})),
         Some(json!({"0f0f0f0f0f0f0f0f": {"path": "/elsewhere", "ts": 1}})),
     ] {
-        let mut f = Bottle::new();
+        let mut f = started();
         let written = vaults
             .as_ref()
             .map(|v| json!({"vaults": v, "theme": "x"}).to_string());
         let (log, config) = obsidian(&mut f, written.as_deref(), false);
-        let out = f.ok(&["broker", "notes"]);
+        open(&f, "Opened");
         let listed = read_json(&config).unwrap();
         let added: Vec<&String> = listed["vaults"]
             .as_object()
@@ -318,22 +173,18 @@ fn notes_add_a_vault_obsidian_doesnt_know_and_open_it() {
             assert_eq!(listed["theme"], "x");
         }
         assert_eq!(opened(&log), [format!("obsidian://open?vault={added}")]);
-        assert!(out.contains("Opened"), "{out}");
     }
 }
 
 #[test]
 fn a_running_obsidian_is_quit_first_unasked() {
-    let mut f = Bottle::new();
-    // Makes the vault.
-    f.ok(&["broker", "notes"]);
+    let mut f = started();
     let (log, config) = obsidian(
         &mut f,
         Some(&json!({"vaults": {}, "theme": "x"}).to_string()),
         true,
     );
-    // Without a terminal, so nothing could be asked.
-    let said = f.ok(&["broker", "notes"]);
+    open(&f, "Opened");
     let commands: Vec<String> = fs::read_to_string(&log)
         .unwrap()
         .lines()
@@ -355,7 +206,6 @@ fn a_running_obsidian_is_quit_first_unasked() {
             .len(),
         1
     );
-    assert!(said.contains("Opened"), "{said}");
 }
 
 #[test]
@@ -365,11 +215,10 @@ fn an_obsidian_json_bottle_doesnt_understand_is_left_alone() {
         json!({"vaults": []}).to_string(),
         json!(["x"]).to_string(),
     ] {
-        let mut f = Bottle::new();
+        let mut f = started();
         let (log, config) = obsidian(&mut f, Some(&written), false);
-        let out = f.ok(&["broker", "notes"]);
+        open(&f, "expects,");
         assert_eq!(fs::read_to_string(&config).unwrap(), written);
         assert_eq!(opened(&log), ["obsidian://choose-vault"]);
-        assert!(out.contains("Open folder as vault"), "{out}");
     }
 }

@@ -59,16 +59,11 @@ impl Found {
 /// The images bottles made now would be on, each on the runner it'd be made on.
 pub fn wanted() -> Result<Vec<Wanted>, String> {
     let mut found = Found::default();
-    let broker = zones::owned_path(crate::broker::NAME);
     for zone in zones::known() {
         if !zone.path.exists() {
             continue;
         }
         for thread in super::all(&zone)? {
-            if thread.broker {
-                found.want(None, crate::broker::spec().features, &[]);
-                continue;
-            }
             let mounts = work_mounts(&zone, &thread);
             if let (Ok(spec), Ok(runner)) = (
                 thread.settings.spec(&zone, Which::Own),
@@ -86,9 +81,7 @@ pub fn wanted() -> Result<Vec<Wanted>, String> {
                 found.want(Some(runner), spec.features, &mounts);
             }
         }
-        if zone.path != broker {
-            next_threads(&mut found, &zone);
-        }
+        next_threads(&mut found, &zone);
     }
     Ok(found.wanted)
 }

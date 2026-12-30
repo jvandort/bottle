@@ -144,12 +144,12 @@ fn a_zone_that_isnt_a_repo_has_no_branch_to_start_from() {
     assert!(said.contains("isn't a repo"), "{said}");
 }
 
-/// The broker's zone has no repo to read either: going into it once left bottle with git's error.
+/// It has no repo for its view to read.
 #[test]
-fn going_into_the_brokers_zone_shows_it() {
-    let f = Bottle::new();
-    f.ok(&["broker", "shell"]);
-    let steps: &[(&[u8], &[u8])] = &[(b"Zones", b"G\r"), (b"THREAD", b"q")];
+fn going_into_a_zone_that_isnt_a_repo_shows_it() {
+    let (f, work, _) = work();
+    f.ok_in(&work, &["new", "desk"]);
+    let steps: &[(&[u8], &[u8])] = &[(b"Zones", b"G\r"), (b"desk", b"q")];
     let (code, out) = f.on_terminal_in(Some(&f.tmp), &[], steps, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("for-each-ref"), "{out}");

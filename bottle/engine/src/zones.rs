@@ -11,8 +11,7 @@
 //! for later.
 //!
 //! A zone isn't its repo, though it's at the repo's directory: what git has there is the repo's
-//! (repos.rs, Zone::repo). A zone made of a plain directory has none, even if it's made a repo later,
-//! and neither has the broker's.
+//! (repos.rs, Zone::repo). A zone made of a plain directory has none, even if it's made a repo later.
 //!
 //! Zones nest. A command is of the repo it's run in, else of the nearest plain zone at or above it
 //! (current), and what a thread is let do to others reaches its own zone and those beneath (peers.rs).
@@ -36,8 +35,6 @@ pub const REQUIRED_FEATURES: [(&str, &str); 1] =
     [("tools", "shpool, which every thread's sessions run in")];
 /// What a new repo's bottles get until `bottle configure` says otherwise.
 pub const DEFAULT_MEMORY: &str = "2G";
-/// Under bottle's home, the repos bottle owns (owned_path).
-const OWNED: &str = "repos";
 /// What bottle keeps of a zone in its directory, beside its threads' and its notes: its record, its
 /// threads' spec, and its lock.
 const RECORD: &str = "repo.json";
@@ -137,9 +134,6 @@ pub fn merge_features(current: &[String], given: &[String]) -> Vec<String> {
     }
     merged.into_iter().map(|(_, spec)| spec).collect()
 }
-
-/// The broker's repo, bottle's own (broker.rs).
-pub const BROKER: &str = "broker";
 
 /// What a thread has that the repo's settings don't, or a sidecar has that a new one doesn't (its
 /// base): features it adds or changes the options of (by name: one can't be taken away), disks it
@@ -261,10 +255,9 @@ impl Zone {
         repos::key(&self.name, &self.path)
     }
 
-    /// The repo at its directory, which its threads work in; None for a plain one's and the broker's,
-    /// which have none.
+    /// The repo at its directory, which its threads work in; None for a plain one's.
     pub fn repo(&self) -> Option<Repo> {
-        (!self.plain && self.path != owned_path(BROKER)).then(|| Repo::new(&self.name, &self.path))
+        (!self.plain).then(|| Repo::new(&self.name, &self.path))
     }
 
     /// What to call it to you, and what you can call it (find): its name, or its key if another of
@@ -487,12 +480,6 @@ impl OtherRepo {
     }
 }
 
-/// A path bottle names a repo of its own by, rather than one of yours: the broker's identity (where
-/// its vault once was).
-pub fn owned_path(name: &str) -> PathBuf {
-    crate::home().join(OWNED).join(name)
-}
-
 /// The zone the working directory (or `cwd`) is in: its repo's, whether or not bottle knows it yet,
 /// else the nearest plain one at or above it.
 ///
@@ -620,11 +607,9 @@ pub fn find(given: &str) -> Result<Zone, String> {
     }
 }
 
-/// The zones that `given` may be: one, unless it's a name that more than one has (find). Not the
-/// broker's, which has a command of its own.
+/// The zones that `given` may be: one, unless it's a name that more than one has (find).
 pub fn named(given: &str) -> Vec<Zone> {
-    let mut all = known();
-    all.retain(|z| z.path != owned_path(BROKER));
+    let all = known();
     let is: [fn(&Zone, &str) -> bool; 3] = [
         |z, given| z.key() == given,
         |z, given| z.name == given,

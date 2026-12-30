@@ -383,9 +383,9 @@ mod tests {
         );
         assert_eq!(listed(&all[1]), ["work-too", "app"]);
         assert!(listed(&all[3]).is_empty());
-        // Not known where it is, it reaches none; the broker, at /, reaches it too.
+        // Not known where it is, it reaches none; one of a zone at / reaches it too.
         assert!(listed(&all[6]).is_empty());
-        assert_eq!(listed(&at("broker", Some("/"))).len(), all.len());
+        assert_eq!(listed(&at("root", Some("/"))).len(), all.len());
         // One out of reach is as one that isn't there.
         for to in ["personal", "home", "workshop", "unknown", "gone"] {
             let refused = send(&unwatched(), &these, &all[1], to, "hello").unwrap_err();

@@ -57,8 +57,7 @@ pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchi
 pub use checkouts::{places, unchanged, working};
 pub use detach::{Clearing, Did, attach_runner, detaching};
 pub use lifecycle::{
-    Plan, YourLane, broker, create, delete, delete_branch, drop_review, rename, set_settings,
-    start_broker, unmerged,
+    Plan, YourLane, create, delete, delete_branch, drop_review, rename, set_settings, unmerged,
 };
 pub use listing::listed;
 pub use others::{Given, of_other_repos, others_changed, save_others};
@@ -87,11 +86,8 @@ pub const SHELL: &str = "shell";
 const TERM: &str = "xterm-256color";
 
 /// Where the thread's next bottle is made: its own runner, else the repo's; None for bottle's
-/// default. The broker's is always here.
+/// default.
 pub fn runner_of(zone: &Zone, thread: &Thread) -> Result<Option<String>, String> {
-    if thread.broker {
-        return Ok(None);
-    }
     thread.settings.runner(zone, Which::Own)
 }
 

@@ -13,7 +13,6 @@ mod addresses;
 mod advice;
 pub mod auth;
 pub mod bottles;
-pub mod broker;
 mod builds;
 pub mod changes;
 pub mod control;

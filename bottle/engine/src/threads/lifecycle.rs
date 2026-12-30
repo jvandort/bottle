@@ -5,13 +5,12 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::advice::durable;
 use crate::bottles::State;
 use crate::engine::{self, Engine, Order};
 use crate::git::git;
 use crate::lanes::Place;
 use crate::zones::{Which, Zone, check_zone_spec};
-use crate::{broker, lanes, notes, runners};
+use crate::{lanes, notes, runners};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes, thread_advice};
 use super::disks;
@@ -20,8 +19,7 @@ use super::sessions::ensure_running;
 use super::sidecar::{delete_sidecar, make_sidecar, running_sidecar, sidecar_told};
 use super::state::{state_of, states};
 use super::{
-    Settings, Thread, WORKSPACE, directory, exists, is_name, lock, notes_dir, runner_of, save,
-    taken,
+    Settings, Thread, WORKSPACE, directory, exists, is_name, lock, runner_of, save, taken,
 };
 
 /// The paths of the mounts the thread's bottle has, as bottle has them -- a bottle made before this
@@ -57,7 +55,6 @@ pub fn create(
     zone: &Zone,
     name: &str,
     base: Option<&str>,
-    is_broker: bool,
     runner: Option<&str>,
 ) -> Result<Thread, String> {
     if !is_name(name) {
@@ -93,14 +90,9 @@ pub fn create(
     }
     let thread = Thread {
         name: name.into(),
-        bottle: if is_broker {
-            broker::NAME.into()
-        } else {
-            format!("{}-{name}", zone.key())
-        },
+        bottle: format!("{}-{name}", zone.key()),
         created: now(),
         base: base.map(String::from),
-        broker: is_broker,
         settings: Settings {
             runner: runner.map(String::from),
             ..Settings::default()
@@ -137,27 +129,7 @@ pub(super) fn make_bottle(
     restored: &[String],
 ) -> Result<(), String> {
     // Its answers come while the rest is worked out.
-    crate::builds::ask_for_updates(&if thread.broker {
-        broker::spec().features
-    } else {
-        zone.spec_for(Which::Own)?.features
-    });
-    if thread.broker {
-        zone.remember()?;
-        let (mounts_, checkouts) = mounts(zone, thread)?;
-        return engine.create(&Order {
-            owner: &directory(zone, &thread.name),
-            name: &thread.bottle,
-            zone: None,
-            spec: &engine::validate_spec(&broker::spec())?,
-            mounts: &mounts_,
-            restored,
-            context: &(broker::CONTEXT.to_string() + &durable(&checkouts)),
-            runner: None,
-            sidecar: None,
-            disks: &[],
-        });
-    }
+    crate::builds::ask_for_updates(&zone.spec_for(Which::Own)?.features);
     // Checked again each time: a feature can have changed since the spec was saved. The repo's is
     // saved as checked: validating drops what bottle doesn't know.
     let repos_spec = zone.update_spec_for(Which::Own, |spec| {
@@ -296,11 +268,6 @@ pub fn set_settings(
     change: impl FnOnce(&Settings) -> Result<Settings, String>,
     add: &[String],
 ) -> Result<(Thread, Vec<Given>), String> {
-    if thread.broker {
-        return Err(
-            "the broker's bottle is bottle's: it runs on this machine, from bottle's spec".into(),
-        );
-    }
     let (held, thread) = &lock::take(engine.task(), zone, thread, "configured")?;
     let settings = change(&thread.settings)?;
     if settings.changes_spec() {
@@ -386,9 +353,6 @@ pub fn rename(engine: &Engine, zone: &Zone, thread: &Thread, new: &str) -> Resul
     if let Some(taken) = taken(zone, new) {
         return Err(taken);
     }
-    if thread.broker {
-        return Err("the broker is called the broker".into());
-    }
     let state = state_of(engine, zone, thread)?;
     if !matches!(state, State::Paused | State::Missing) {
         return Err(format!(
@@ -433,8 +397,7 @@ pub fn rename(engine: &Engine, zone: &Zone, thread: &Thread, new: &str) -> Resul
     Ok(renamed)
 }
 
-/// Delete the thread: its bottle, its lane and remote, its record and snapshot, and its notes. Not
-/// the broker's notes, unless there's nothing in them: a new broker finds them.
+/// Delete the thread: its bottle, its lane and remote, its record and snapshot, and its notes.
 pub fn delete(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
     let (held, thread) = &lock::take(engine.task(), zone, thread, "deleted")?;
     // Where its images were. Deleting its bottle sweeps there while it's still a thread that wants
@@ -453,37 +416,13 @@ pub fn delete(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), Strin
     ) {
         engine.delete(&thread.bottle)?;
     }
-    if !thread.broker {
-        delete_sidecar(engine, thread)?;
-        disks::delete_all(held, engine.task(), zone, thread)?;
-        for (path, lane) in lanes(zone, thread) {
-            lane.forget(engine.task(), &path)?;
-        }
+    delete_sidecar(engine, thread)?;
+    disks::delete_all(held, engine.task(), zone, thread)?;
+    for (path, lane) in lanes(zone, thread) {
+        lane.forget(engine.task(), &path)?;
     }
     let dir = directory(zone, &thread.name);
-    let kept = notes_dir(zone, &thread.name);
-    for entry in fs::read_dir(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-    {
-        let path = entry.path();
-        if thread.broker && path == kept {
-            continue;
-        }
-        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-        let removed = if is_dir {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        };
-        removed.map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    if kept.exists() && notes::is_empty(&kept) {
-        fs::remove_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
-    }
-    if !kept.exists() {
-        fs::remove_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: deleted", thread.name);
     for runner in swept
@@ -760,20 +699,6 @@ pub fn delete_branch(place: &Place, plan: &Plan, your_lane: bool) -> Result<Dele
         plan.branch
     );
     Ok(deleted)
-}
-
-/// The broker's thread, if it's been started.
-pub fn broker() -> Result<Option<Thread>, String> {
-    let identity = broker::zone();
-    if !super::exists(&identity, broker::NAME) {
-        return Ok(None);
-    }
-    super::load(&identity, broker::NAME).map(Some)
-}
-
-/// Start the broker, which there's none of yet.
-pub fn start_broker(engine: &Engine) -> Result<Thread, String> {
-    create(engine, &broker::zone(), broker::NAME, None, true, None)
 }
 
 /// Drop curate's `review` (`curate drop --id`), and its clean line, which curate keeps when it has

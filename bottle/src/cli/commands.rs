@@ -382,22 +382,6 @@ pub(super) fn command() -> Command {
         ))
         .subcommand(sidecar)
         .subcommand(
-            Command::new("broker")
-                .about("the broker: the thread that talks to the others, and keeps the notes")
-                .long_about(
-                    "The broker: one thread outside your repos, whose agent talks to the others' and keeps a \
-                     long-term memory of it all, as notes in its vault, an Obsidian vault bottle owns. `claude` (the \
-                     default) and `shell` attach to it, starting it if need be; `pause` pauses it, as `bottle pause` \
-                     does a thread; `notes` opens its vault in Obsidian.",
-                )
-                .arg(
-                    Arg::new("command")
-                        .default_value("claude")
-                        .value_parser(["claude", "shell", "pause", "notes"])
-                        .help("what to do (default: claude)"),
-                ),
-        )
-        .subcommand(
             Command::new("zone")
                 .about("directories with threads: each repo's, and any you make")
                 .long_about(

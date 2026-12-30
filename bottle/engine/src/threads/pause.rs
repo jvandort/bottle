@@ -93,16 +93,13 @@ fn ready(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
     Ok(())
 }
 
-/// Pause every thread running on runner `name`, of every repo bottle knows and the broker's, each
+/// Pause every thread running on runner `name`, of every zone bottle knows, each
 /// asking its agent first, all at once: their names. One that fails is said, and fails the whole,
 /// once all are done.
 pub fn pause_on(task: &Task, name: &str) -> Result<Vec<String>, String> {
     let there = crate::bottles::on(name)?;
     let mut running = Vec::new();
-    for zone in crate::zones::known()
-        .into_iter()
-        .chain([crate::broker::zone()])
-    {
+    for zone in crate::zones::known() {
         let on: Vec<Thread> = super::all(&zone)?
             .into_iter()
             .filter(|t| there.contains(&t.bottle))
@@ -493,9 +490,7 @@ pub(super) fn resume(
     }
     let thread = &has;
     let slot = snapshot(zone, thread).unwrap();
-    if !thread.broker {
-        register_lanes(zone, thread)?; // repairs them, if they were edited meanwhile
-    }
+    register_lanes(zone, thread)?; // repairs them, if they were edited meanwhile
     // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of it to
     // restore: it's checked out afresh.
     let restored: Vec<String> = checkouts(zone, thread)
@@ -590,9 +585,6 @@ pub(super) fn resume(
 /// snapshot. And its notes, if there's anything in them, and its disks, and its sidecar's, each with
 /// everything on it.
 pub fn losses(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<Vec<String>, String> {
-    if thread.broker {
-        return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
-    }
     // Its disks, whatever its bottle's state.
     let mut lost = super::disks::losses(engine.task(), zone, thread)?;
     let notes = super::notes_dir(zone, &thread.name);

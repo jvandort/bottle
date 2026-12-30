@@ -160,6 +160,9 @@ bottle, for what the work teaches it -- reproducers, research, tools it built,
 leads it can't follow yet -- and Claude's auto memory, at `memory/`. The agent
 commits to `main` and pushes as it goes, and your copy, `~/.bottle/<repo key>/<thread>/notes`, follows it (its `main`
 tracks the agent's), so `x` on its row in the TUI opens them in Obsidian, current.
+The first time, that adds them to Obsidian's list of vaults, restarting Obsidian if it's
+running, since it only reads the list when it starts. Obsidian has no documented way to add
+a vault, so this is the undocumented one: its `obsidian.json`.
 A rename takes them along, and deleting the thread deletes them, having said so
 first if there's anything in them.
 
@@ -578,35 +581,6 @@ resume makes the thread's bottle
 without one, saying so, and `bottle sidecar add THREAD` makes it once its runner is
 back. The same goes for a sidecar that can't be made for any other reason.
 
-## The broker
-
-`bottle broker` attaches to the broker: one thread outside your repos, whose
-agent talks to your threads' agents for you -- gives them work, follows it up,
-relays what comes back -- and keeps a long-term memory of it all, as notes.
-
-```sh
-bottle broker            # Claude, in the broker (starting it the first time)
-bottle broker shell      # a shell beside it
-bottle broker pause      # as bottle pause
-bottle broker notes      # its notes, in Obsidian
-```
-
-`bottle broker notes` adds the vault to Obsidian's list of vaults the first time
-(restarting Obsidian if it's running, since Obsidian only reads the list
-when it starts), and opens it. Obsidian has no documented way to add a vault,
-so this is the undocumented one: its `obsidian.json`.
-
-It's a thread like any other, but with no repo of yours: its bottle mounts only
-its notes, at `/notes`, in `~/.bottle/broker-<hash>/broker/notes`. It commits them on `main` and pushes as
-it goes, so the vault Obsidian opens is always its latest. Hand it a branch
-the way you would any thread's notes: push it to `bottle` from the vault.
-
-Its bottle, `broker`, is made bottle's way, not from a repo's spec: `claude` and
-`tools`, 2G, and two permissions: `list-bottles`, to see the
-running threads, and `message-any`, to send them messages. Threads can only
-answer it, unless you give them permissions too (see Bottles). It can't start, stop or pause anything: a paused thread is out of
-its reach until you resume it.
-
 ## Credentials
 
 Set once, for every bottle. Features declare the credentials they need (the
@@ -996,8 +970,7 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | `bottle configure [THREAD] [--git PATH]`, `bottle configure --no-git NAME` | The other repos its threads, or one thread, work in too (see Threads) |
 | `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
 | `bottle sidecar add` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar: `shell`, `exec` and `cp` as for its bottle |
-| `bottle broker [claude\|shell\|pause\|notes]` | The broker: attach, pause, or open its notes |
-| `bottle repo list` (`ls`) | Every repo bottle has state for |
+| `bottle zone init` / `ls` / `rm` | The directories with threads: make one of a directory that isn't a repo, list them, and forget one with nothing in it (see Zones) |
 | `bottle runner add` / `ls` / `check` / `ssh` / `detach` / `attach` / `rm` | The other machines bottle makes bottles on (see Runners) |
 | `bottle auth set` / `list` / `rm` | Credentials bottles get (see Credentials) |
 | `bottle serve start` / `restart` / `stop` | What bottles' machines route to bottle: their git, credentials, ssh and messages; it stops itself once every thread is paused |

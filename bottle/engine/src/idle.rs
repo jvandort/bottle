@@ -10,7 +10,7 @@
 //! a restart of bottle serve tells it the same. An agent that never says it's at work (a bottle
 //! without the hooks) is never snapshotted this way.
 //!
-//! A thread is found by its bottle among every repo bottle knows, and the broker's: a bottle that's
+//! A thread is found by its bottle among every zone bottle knows: a bottle that's
 //! no thread's (a sidecar) has no snapshot of its own. Which are under way, and put off, is in this
 //! process alone; a restart starts afresh.
 
@@ -61,16 +61,13 @@ fn taken(zone: &Zone, thread: &Thread) -> Option<SystemTime> {
 
 /// The thread whose bottle is `bottle`, and its repo.
 fn thread_of(bottle: &str) -> Option<(Zone, Thread)> {
-    crate::zones::known()
-        .into_iter()
-        .chain([crate::broker::zone()])
-        .find_map(|zone| {
-            let thread = threads::all(&zone)
-                .ok()?
-                .into_iter()
-                .find(|t| t.bottle == bottle)?;
-            Some((zone, thread))
-        })
+    crate::zones::known().into_iter().find_map(|zone| {
+        let thread = threads::all(&zone)
+            .ok()?
+            .into_iter()
+            .find(|t| t.bottle == bottle)?;
+        Some((zone, thread))
+    })
 }
 
 /// A thread to snapshot, its agent at rest.

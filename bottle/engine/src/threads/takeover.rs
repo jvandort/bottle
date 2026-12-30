@@ -49,9 +49,6 @@ pub fn takeover_plan(
     thread: &Thread,
     to: &str,
 ) -> Result<Option<Takeover>, String> {
-    if thread.broker {
-        return Ok(None);
-    }
     let row = states(engine, zone, std::slice::from_ref(thread))?
         .remove(&thread.name)
         .unwrap();

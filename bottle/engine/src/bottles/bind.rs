@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use crate::control::{self, Bind, Served};
 use crate::repos::{self, Repo};
 use crate::runners;
-use crate::zones;
 
 use super::record::Made;
 use super::{Bottle, Mount, load};
@@ -44,11 +43,7 @@ fn binding(bottle: &Bottle) -> Bind {
                 .to_string_lossy()
                 .into_owned()
         }),
-        // The broker's isn't a repo of yours, and reaches them all.
-        path: match bottle.name.as_str() {
-            zones::BROKER => Some("/".into()),
-            _ => zone,
-        },
+        path: zone,
         ssh: bottle
             .ssh
             .iter()

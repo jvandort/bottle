@@ -260,9 +260,7 @@ pub(super) fn ensure_running(
         }
         _ => {
             say_gone(engine.task(), zone, thread);
-            if !thread.broker {
-                refit(engine, &thread.bottle, thread.settings.spec(zone, Which::Own));
-            }
+            refit(engine, &thread.bottle, thread.settings.spec(zone, Which::Own));
             engine.start(&thread.bottle)?
         }
     }
@@ -400,11 +398,8 @@ pub(super) fn ensure_session(
         .map(|_| ())
 }
 
-/// The notes the thread shares, as session_script takes them. The broker's thread shares none.
+/// The notes the thread shares, as session_script takes them.
 fn shared_notes(zone: &Zone, thread: &Thread) -> Vec<(String, String)> {
-    if thread.broker {
-        return Vec::new();
-    }
     notes::shared(zone, thread)
         .into_iter()
         .map(|s| (s.mount, s.rules))

@@ -3,7 +3,6 @@
 //! ```text
 //! $BOTTLE_HOME (default ~/.bottle)/
 //!   apt/                       what apt repositories said they have (see updates.rs)
-//!   repos/broker/              where the broker kept its notes, before notes.rs (see broker.rs)
 //!   <zone key>/                one per zone, a repo's or not (see zones.rs)
 //!     repo.json                the zone's path and name, and its settings but the spec
 //!     spec.json                its threads' bottles' spec, canonical

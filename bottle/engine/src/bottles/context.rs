@@ -67,16 +67,14 @@ pub fn context(bottle: &Bottle) -> Result<String, String> {
                 lines.push(format!("- {said}"));
             }
         }
-        if bottle.name != crate::zones::BROKER {
-            lines.push(
-                "
+        lines.push(
+            "
 In your reach are the bottles of the threads in your zone, and in the zones
 beneath it. A zone is a directory of the user's that has threads, such as a repo
 or a directory of repos. Any bottle you message can answer you, and you can
 answer any that messages you."
-                    .into(),
-            );
-        }
+                .into(),
+        );
     }
     // Each feature's own word on what it gives the agent (customizations.bottle.context).
     let told: Vec<(String, String)> = resolved

@@ -48,8 +48,6 @@ pub struct Thread {
     pub created: f64,
     /// The branch it started from, if one was asked for; None: the repo's default.
     pub base: Option<String>,
-    /// The broker (see broker.rs), whose bottle is made bottle's way, not the repo's.
-    pub broker: bool,
     /// What it has that the repo's settings don't, as a sidecar's are kept.
     pub settings: Settings,
     /// Its sidecar, if it has one: what that has that the repo's for them (Zone::spec_for) doesn't.
@@ -340,7 +338,6 @@ mod tests {
             bottle: "r-t".into(),
             created: 1.5,
             base: None,
-            broker: false,
             settings: Settings {
                 memory: Some("8G".into()),
                 features: vec!["jvm:version=21".into()],
@@ -380,7 +377,7 @@ mod tests {
     #[test]
     fn a_record_from_before_threads_had_paths_and_other_repos_reads_and_is_written_as_it_was() {
         let old = json!({
-            "name": "t", "bottle": "r-t", "created": 1.5, "base": null, "broker": false,
+            "name": "t", "bottle": "r-t", "created": 1.5, "base": null,
             "settings": {}, "sidecar": null,
         });
         let thread: Thread = serde_json::from_value(old.clone()).unwrap();

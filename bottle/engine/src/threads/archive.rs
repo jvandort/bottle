@@ -61,9 +61,6 @@ fn put_away(
     thread: &Thread,
 ) -> Result<Thread, String> {
     let name = &thread.name;
-    if thread.broker {
-        return Err("the broker can't be archived".into());
-    }
     engine.forget(std::slice::from_ref(&thread.bottle));
     let state = state_of(engine, zone, thread)?;
     if pauses_first(state) {

@@ -78,8 +78,7 @@ pub enum Needed {
 ///
 /// `name` is the bottle's identity (its thread's): a taken name is refused rather than numbered.
 /// Each mount is a repo whose objects are mounted (or fetched) and whose remotes are served,
-/// checked out at its path (a thread's /workspace and /notes, and the notes it shares; the broker's
-/// /notes alone). Nothing is registered in a repo: the thread reads what it pushes from its lane.
+/// checked out at its path (a thread's /workspace and /notes, and the notes it shares). Nothing is registered in a repo: the thread reads what it pushes from its lane.
 /// Its machine is on `runner`. With `sidecar`, it may ssh to that bottle, as `sidecar`. Its record
 /// is kept in `owner`, its thread's directory.
 pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {

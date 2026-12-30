@@ -481,7 +481,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     );
     serve.bind(record(
         "broker",
-        json!({"permissions": ["list-bottles", "message-any"], "repo": "memories"}),
+        json!({"permissions": ["list-bottles", "message-any"], "repo": "memories", "zone": "/"}),
     ));
     for thread in ["foo", "bar"] {
         serve.bind(record(

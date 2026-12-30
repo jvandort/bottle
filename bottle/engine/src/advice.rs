@@ -93,7 +93,7 @@ This thread's work spans more than one repo. `{repo}`, at `{workspace}`, is its 
 one, and it works in these too:";
 const PLAIN_SPANS: &str = "This thread works in these repos of the user's:";
 
-/// What survives a pause, for every bottle that bottle makes (the broker's too): what snapshots.rs keeps,
+/// What survives a pause, for every bottle that bottle makes: what snapshots.rs keeps,
 /// and what a restart without one keeps.
 const NOTES: &str = r#"
 ## Your notes
@@ -258,7 +258,7 @@ pub struct Told {
 }
 
 /// What a snapshot keeps, for a bottle with these checkouts (snapshots.rs keeps each), and how it's asked for.
-pub fn durable(checkouts: &[Told]) -> String {
+fn durable(checkouts: &[Told]) -> String {
     let kept: Vec<String> = checkouts.iter().map(|c| format!("`{}`", c.path)).collect();
     DURABLE.replace("{kept}", &kept.join(", "))
 }

@@ -310,9 +310,6 @@ pub(super) fn with_others(
     thread: &Thread,
     new: bool,
 ) -> Result<Thread, String> {
-    if thread.broker {
-        return Ok(thread.clone());
-    }
     with_these(task, zone, thread, zone.repos()?, new)
 }
 

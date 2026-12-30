@@ -108,7 +108,7 @@ pub fn stranded_on_resume(
     zone: &Zone,
     thread: &Thread,
 ) -> Result<Vec<Disk>, String> {
-    if thread.broker || super::state_of(engine, zone, thread)? != crate::bottles::State::Paused {
+    if super::state_of(engine, zone, thread)? != crate::bottles::State::Paused {
         return Ok(Vec::new());
     }
     let spec = thread.settings.spec(zone, crate::zones::Which::Own)?;

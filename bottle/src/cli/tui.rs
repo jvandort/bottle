@@ -3512,7 +3512,7 @@ mod tests {
         std::os::unix::fs::symlink("1", slot.with_file_name("current")).unwrap();
         let gone = tmp.path().join("gone");
         let record = serde_json::json!({
-            "name": "t", "bottle": "b", "created": 0.0, "base": null, "broker": false,
+            "name": "t", "bottle": "b", "created": 0.0, "base": null,
             "settings": {}, "sidecar": null,
             "repos": [
                 {"path": "/workspace/tool", "repo": tool, "notes": "/repo-notes/tool"},
