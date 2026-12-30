@@ -62,14 +62,6 @@ pub(super) fn claim(task: &Task, repo: &Repo, name: &str) -> Result<Held, String
     Ok(Held::new(held, name.into()))
 }
 
-/// As claim, but None if it's held: the thread's being made, or changed.
-pub(super) fn try_claim(repo: &Repo, name: &str) -> Result<Option<Held>, String> {
-    let dir = directory(repo, name);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let held = Lock::at(dir.join(FILE)).try_take("having its left notes deleted")?;
-    Ok(held.map(|held| Held::new(held, name.into())))
-}
-
 /// As take, but None if something else holds it.
 pub(super) fn try_take(
     repo: &Repo,

@@ -1,6 +1,6 @@
 //! The TUI: `bottle` alone. It has two views. A repo's, where `bottle`
 //! starts in a repo, has what its threads propose to its shared notes (review.rs), its shared
-//! notes, its threads' own, and the notes its deleted threads left. The global view, where it
+//! notes, and its threads' own. The global view, where it
 //! starts elsewhere and `-` goes up to, has the global notes and what threads propose to them, then
 //! every repo, each marked with what waits in it and the one you're in, to go into. A repo's view
 //! shows too when something waits in the global notes.
@@ -10,8 +10,7 @@
 //! curate (`c`): the review begun, and a shell in the store to carry it on with your own tools,
 //! the TUI back when you leave it. Nothing is accepted that wasn't read.
 //!
-//! The notes deleted threads left are listed to read, then delete (`D`), their thread's name typed
-//! first: what's worth keeping of them is copied out by hand. Any notes listed open in Obsidian
+//! Any notes listed open in Obsidian
 //! (`x`, as netrw opens a file with the system's app), or in a shell there (`!`). `R` renames a
 //! thread, as netrw renames a file. On a thread's branch, `c` reviews it in curate, in its repo,
 //! and `D` deletes it. `/` searches, and `n` and `N` find again. Moving is vim's: `j` and `k`, `gg`
@@ -169,13 +168,11 @@ pub fn walk_all(items: &mut [Item]) {
 pub enum Item {
     Heading(String),
     /// A heading of a part of the view apart from what's above it, with a blank line before it
-    /// as a table has: what deleted threads left, what's left over.
+    /// as a table has: what's left over.
     Part(String),
     /// Said, not chosen: "nothing to review".
     Note(String),
     Proposal(Proposal),
-    /// Notes a deleted thread left.
-    Left(Left),
     /// Notes to open in Obsidian.
     Open {
         label: String,
@@ -252,7 +249,6 @@ impl Item {
         matches!(
             self,
             Item::Proposal(_)
-                | Item::Left(_)
                 | Item::Open { .. }
                 | Item::Thread { .. }
                 | Item::Go { .. }
@@ -266,7 +262,6 @@ impl Item {
         match self {
             Item::Heading(t) | Item::Part(t) | Item::Note(t) => t.clone(),
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
-            Item::Left(l) => format!("{} {}", l.repo.name, l.thread),
             Item::Open { label, columns, .. }
             | Item::Thread {
                 name: label,
@@ -295,7 +290,6 @@ impl Item {
     fn notes(&self) -> Option<&Path> {
         match self {
             Item::Proposal(p) => Some(&p.store.path),
-            Item::Left(left) => Some(&left.path),
             Item::Open { path, .. } => Some(path),
             Item::Thread { path, .. } => path.as_deref(),
             _ => None,
@@ -431,51 +425,6 @@ impl View {
     }
 }
 
-/// The notes a deleted thread left, and enough of what's in them to tell whether to read them.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Left {
-    pub repo: Repo,
-    pub thread: String,
-    pub path: PathBuf,
-    /// The files in them, beside git's and Obsidian's.
-    pub files: usize,
-    /// When they were last committed to, in seconds since the epoch.
-    pub written: Option<f64>,
-}
-
-impl Left {
-    fn found(repo: &Repo, thread: String, path: PathBuf) -> Left {
-        let files = git::git(&["ls-files"], Some(&path))
-            .unwrap_or_default()
-            .lines()
-            .filter(|f| !f.starts_with('.'))
-            .count();
-        let written = git::git(&["log", "-1", "--format=%ct", "--all"], Some(&path))
-            .ok()
-            .and_then(|t| t.parse().ok());
-        Left {
-            repo: repo.clone(),
-            thread,
-            path,
-            files,
-            written,
-        }
-    }
-
-    /// What's in them, in a few words.
-    fn summary(&self) -> String {
-        let files = format!(
-            "{} file{}",
-            self.files,
-            if self.files == 1 { "" } else { "s" }
-        );
-        match self.written {
-            Some(when) => format!("{files}, last written {}", ago(when)),
-            None => files,
-        }
-    }
-}
-
 /// What a key asks for, beyond moving.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -484,7 +433,6 @@ pub enum Action {
     Diff(Proposal),
     Review(Proposal),
     Open(PathBuf),
-    Delete(Left),
     /// Your shell moved to the notes there, once bottle's gone.
     Cd(PathBuf),
     Go(View),
@@ -624,15 +572,11 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
     });
     let mut rows = Vec::new();
     for (repo, waiting) in repos.into_iter().zip(waiting) {
-        let left = threads::left_notes(&repo);
         let mut note = Vec::new();
         if Some(&repo) == current {
             note.push("[current directory]".to_string());
         }
         note.extend(waiting?);
-        if !left.is_empty() {
-            note.push(format!("{} left by deleted threads", left.len()));
-        }
         rows.push(Item::Go {
             label: repo.name.clone(),
             view: View::Repo(repo),
@@ -647,13 +591,13 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
 }
 
 /// A repo's view: up to the global, its shared notes and what its threads propose to them, what
-/// other repos' threads have for it, its threads to go into, what its deleted threads left, and its archived threads.
+/// other repos' threads have for it, its threads to go into, and its archived threads.
 fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let view = View::Repo(repo.clone());
     use bottle_engine::timing::span;
     // What it reads, all at once: none of it waits on the rest. The threads' table here, as it
     // asks the engine, which stays on this thread.
-    let (waiting, shown, listed, refs, left, archived, remnants) = std::thread::scope(|scope| {
+    let (waiting, shown, listed, refs, archived, remnants) = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| {
             span("global notes' proposals", || {
                 Source::Notes("global notes", review::global_store()).note()
@@ -664,7 +608,6 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             .map(|source| scope.spawn(move || span("what waits here", || source.items())))
             .collect();
         let refs = scope.spawn(|| span("refs", || Refs::read(&repo.path)));
-        let left = scope.spawn(|| span("deleted threads' notes", || threads::left_notes(repo)));
         let archived = scope.spawn(|| span("archived threads", || threads::archived(repo)));
         let remnants = scope.spawn(|| {
             span("branches and reviews", || {
@@ -680,7 +623,6 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 .collect::<Result<Vec<_>, _>>(),
             listed,
             refs.join().unwrap().ok(),
-            left.join().unwrap(),
             archived.join().unwrap(),
             remnants.join().unwrap(),
         )
@@ -729,14 +671,6 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 name: thread.name,
             }
         }));
-    }
-    let left: Vec<Item> = left
-        .into_iter()
-        .map(|(thread, path)| Item::Left(Left::found(repo, thread, path)))
-        .collect();
-    if !left.is_empty() {
-        items.push(Item::Part("Left by deleted threads".into()));
-        items.extend(left);
     }
     if !remnants.is_empty() {
         items.push(Item::Part("Left over".into()));
@@ -1307,12 +1241,6 @@ pub fn listing(items: &[Item]) -> String {
                 p.branch.clone(),
                 changes(p),
             ],
-            Item::Left(left) => vec![
-                left.repo.name.clone(),
-                left.thread.clone(),
-                left.summary(),
-                path(&left.path),
-            ],
             Item::Open {
                 label,
                 path: at,
@@ -1836,10 +1764,6 @@ impl Tui {
                 let delete = Action::DeleteRemnant(r.repo.clone(), r.what.clone());
                 add("D", "delete", delete);
             }
-            Item::Left(left) => {
-                notes(&mut add, "open in Obsidian");
-                add("D", "delete", Action::Delete(left.clone()));
-            }
             Item::Thread {
                 repo, name, state, ..
             } => {
@@ -1947,16 +1871,6 @@ impl Tui {
             width(|p| p.thread.chars().count()),
             width(|p| p.branch.chars().count()),
         );
-        let left_width = |f: fn(&Left) -> usize| {
-            self.items
-                .iter()
-                .filter_map(|i| match i {
-                    Item::Left(l) => Some(f(l)),
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(0)
-        };
         // Its tables, the threads' and the archived threads', each starting at its header: each
         // column as wide as its widest, its header's included. Each row's table, by its index.
         let mut tables: Vec<Vec<usize>> = Vec::new();
@@ -2028,10 +1942,6 @@ impl Tui {
         let remnant_size_w = remnant_width(|r| r.size.shown().chars().count());
         let lanes_w = branch_width(|b| b.lanes.chars().count());
         let size_w = branch_width(|b| b.size.shown().chars().count());
-        let (repo_w, left_w) = (
-            left_width(|l| l.repo.name.chars().count()),
-            left_width(|l| l.thread.chars().count()),
-        );
         let rows: Vec<ListItem> = self
             .items
             .iter()
@@ -2075,12 +1985,6 @@ impl Tui {
                         }
                         Line::from(spans)
                     }
-                    Item::Left(l) => Line::from(vec![
-                        Span::from(format!("{:repo_w$}  ", l.repo.name)).dim(),
-                        Span::from(format!("{:left_w$}  ", l.thread)).cyan(),
-                        Span::from(l.summary()).dim(),
-                    ]),
-
                     Item::Open { label, columns, .. }
                     | Item::Thread {
                         name: label,
@@ -2578,26 +2482,6 @@ fn cd_to(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", Path::new(&file).display()))
 }
 
-/// Delete what a deleted thread left, once its name's typed.
-fn delete_left(left: &Left) -> String {
-    println!(
-        "\n{}'s notes, in {}: {}.\n{}\nDeleting them can't be undone.",
-        left.thread,
-        left.repo.name,
-        left.summary(),
-        left.path.display()
-    );
-    let typed = prompt::input(&format!("Type {} to delete them: ", left.thread))
-        .map(|t| t.trim().to_string());
-    if typed.as_deref() != Some(left.thread.as_str()) {
-        return format!("Kept {}'s notes", left.thread);
-    }
-    match threads::delete_left_notes(&left.repo, &left.thread) {
-        Ok(()) => format!("Deleted {}'s notes", left.thread),
-        Err(e) => shown(e),
-    }
-}
-
 fn open(path: &Path) -> String {
     if obsidian::installed() {
         obsidian::open_vault(path).unwrap_or_else(|e| e)
@@ -2738,9 +2622,6 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 .map_err(failed)?,
                 Action::Cd(path) => return Ok(Some(Then::Cd(path))),
                 Action::Claude(repo, thread) => return Ok(Some(Then::Claude(repo, thread))),
-                Action::Delete(left) => {
-                    outside(&mut screen, || delete_left(&left)).map_err(failed)?
-                }
                 Action::DeleteProposal(p) => {
                     outside(&mut screen, || delete_proposal(&p)).map_err(failed)?
                 }
@@ -3002,16 +2883,6 @@ mod tests {
         assert_eq!(m.press(key(KeyCode::Char('c'))), Action::Nothing);
     }
 
-    fn left(repo: &str, thread: &str, files: usize) -> Left {
-        Left {
-            repo: Repo::new(repo, format!("/repos/{repo}")),
-            thread: thread.into(),
-            path: format!("/left/{thread}").into(),
-            files,
-            written: None,
-        }
-    }
-
     #[test]
     fn a_part_has_a_blank_line_before_it_as_a_table_does() {
         let mut m = Tui::new(vec![
@@ -3023,48 +2894,6 @@ mod tests {
         let rows = drawn(&mut m, 30, 8);
         assert_eq!(rows[3], "│                            │");
         assert_eq!(rows[4], "│  Left over                 │");
-    }
-
-    #[test]
-    fn what_a_deleted_thread_left_is_opened_or_deleted() {
-        let mut m = Tui::new(vec![
-            Item::Part("Left by deleted threads".into()),
-            Item::Left(left("project", "old-spike", 14)),
-            Item::Left(left("other", "try", 1)),
-            Item::Heading("Open".into()),
-            open("global"),
-        ]);
-        assert_eq!(
-            m.press(key(KeyCode::Char('x'))),
-            Action::Open("/left/old-spike".into())
-        );
-        assert_eq!(
-            m.press(key(KeyCode::Char('D'))),
-            Action::Delete(left("project", "old-spike", 14))
-        );
-        m.moves = true;
-        assert_eq!(
-            m.press(key(KeyCode::Char('!'))),
-            Action::Cd("/left/old-spike".into())
-        );
-        // Nothing else is.
-        m.press(key(KeyCode::Char('G')));
-        assert_eq!(m.press(key(KeyCode::Char('D'))), Action::Nothing);
-        m.press(key(KeyCode::Char('g')));
-        m.press(key(KeyCode::Char('g')));
-        let rows = drawn(&mut m, 64, 10);
-        assert_eq!(
-            rows[2],
-            "│▸ project  old-spike  14 files                                │"
-        );
-        assert_eq!(
-            rows[3],
-            "│  other    try        1 file                                  │"
-        );
-        assert_eq!(
-            rows[8],
-            " x open in Obsidian  ·  ! cd there  ·  D delete  ·  q quit"
-        );
     }
 
     #[test]
@@ -4092,7 +3921,6 @@ mod tests {
             thread(ThreadIs::Down, true),
             Item::Branch(branch),
             Item::Branch(Branch::named("theirs", "only yours")),
-            Item::Left(left("bottle", "old", 1)),
             thread(ThreadIs::Archived, false),
         ]);
         m.up = Some(View::Global);

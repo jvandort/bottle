@@ -587,13 +587,18 @@ pub(super) fn resume(
 ///
 /// In each repo it works in: branches in its lane that aren't on the user's branches or origin's, and
 /// work that never reached the lane, read from the bottle, which is started if it's stopped, or from a paused thread's
-/// snapshot. And its disks, and its sidecar's, each with everything on it.
+/// snapshot. And its notes, if there's anything in them, and its disks, and its sidecar's, each with
+/// everything on it.
 pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
     if thread.broker {
         return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
     }
     // Its disks, whatever its bottle's state.
     let mut lost = super::disks::losses(engine.task(), repo, thread)?;
+    let notes = super::notes_dir(repo, &thread.name);
+    if notes.exists() && !crate::notes::is_empty(&notes) {
+        lost.push(format!("its notes, in {}", notes.display()));
+    }
     // One that isn't there keeps what was pushed to it: its lane can't be deleted either.
     for one in working(repo, thread).into_iter().filter(Working::is_there) {
         lost.extend(one.lane.unintegrated(&one.repo)?.into_iter().map(|branch| {

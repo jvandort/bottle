@@ -129,95 +129,31 @@ fn a_resume_of_a_snapshot_from_before_notes() {
 }
 
 #[test]
-fn delete_keeps_them_and_a_new_thread_of_the_name_finds_them() {
+fn delete_deletes_them_having_said_so() {
     let f = started();
-    let notes = notes(&f, "fix-it");
-    f.commit(&notes, "what I learnt");
-    let kept = git_in(&notes, &["rev-parse", "HEAD"]);
-    f.ok(&["delete", "fix-it", "--yes"]);
-    assert_eq!(git_in(&notes, &["rev-parse", "HEAD"]), kept);
-    f.ok(&["new", "fix-it"]);
-    assert_eq!(git_in(&notes, &["rev-parse", "HEAD"]), kept);
-    assert_eq!(f.record("fix-it")["mounts"][1]["repo"], json!(notes));
-}
-
-#[test]
-fn delete_drops_notes_with_nothing_in_them() {
-    let f = started();
-    f.ok(&["delete", "fix-it", "--yes"]);
-    assert!(!f.thread_dir("fix-it").exists());
-    // Nor with only what Obsidian keeps, which they ignore.
-    f.ok(&["new", "fix-it"]);
+    // Nothing in them, nothing said, though Obsidian keeps its own there, which they ignore.
     let obsidian = notes(&f, "fix-it").join(".obsidian");
     fs::create_dir_all(&obsidian).unwrap();
     fs::write(obsidian.join("app.json"), "{}").unwrap();
-    f.ok(&["delete", "fix-it", "--yes"]);
-    assert!(!f.thread_dir("fix-it").exists());
-    // A file never committed is kept.
-    f.ok(&["new", "fix-it"]);
-    fs::write(notes(&f, "fix-it").join("Draft.md"), "half a thought\n").unwrap();
-    f.ok(&["delete", "fix-it", "--yes"]);
-    assert!(notes(&f, "fix-it").join("Draft.md").exists());
-}
-
-/// fix-it deleted, having written its notes.
-fn left_behind() -> Bottle {
-    let f = started();
+    let said = format!("its notes, in {}", notes(&f, "fix-it").display());
+    let asked = b"Type fix-it to delete it: ";
+    let (_, out) = f.on_terminal(&["delete", "fix-it"], &[(asked, b"no\r")]);
+    assert!(!out.contains("its notes, in"), "{out}");
+    // A file never committed is something, as a commit is.
+    let draft = notes(&f, "fix-it").join("Draft.md");
+    fs::write(&draft, "half a thought\n").unwrap();
+    let (_, out) = f.on_terminal(&["delete", "fix-it"], &[(asked, b"no\r")]);
+    assert!(out.contains(&said), "{out}");
+    assert!(draft.exists());
     f.commit(&notes(&f, "fix-it"), "what I learnt");
-    f.ok(&["delete", "fix-it", "--yes"]);
-    f
-}
-
-#[test]
-fn bottle_notes_lists_what_deleted_threads_left_apart() {
-    let f = left_behind();
-    f.ok(&["new", "other"]);
-    let out = f.ok(&[]);
-    // Below the threads there are.
-    let left = format!(
-        "\t{}\nLeft by deleted threads\nproject\tfix-it\t",
-        notes(&f, "other").display()
-    );
-    assert!(out.contains(&left), "{out}");
-    assert!(
-        out.contains(&format!(
-            ", last written just now\t{}\n",
-            notes(&f, "fix-it").display()
-        )),
-        "{out}"
-    );
-    assert_eq!(f.threads(), ["other"]);
-}
-
-#[test]
-fn d_and_the_name_typed_deletes_them() {
-    let f = left_behind();
-    let (code, out) = f.on_terminal(
-        &[],
-        &[
-            (b"Left by deleted threads", b"GD"),
-            (b"Type fix-it to delete them: ", b"fix-it\r"),
-            (b"Deleted", b"q"),
-        ],
-    );
+    let (code, out) = f.on_terminal(&["delete", "fix-it"], &[(asked, b"fix-it\r")]);
     assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&said), "{out}");
     assert!(!f.thread_dir("fix-it").exists());
-    assert!(!f.ok(&[]).contains("Left by deleted threads"));
-}
-
-#[test]
-fn d_and_another_name_keeps_them() {
-    let f = left_behind();
-    let (code, out) = f.on_terminal(
-        &[],
-        &[
-            (b"Left by deleted threads", b"GD"),
-            (b"Type fix-it to delete them: ", b"fix\r"),
-            (b"Kept", b"q"),
-        ],
-    );
-    assert_eq!(code, 0, "{out}");
-    assert!(notes(&f, "fix-it").join(".git").exists());
+    // A new thread of the name starts with none.
+    f.ok(&["new", "fix-it"]);
+    let commits = ["rev-list", "--count", "--all"];
+    assert_eq!(git_in(&notes(&f, "fix-it"), &commits), "1");
 }
 
 #[test]

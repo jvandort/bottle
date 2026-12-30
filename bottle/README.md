@@ -127,10 +127,8 @@ bottle, for what the work teaches it -- reproducers, research, tools it built,
 leads it can't follow yet -- and Claude's auto memory, at `memory/`. The agent
 commits to `main` and pushes as it goes, and your copy, `~/.bottle/<repo key>/<thread>/notes`, follows it (its `main`
 tracks the agent's), so `x` on its row in the TUI opens them in Obsidian, current.
-They're the thread's for good: a rename takes them along, a delete leaves
-them (unless there's nothing in them), and a new thread of the same name finds
-them. `bottle` alone lists what deleted threads left, in every repo, to read
-and then delete.
+A rename takes them along, and deleting the thread deletes them, having said so
+first if there's anything in them.
 
 Every thread also shares two stores of notes, for what every agent should know
 beyond its own thread: the repo's, at `/repo-notes/<repo>`, for agents working in it
@@ -160,8 +158,7 @@ the global view, marked when something waits there. Then come its shared notes
 with what its threads propose to them, marked `rules/` where a proposal changes
 what agents are given, then, under "From other repos' threads", the branches that
 threads of other repos have for it that its main hasn't all of (nothing if there
-are none), then its threads, then the notes its deleted threads
-left. Elsewhere, or after `-`, it shows the global view: the global notes and
+are none), then its threads. Elsewhere, or after `-`, it shows the global view: the global notes and
 what threads propose to them, then every repo, each marked with what waits in it
 and `[current directory]` for the one you're in. A repo is listed even before
 any thread has made its shared notes, which opening them makes. A thread's view
@@ -249,8 +246,7 @@ moved on, or that's checked out. You're asked y/N at once,
 whether or not main has what's in it, which isn't checked, or to type its name
 if curate has a review of it. A branch that has changed since it was listed is
 kept.
-`c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`
-deletes it, once you've typed its thread's name. Without a terminal, `bottle` prints the view it would start in for a program to read, a line per row, its fields split by tabs, each table's header line before its rows with a PATH column last.
+`c` and `D` are for the agent's branches only, not one only you handed it. Without a terminal, `bottle` prints the view it would start in for a program to read, a line per row, its fields split by tabs, each table's header line before its rows with a PATH column last.
 
 ## Pausing
 
@@ -568,8 +564,7 @@ when it starts), and opens it. Obsidian has no documented way to add a vault,
 so this is the undocumented one: its `obsidian.json`.
 
 It's a thread like any other, but with no repo of yours: its bottle mounts only
-its notes, at `/notes`, kept as any thread's are (see Notes), in
-`~/.bottle/broker-<hash>/broker/notes`. It commits them on `main` and pushes as
+its notes, at `/notes`, in `~/.bottle/broker-<hash>/broker/notes`. It commits them on `main` and pushes as
 it goes, so the vault Obsidian opens is always its latest. Hand it a branch
 the way you would any thread's notes: push it to `bottle` from the vault.
 
@@ -955,9 +950,9 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | `bottle stop [THREAD]` | Stop a thread's bottle, and its sidecar, keeping their disks |
 | `bottle start [THREAD] [--runner RUNNER] [--force]` (`resume`) | Start a stopped thread, or resume a paused one, without attaching to it |
 | `bottle pause [THREAD] [--force]` | Ask its agent to get ready, snapshot the thread, and delete its bottle (--force: without asking) |
-| `bottle` | A TUI of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, each thread's branches, and what deleted threads left |
+| `bottle` | A TUI of your repos and threads: what threads propose to the notes they share, waiting for your review, the notes themselves, and each thread's branches |
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
-| `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane and its remote |
+| `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane, its remote, and its notes |
 | `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk PATH:SIZE] [--no-disk PATH] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disks, where it runs, and whether it can run VMs; shown without options |
 | `bottle configure [THREAD] [--git PATH]`, `bottle configure --no-git NAME` | The other repos its threads, or one thread, work in too (see Threads) |
 | `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
@@ -1018,8 +1013,8 @@ branch, and attach to it. Without a terminal they refuse, and `bottle new`
 starts it.
 
 **`bottle delete`** says first what deleting would lose: branches in the lane
-that aren't on your branches or origin's, and work in the bottle that never
-reached the lane. Then it asks you to type the thread's name. Without a
+that aren't on your branches or origin's, work in the bottle that never
+reached the lane, and its notes, if there's anything in them. Then it asks you to type the thread's name. Without a
 terminal it needs `--yes`.
 
 **`bottle configure`** shows the repo's spec, which every new bottle of its

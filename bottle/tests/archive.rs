@@ -199,8 +199,6 @@ fn the_menu_lists_it_last() {
         out.find("THREAD\t").unwrap() < out.find("ARCHIVED\t").unwrap(),
         "{out}"
     );
-    // Not among what deleted threads left, though it has notes and no thread by its name.
-    assert!(!out.contains("Left by deleted threads"), "{out}");
 }
 
 #[test]

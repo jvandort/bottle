@@ -5,8 +5,8 @@
 //! pushes it to its `agent` remote, the notes repo's own lane. Your copy's main tracks that lane
 //! (remote `bottle`), so bottle's follow keeps the notes you open in Obsidian current.
 //!
-//! They're the thread's for good: they move with a rename, since they're in the thread's directory;
-//! a delete leaves them; and a new thread of the same name finds them. The lane's namespaces are
+//! They're the thread's: they move with a rename, since they're in the thread's directory, and a
+//! delete deletes them, but for the broker's, which a new broker finds. The lane's namespaces are
 //! named once for all, notes-out and notes-in, since the repo is one thread's alone.
 //!
 //! Beside them, every thread has stores of notes it shares (Shared): one for each repo it works in,
@@ -22,7 +22,7 @@
 //! with `paths:`, when a file it names is read. The rest is read when wanted. So a change under
 //! `rules/` is one to every agent's context, and is reviewed as such.
 //!
-//! Like a thread's own notes, they're kept for good: a thread's lane in them moves with a rename,
+//! Unlike a thread's own notes, they're kept for good: a thread's lane in them moves with a rename,
 //! and a delete leaves it, with whatever the thread proposed and you haven't merged.
 
 use std::fs;

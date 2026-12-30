@@ -216,8 +216,8 @@ pub(super) fn command() -> Command {
         .long_about(
             "Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.\n\nWith no \
              command, a TUI of your repos and their threads: what threads propose to the notes they share, \
-             waiting for your review, the notes themselves, each thread's branches, and the notes deleted \
-             threads left. In a repo it starts in that repo's view, elsewhere in the global one. Without a \
+             waiting for your review, the notes themselves, and each thread's branches. \
+             In a repo it starts in that repo's view, elsewhere in the global one. Without a \
              terminal, the view it would start in, listed.",
         )
         .subcommand(
@@ -333,8 +333,8 @@ pub(super) fn command() -> Command {
             Command::new("delete")
                 .about("delete a thread")
                 .long_about(
-                    "Delete a thread: its bottle, its lane and the bottle/THREAD remote, and what bottle knows about \
-                     it. Says first what that would lose, and asks you to type the thread's name. An archived \
+                    "Delete a thread: its bottle, its lane and the bottle/THREAD remote, its notes, and what bottle \
+                     knows about it. Says first what that would lose, and asks you to type the thread's name. An archived \
                      thread is deleted too, by its name.",
                 )
                 .arg(thread_arg(true))

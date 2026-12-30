@@ -56,8 +56,8 @@ pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchi
 pub use checkouts::{places, unchanged, working};
 pub use detach::{Clearing, Did, attach_runner, detaching};
 pub use lifecycle::{
-    Plan, YourLane, broker, create, delete, delete_branch, delete_left_notes, drop_review,
-    left_notes, rename, set_settings, start_broker, unmerged,
+    Plan, YourLane, broker, create, delete, delete_branch, drop_review, rename, set_settings,
+    start_broker, unmerged,
 };
 pub use listing::listed;
 pub use others::{Given, of_other_repos, others_changed, save_others};

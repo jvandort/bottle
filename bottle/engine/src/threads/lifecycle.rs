@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::advice::{advice, durable};
@@ -11,7 +11,7 @@ use crate::engine::{self, Engine, Order};
 use crate::git::git;
 use crate::lanes::Place;
 use crate::repos::{Repo, Which, check_repo_spec};
-use crate::{broker, lanes, notes, runners, store};
+use crate::{broker, lanes, notes, runners};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
 use super::disks;
@@ -421,9 +421,8 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
     Ok(renamed)
 }
 
-/// Delete the thread: its bottle, its lane and remote, and its record and snapshot. Not its notes,
-/// unless there's nothing in them: they stay where they are, for the TUI to show among what
-/// deleted threads left, and a new thread of the same name finds them.
+/// Delete the thread: its bottle, its lane and remote, its record and snapshot, and its notes. Not
+/// the broker's notes, unless there's nothing in them: a new broker finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
     let (held, thread) = &lock::take(engine.task(), repo, thread, "deleted")?;
     // Where its images were. Deleting its bottle sweeps there while it's still a thread that wants
@@ -456,7 +455,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
         .flatten()
     {
         let path = entry.path();
-        if path == kept {
+        if thread.broker && path == kept {
             continue;
         }
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
@@ -787,49 +786,6 @@ pub fn drop_review(repo: &Path, review: &crate::remnants::Review) -> Result<(), 
             .unwrap_or(&review.clean);
         git(&["branch", "-D", short], path)?;
     }
-    Ok(())
-}
-
-/// The notes deleted threads left in `repo`, by name: a thread's directory with notes and no
-/// thread.
-pub fn left_notes(repo: &Repo) -> Vec<(String, PathBuf)> {
-    let mut found: Vec<(String, PathBuf)> = fs::read_dir(repo.directory())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = notes_dir(repo, &name);
-            // An archived thread's are its own, still.
-            (is_name(&name)
-                && path.join(".git").exists()
-                && store::current_slot(&directory(repo, &name)).is_none())
-            .then_some((name, path))
-        })
-        .collect();
-    found.sort();
-    found
-}
-
-/// Delete the notes deleted thread `name` left in `repo`, and its directory with them. Refused if
-/// there's a thread of the name again, or one's being made: they're its.
-pub fn delete_left_notes(repo: &Repo, name: &str) -> Result<(), String> {
-    // So no thread of the name is made meanwhile, to have them.
-    let Some(_held) = lock::try_claim(repo, name)? else {
-        return Err(format!(
-            "thread {name} is being made, and its notes are its"
-        ));
-    };
-    if store::current_slot(&directory(repo, name)).is_some() {
-        return Err(format!("{name} is a thread again, and its notes are its"));
-    }
-    let notes = notes_dir(repo, name);
-    fs::remove_dir_all(&notes).map_err(|e| format!("{}: {e}", notes.display()))?;
-    let dir = directory(repo, name);
-    // Gone with them, unless something else is there.
-    let _ = fs::remove_file(dir.join(lock::FILE));
-    let _ = fs::remove_dir(&dir);
-    crate::log::log!("threads", "{name}: its notes deleted");
     Ok(())
 }
 

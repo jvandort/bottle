@@ -628,7 +628,7 @@ fn a_failure_at_any_step_leaves_nothing() {
             out.stderr
         );
         assert_eq!(f.cli()["machines"], json!({}), "{step}");
-        // No thread, and no lane; its notes are kept, as a deleted thread's are.
+        // No thread, and no lane; its notes are kept, for the next try to find.
         assert!(!f.thread_dir("t").join("current").exists(), "{step}");
         assert!(!f.thread_dir("t").join("bottles").exists(), "{step}");
         assert_eq!(git_in(&f.repo, &["remote"]), "", "{step}");
