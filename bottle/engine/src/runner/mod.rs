@@ -49,6 +49,7 @@
 
 use ssh::Runner;
 
+use crate::lock::Lock;
 use crate::task::Task;
 
 use std::collections::BTreeMap;
@@ -129,12 +130,19 @@ fn registry() -> io::Result<Registry> {
     serde_json::from_slice(&json).map_err(|e| other(format!("{}: {e}", path.display())))
 }
 
-fn write_registry(registry: &Registry) -> io::Result<()> {
+/// The registry, as `f` changes it, written back, with no other process's change in between: the
+/// only way it's written.
+fn update<T>(f: impl FnOnce(&mut Registry) -> io::Result<T>) -> io::Result<T> {
     let path = registry_path();
     fs::create_dir_all(path.parent().unwrap())?;
-    let staged = path.with_extension("json.tmp");
-    fs::write(&staged, serde_json::to_vec_pretty(registry).unwrap())?;
-    fs::rename(staged, path)
+    let _held = Lock::at(path.with_extension("lock"))
+        .wait("changing the runners")
+        .map_err(other)?;
+    let mut registry = registry()?;
+    let done = f(&mut registry)?;
+    crate::store::write_bytes(&path, &serde_json::to_vec_pretty(&registry).unwrap())
+        .map_err(other)?;
+    Ok(done)
 }
 
 /// Every runner added, by name.
@@ -144,23 +152,24 @@ fn registered() -> io::Result<BTreeMap<String, Entry>> {
 
 /// Marks runner `name` detached, having stopped `detached` (Some), or attached (None).
 fn mark(name: &str, detached: Option<&[String]>) -> io::Result<()> {
-    let mut registry = registry()?;
-    let entry = registry
-        .runners
-        .get_mut(name)
-        .ok_or_else(|| other(format!("no runner named {name}")))?;
-    match detached {
-        Some(stopped) => {
-            entry.rest.insert(
-                "detached".into(),
-                serde_json::json!({"at": now(), "stopped": stopped}),
-            );
+    update(|registry| {
+        let entry = registry
+            .runners
+            .get_mut(name)
+            .ok_or_else(|| other(format!("no runner named {name}")))?;
+        match detached {
+            Some(stopped) => {
+                entry.rest.insert(
+                    "detached".into(),
+                    serde_json::json!({"at": now(), "stopped": stopped}),
+                );
+            }
+            None => {
+                entry.rest.remove("detached");
+            }
         }
-        None => {
-            entry.rest.remove("detached");
-        }
-    }
-    write_registry(&registry)
+        Ok(())
+    })
 }
 
 /// Machines left on runner `name` (`leave`), each a JSON object of what's said of it, by machine.
@@ -205,38 +214,40 @@ fn left_in(name: &str, key: &str) -> io::Result<BTreeMap<String, serde_json::Val
 }
 
 fn leave_in(name: &str, key: &str, item: &str, about: serde_json::Value) -> io::Result<()> {
-    let mut registry = registry()?;
-    let entry = registry
-        .runners
-        .get_mut(name)
-        .ok_or_else(|| other(format!("no runner named {name}")))?;
-    if !entry.detached() {
-        entry.rest.insert(
-            "detached".into(),
-            serde_json::json!({"at": now(), "stopped": []}),
-        );
-    }
-    let left = entry
-        .rest
-        .entry(key)
-        .or_insert_with(|| serde_json::json!({}));
-    if let Some(left) = left.as_object_mut() {
-        left.insert(item.into(), about);
-    }
-    write_registry(&registry)
+    update(|registry| {
+        let entry = registry
+            .runners
+            .get_mut(name)
+            .ok_or_else(|| other(format!("no runner named {name}")))?;
+        if !entry.detached() {
+            entry.rest.insert(
+                "detached".into(),
+                serde_json::json!({"at": now(), "stopped": []}),
+            );
+        }
+        let left = entry
+            .rest
+            .entry(key)
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(left) = left.as_object_mut() {
+            left.insert(item.into(), about);
+        }
+        Ok(())
+    })
 }
 
 fn unleave_in(name: &str, key: &str, item: &str) -> io::Result<()> {
-    let mut registry = registry()?;
-    if let Some(entry) = registry.runners.get_mut(name)
-        && let Some(left) = entry.rest.get_mut(key).and_then(|l| l.as_object_mut())
-    {
-        left.remove(item);
-        if left.is_empty() {
-            entry.rest.remove(key);
+    update(|registry| {
+        if let Some(entry) = registry.runners.get_mut(name)
+            && let Some(left) = entry.rest.get_mut(key).and_then(|l| l.as_object_mut())
+        {
+            left.remove(item);
+            if left.is_empty() {
+                entry.rest.remove(key);
+            }
         }
-    }
-    write_registry(&registry)
+        Ok(())
+    })
 }
 
 /// Now, in seconds, as an entry says when.
@@ -278,10 +289,11 @@ pub fn home(task: &Task, name: &str) -> io::Result<String> {
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    let mut registry = registry()?;
-    if let Some(entry) = registry.runners.get_mut(name) {
-        entry.rest.insert("home".into(), home.clone().into());
-    }
-    write_registry(&registry)?;
+    update(|registry| {
+        if let Some(entry) = registry.runners.get_mut(name) {
+            entry.rest.insert("home".into(), home.clone().into());
+        }
+        Ok(())
+    })?;
     Ok(home)
 }

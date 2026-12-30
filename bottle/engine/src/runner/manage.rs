@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use crate::task::Task;
 
 use super::ssh::Runner;
-use super::{Entry, mark, other, registered, registry, write_registry};
+use super::{Entry, Registry, mark, other, registered, registry, update};
 
 /// Checks a machine, copies bottle-runner there, and adds it as runner `name`.
 pub fn add(task: &Task, name: &str, destination: &str) -> io::Result<()> {
@@ -22,15 +22,14 @@ pub fn add(task: &Task, name: &str, destination: &str) -> io::Result<()> {
             "invalid runner name {name:?}: use letters, digits, '.', '_' or '-', and not local"
         )));
     }
-    let mut registry = registry()?;
-    if let Some(known) = registry.runners.get(name)
-        && known.ssh != destination
-    {
-        return Err(other(format!(
+    let taken = |registry: &Registry| match registry.runners.get(name) {
+        Some(known) if known.ssh != destination => Err(other(format!(
             "runner {name} is already {}; `bottle runner rm {name}` first",
             known.ssh
-        )));
-    }
+        ))),
+        _ => Ok(()),
+    };
+    taken(&registry()?)?;
     let runner = Runner::new(task, name, destination);
     let missing = runner.missing()?;
     if !missing.is_empty() {
@@ -40,14 +39,18 @@ pub fn add(task: &Task, name: &str, destination: &str) -> io::Result<()> {
         )));
     }
     runner.ensure_dist()?;
-    registry
-        .runners
-        .entry(name.to_string())
-        .or_insert_with(|| Entry {
-            ssh: destination.to_string(),
-            rest: Default::default(),
-        });
-    write_registry(&registry)
+    // Asked again: it may have been added meanwhile.
+    update(|registry| {
+        taken(registry)?;
+        registry
+            .runners
+            .entry(name.to_string())
+            .or_insert_with(|| Entry {
+                ssh: destination.to_string(),
+                rest: Default::default(),
+            });
+        Ok(())
+    })
 }
 
 /// A runner added.
@@ -74,11 +77,10 @@ pub fn list() -> io::Result<Vec<Listed>> {
 
 /// Forgets runner `name`. Nothing there is touched, so what's bottle's there is to be deleted first.
 pub fn remove(name: &str) -> io::Result<()> {
-    let mut registry = registry()?;
-    if registry.runners.remove(name).is_none() {
-        return Err(other(format!("no runner named {name}")));
-    }
-    write_registry(&registry)
+    update(|registry| match registry.runners.remove(name) {
+        Some(_) => Ok(()),
+        None => Err(other(format!("no runner named {name}"))),
+    })
 }
 
 /// What a machine is, and what it lacks to be a runner.
