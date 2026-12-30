@@ -210,3 +210,20 @@ fn a_layers_note_from_before_is_what_is_known_of_it() {
         (7, "b", None)
     );
 }
+
+#[test]
+fn a_machine_is_deleted_once_whatever_changes_it_is_done() {
+    create("locked-root", None).unwrap();
+    make("locked", &[("locked-root", "/")]).unwrap();
+    let lock = HOME.join("krun/machines/.locked.lock");
+    let held = fs::File::open(&lock).unwrap();
+    held.lock().unwrap();
+    let deleting = std::thread::spawn(|| bottle_vm::delete_now("locked", false).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!deleting.is_finished());
+    assert!(bottle_vm::is_machine("locked"));
+    drop(held);
+    deleting.join().unwrap();
+    assert!(!bottle_vm::is_machine("locked"));
+    assert!(!lock.exists());
+}

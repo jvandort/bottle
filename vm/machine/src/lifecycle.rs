@@ -1,7 +1,10 @@
 //! A machine: its directory, config and disk, and its VM started (the pid file's lock held) and stopped.
+//! What changes one, starting, stopping, configuring or deleting it, does so with its lock held
+//! (Changing), so two never do at once: a start can't land in a stop, or a delete.
 
 use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 
 use std::path::PathBuf;
@@ -18,6 +21,13 @@ use crate::{Config, STOP_TIMEOUT, machines, other};
 pub(crate) struct Machine {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
+}
+
+/// A machine's lock, held: what it's started, stopped, configured and deleted with. It's on a file
+/// beside the machine's directory, so it's there before the machine is made, and its holder may
+/// delete it as it deletes the machine: whoever was waiting opens it again.
+pub(crate) struct Changing {
+    _file: fs::File,
 }
 
 impl Machine {
@@ -56,10 +66,41 @@ impl Machine {
         self.dir.join("network.json")
     }
 
+    fn lock_path(&self) -> PathBuf {
+        machines().join(format!(".{}.lock", self.name))
+    }
+
+    /// Its lock, waited for.
+    pub(crate) fn change(&self) -> io::Result<Changing> {
+        let path = self.lock_path();
+        fs::create_dir_all(machines())?;
+        loop {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)?;
+            file.lock()?;
+            let held = file.metadata()?;
+            // Deleted while it was waited for, it's no one's: the one at the path is.
+            if fs::metadata(&path)
+                .is_ok_and(|now| (now.dev(), now.ino()) == (held.dev(), held.ino()))
+            {
+                return Ok(Changing { _file: file });
+            }
+        }
+    }
+
+    /// Its lock's file deleted, as it is: for the machine deleted.
+    pub(crate) fn forget_lock(&self, _: Changing) {
+        let _ = fs::remove_file(self.lock_path());
+    }
+
     /// Started, if it's stopped and needs nothing to start: it has a network policy of its own.
     pub(crate) fn up(&self) -> io::Result<()> {
+        let changing = self.change()?;
         if self.exists() && !self.running() && self.network().exists() {
-            self.start(&crate::boot::Net::None)?;
+            self.start(&changing, &crate::boot::Net::None)?;
         }
         Ok(())
     }
@@ -98,8 +139,9 @@ impl Machine {
         let Ok(file) = fs::File::open(self.dir.join("pid")) else {
             return false;
         };
-        // A lock this takes goes as the file closes.
-        let taken = file.try_lock().is_ok();
+        // Shared, so two that ask at once don't each see the other's as the VM's. A lock this takes
+        // goes as the file closes.
+        let taken = file.try_lock_shared().is_ok();
         !taken
     }
 
@@ -116,7 +158,7 @@ impl Machine {
         }
     }
 
-    pub(crate) fn start(&self, net: &crate::boot::Net) -> io::Result<()> {
+    pub(crate) fn start(&self, _: &Changing, net: &crate::boot::Net) -> io::Result<()> {
         self.must_exist()?;
         if self.running() {
             return Err(other(format!("{} is running already", self.name)));
@@ -151,12 +193,19 @@ impl Machine {
             .truncate(false)
             .write(true)
             .open(self.dir.join("pid"))?;
-        match pid_file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(other(format!("{} is running already", self.name)));
+        // What asks whether it runs holds it for a moment, and nothing else starts it meanwhile.
+        let asked = Instant::now();
+        loop {
+            match pid_file.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if asked.elapsed() < Duration::from_secs(1) => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(other(format!("{} is running already", self.name)));
+                }
+                Err(fs::TryLockError::Error(e)) => return Err(e),
             }
-            Err(fs::TryLockError::Error(e)) => return Err(e),
         }
         // Running from here on, to whoever would copy or send its disks: none is.
         for disk in config.disks.values() {
@@ -282,7 +331,7 @@ impl Machine {
         )
     }
 
-    pub(crate) fn stop(&self) -> io::Result<()> {
+    pub(crate) fn stop(&self, changing: &Changing) -> io::Result<()> {
         self.must_exist()?;
         let Some(pid) = self.pid().filter(|_| self.running()) else {
             let _ = fs::remove_file(self.dir.join("pid"));
@@ -290,7 +339,7 @@ impl Machine {
         };
         let asked = bottle_agent_client::stop(&self.socket());
         if !self.ends(STOP_TIMEOUT) {
-            self.kill(pid);
+            self.kill(changing, pid);
         }
         let _ = fs::remove_file(self.dir.join("pid"));
         let _ = fs::remove_file(self.socket());
@@ -310,7 +359,7 @@ impl Machine {
     }
 
     /// Its VM's process, `pid`, killed, if it's still its (running says so), and waited for.
-    pub(crate) fn kill(&self, pid: i32) {
+    pub(crate) fn kill(&self, _: &Changing, pid: i32) {
         use rustix::process::{Pid, Signal, kill_process};
         if let Some(pid) = Pid::from_raw(pid)
             && self.running()

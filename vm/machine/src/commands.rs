@@ -86,6 +86,7 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
         }
         config.mounts.push((source, mount.target));
     }
+    let _changing = machine.change()?;
     // No other machine is made, or disk deleted, while this one's disks are looked at.
     let store = crate::disk_store().lock()?;
     if machine.exists() {
@@ -138,10 +139,14 @@ pub fn make(name: &str, new: New) -> io::Result<()> {
 /// Starts machine `name`. If it has no network of its own, every connection is allowed if `direct`,
 /// else none.
 pub fn start(name: &str, direct: bool) -> io::Result<()> {
-    Machine::new(name)?.start(match direct {
-        true => &crate::boot::Net::Direct,
-        false => &crate::boot::Net::None,
-    })
+    let machine = Machine::new(name)?;
+    machine.start(
+        &machine.change()?,
+        match direct {
+            true => &crate::boot::Net::Direct,
+            false => &crate::boot::Net::None,
+        },
+    )
 }
 
 /// Starts machine `name` if it's stopped and has a network policy of its own, so needs nothing said
@@ -152,7 +157,8 @@ pub fn up(name: &str) -> io::Result<()> {
 
 /// Stops machine `name`, if it runs. Its disks are kept.
 pub fn stop(name: &str) -> io::Result<()> {
-    Machine::new(name)?.stop()
+    let machine = Machine::new(name)?;
+    machine.stop(&machine.change()?)
 }
 
 /// Where machine `name` is. None if there's no such machine.
@@ -231,11 +237,12 @@ pub fn is_running(name: &str) -> bool {
 /// made them to delete.
 pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
     let machine = Machine::new(name)?;
+    let changing = machine.change()?;
     machine.must_exist()?;
     if !kill {
-        machine.stop()?;
+        machine.stop(&changing)?;
     } else if let Some(pid) = machine.pid() {
-        machine.kill(pid);
+        machine.kill(&changing, pid);
     }
     let _ = fs::remove_file(machine.socket());
     // Its config first: once that's gone, it's no machine. Its disks stay.
@@ -243,6 +250,7 @@ pub fn delete_now(name: &str, kill: bool) -> io::Result<()> {
     fs::remove_file(machine.dir.join("config.json"))?;
     drop(held);
     fs::remove_dir_all(&machine.dir)?;
+    machine.forget_lock(changing);
     // Its caching CA too (see bottle-net's ca): another machine of its name gets a new one.
     bottle_net::ca::forget(&machine.name)
 }
@@ -275,6 +283,7 @@ pub struct Changes {
 /// Makes `changes` to machine `name`, stopped.
 pub fn configure(name: &str, changes: Changes) -> io::Result<()> {
     let machine = Machine::new(name)?;
+    let _changing = machine.change()?;
     machine.must_exist()?;
     if machine.running() {
         return Err(other(format!("{name} is running: stop it first")));
