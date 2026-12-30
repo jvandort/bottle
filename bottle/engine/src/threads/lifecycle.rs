@@ -218,8 +218,7 @@ pub(super) fn make_bottle(
             spec: &labelled,
             mounts: &repos_,
             restored,
-            context: &(advice(&thread.name, &zone.name, &checkouts, &told)
-                + &crate::advice::disks(&spec)),
+            context: &advice(&thread.name, &zone.name, &checkouts, &told),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
             disks: &placed,

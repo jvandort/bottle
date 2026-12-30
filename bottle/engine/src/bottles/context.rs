@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::control::{HEADS, Remote, UPSTREAM};
-use crate::{auth, features, specs};
+use crate::{advice, auth, features, specs};
 
 use super::{Bottle, Mount, USER};
 
@@ -91,11 +91,13 @@ and you can answer any that messages you."
         );
     }
     let text = lines.join("\n") + "\n";
-    Ok(if bottle.context.is_empty() {
+    let text = if bottle.context.is_empty() {
         text
     } else {
         format!("{text}\n{}", bottle.context)
-    })
+    };
+    // By the spec it was made with, so whatever context it's given since, its disks are said.
+    Ok(text + &advice::disks(&bottle.spec))
 }
 
 /// The bottle's repos, each a line, then their remotes, each said once, with the repos that have it

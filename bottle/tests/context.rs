@@ -8,7 +8,7 @@ mod harness;
 use std::fs;
 use std::path::Path;
 
-use harness::Bottle;
+use harness::{Bottle, Runner};
 
 /// The ~/BOTTLE.md in `machine`, a stand-in's directory for one, is what the fixture `name` says, with
 /// what's this run's own said as if it were always the same.
@@ -40,12 +40,10 @@ fn is_as_kept(f: &Bottle, machine: &Path, name: &str) {
     );
 }
 
-#[test]
-fn an_agent_is_told_this() {
-    let mut f = Bottle::new();
+/// Runner desktop, and settings with some of everything but another repo.
+fn configured(f: &mut Bottle) -> Runner {
     f.set("FAKE_CLI_MEMORY", "131072");
     let desktop = f.add_runner("desktop");
-    let tool = f.make_repo("tool");
     f.ok(&[
         "configure",
         "--feature",
@@ -60,8 +58,6 @@ fn an_agent_is_told_this() {
         "list-bottles",
         "--permission",
         "message-any",
-        "--git",
-        tool.to_str().unwrap(),
     ]);
     f.ok(&[
         "sidecar",
@@ -73,6 +69,15 @@ fn an_agent_is_told_this() {
         "--memory",
         "16G",
     ]);
+    desktop
+}
+
+#[test]
+fn an_agent_is_told_this() {
+    let mut f = Bottle::new();
+    let desktop = configured(&mut f);
+    let tool = f.make_repo("tool");
+    f.ok(&["configure", "--git", tool.to_str().unwrap()]);
     f.ok(&["new", "fix-it"]);
     // Its next bottle is made with its sidecar.
     f.ok(&["pause", "fix-it"]);
@@ -82,4 +87,22 @@ fn an_agent_is_told_this() {
     let sidecar = f.bottle_name("fix-it") + "-sidecar";
     let there = desktop.home.join(".standin/machines").join(sidecar);
     is_as_kept(&f, &there, "BOTTLE-sidecar.md");
+}
+
+/// A bottle given its sidecar as it runs is told the same, and one given another repo is still told
+/// of its disks.
+#[test]
+fn an_agent_is_told_the_same_of_what_its_given_as_it_runs() {
+    let mut f = Bottle::new();
+    configured(&mut f);
+    let tool = f.make_repo("tool");
+    f.ok(&["configure", "--git", tool.to_str().unwrap()]);
+    f.ok(&["new", "fix-it"]);
+    f.ok(&["sidecar", "add", "fix-it"]);
+    is_as_kept(&f, &f.there("fix-it"), "BOTTLE.md");
+    let more = f.make_repo("more");
+    f.ok(&["configure", "fix-it", "--git", more.to_str().unwrap()]);
+    let told = fs::read_to_string(f.there("fix-it").join("home/BOTTLE.md")).unwrap();
+    assert!(told.contains("/workspace/more"), "{told}");
+    assert!(told.contains("\n## Disks\n"), "{told}");
 }

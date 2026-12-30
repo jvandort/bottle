@@ -46,7 +46,7 @@ pub(super) fn make_sidecar(
         spec: &spec,
         mounts: repos_,
         restored: &[],
-        context: &(sidecar_itself(&thread.name, &zone.name) + &crate::advice::disks(&spec)),
+        context: &sidecar_itself(&thread.name, &zone.name),
         runner: Some(&runner),
         sidecar: None,
         disks: &disks,
