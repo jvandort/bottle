@@ -107,7 +107,11 @@ pub struct Start {
 /// origin's default branch; without one, whatever the checkout has checked out.
 pub fn default_start(repo: &Repo) -> Result<Start, String> {
     if !has_ref(repo, "HEAD") {
-        return Err(format!("{} has no commits", repo.name));
+        return Err(format!(
+            "{} is a git repo that has no commits, so a bottle has nothing to check out. Commit \
+             something first, or, if it's not meant to be a repo, remove its .git",
+            repo.path.display()
+        ));
     }
     for r in ["refs/remotes/origin/HEAD", "HEAD"] {
         let Ok(branch) = bottle_git(&["symbolic-ref", "--quiet", "--short", r], Some(&repo.path))
@@ -281,8 +285,11 @@ mod tests {
         let empty = tmp.path().join("empty");
         g(&["init", "-q", empty.to_str().unwrap()]);
         assert_eq!(
-            default_start(&Repo::new("empty", &empty)).unwrap_err(),
-            "empty has no commits"
+            default_start(&Repo::new("empty", &empty))
+                .unwrap_err()
+                .split(',')
+                .next(),
+            Some(format!("{} is a git repo that has no commits", empty.display()).as_str())
         );
     }
 

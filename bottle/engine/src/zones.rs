@@ -528,7 +528,8 @@ fn of_repo(toplevel: &Path) -> Result<Zone, String> {
 }
 
 /// Make the directory `dir` a zone, called `name`, else as a repo there or the directory is. It's of
-/// the repo if `dir` is one's root, and refused within one, where no command would find it.
+/// the repo if `dir` is one's root, and refused if that has no commits, or within one, where no command
+/// would find it.
 pub fn init(dir: &Path, name: Option<&str>) -> Result<Zone, String> {
     let path = (dir.canonicalize()).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !path.is_dir() {
@@ -548,6 +549,10 @@ pub fn init(dir: &Path, name: Option<&str>) -> Result<Zone, String> {
             path.display(),
             zone.name
         ));
+    }
+    // No thread of it could start, and it's likely one by accident.
+    if toplevel.is_some() {
+        repos::default_start(&Repo::new("", &path))?;
     }
     let name = match name {
         None => repos::fresh_name(&path),

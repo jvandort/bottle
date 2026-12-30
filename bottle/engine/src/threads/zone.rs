@@ -1,7 +1,9 @@
 //! Removing a zone, which only one with nothing in it can be.
 
 use std::fs;
+use std::path::Path;
 
+use crate::lock::{Held, Lock};
 use crate::notes;
 use crate::zones::{self, Zone};
 
@@ -16,6 +18,7 @@ pub fn remove_zone(zone: &Zone) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     let _held = zone.lock()?;
     let (mut threads, mut others) = (Vec::new(), Vec::new());
+    let mut left = Vec::new();
     for entry in fs::read_dir(&dir).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -29,7 +32,10 @@ pub fn remove_zone(zone: &Zone) -> Result<(), String> {
         } else if super::recorded(zone, &name).is_some() {
             threads.push(name);
         } else {
-            others.push(entry.path().display().to_string());
+            match never_made(&entry.path())? {
+                Some(held) => left.push((entry.path(), held)),
+                None => others.push(entry.path().display().to_string()),
+            }
         }
     }
     threads.sort();
@@ -45,6 +51,9 @@ pub fn remove_zone(zone: &Zone) -> Result<(), String> {
             others.join("; ")
         ));
     }
+    for (thread, _held) in &left {
+        fs::remove_dir_all(thread).map_err(failed)?;
+    }
     let store = dir.join(notes::REPO_STORE);
     if store.exists() {
         fs::remove_dir_all(&store).map_err(failed)?;
@@ -59,4 +68,25 @@ pub fn remove_zone(zone: &Zone) -> Result<(), String> {
     fs::remove_dir(&dir).map_err(failed)?;
     crate::log::log!("threads", "{}: no longer a zone", zone.path.display());
     Ok(())
+}
+
+/// The lock of the thread whose directory `dir` is, if all that's there is what a start that failed
+/// leaves of one never made: its lock, and notes with nothing in them. None if there's anything else,
+/// or it's being made now.
+fn never_made(dir: &Path) -> Result<Option<Held>, String> {
+    let lock = dir.join(super::lock::FILE);
+    if !lock.is_file() {
+        return Ok(None);
+    }
+    let Some(held) = Lock::at(&lock).try_take("removed")? else {
+        return Ok(None);
+    };
+    let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        if path != lock && !(path == dir.join("notes") && notes::is_empty(&path)) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(held))
 }

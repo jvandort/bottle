@@ -5,7 +5,7 @@ mod harness;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use harness::{Bottle, Repo, read_json};
+use harness::{Bottle, Repo, git_in, read_json};
 use serde_json::json;
 
 /// A bottle whose directory `work` is a zone, with repo `work/app` in it.
@@ -193,4 +193,40 @@ fn a_zone_is_removed_by_its_name_key_or_whole_path_and_no_other() {
     f.ok_in(&f.tmp, &["zone", "rm", app.to_str().unwrap()]);
     f.ok_in(&app, &["zone", "rm", "work"]);
     assert_eq!(f.ok(&["zone", "ls"]).lines().count(), 1);
+}
+
+/// As a home directory is that `git init` was once run in by accident.
+#[test]
+fn a_repo_with_no_commits_is_said_to_be_one_and_nothing_is_made_of_it() {
+    let f = Bottle::new();
+    let me = f.tmp.join("me");
+    fs::create_dir(&me).unwrap();
+    git_in(&me, &["init", "-q"]);
+    for args in [&["zone", "init"][..], &["new", "broker"]] {
+        let said = refused(&f, &me, args);
+        assert!(said.contains("is a git repo that has no commits"), "{said}");
+    }
+    assert!(!kept(&f, "me", &me).exists());
+    fs::remove_dir_all(me.join(".git")).unwrap();
+    f.ok_in(&me, &["zone", "init"]);
+    f.ok_in(&me, &["new", "broker"]);
+}
+
+#[test]
+fn a_zone_goes_with_what_a_failed_start_left_but_not_with_notes_in_it() {
+    let (f, work, _) = work();
+    // As a thread that was never made leaves: its lock and its notes, with no record.
+    f.ok_in(&work, &["new", "one"]);
+    let one = kept(&f, "work", &work).join("one");
+    let left = f.tmp.join("left");
+    fs::create_dir(&left).unwrap();
+    fs::rename(one.join("notes"), left.join("notes")).unwrap();
+    f.ok_in(&work, &["delete", "one", "--yes"]);
+    fs::rename(&left, &one).unwrap();
+    fs::write(one.join("lock"), "").unwrap();
+    fs::write(one.join("notes/lesson.md"), "learnt").unwrap();
+    assert!(refused(&f, &work, &["zone", "rm", "work"]).contains("/one"));
+    fs::remove_file(one.join("notes/lesson.md")).unwrap();
+    f.ok_in(&work, &["zone", "rm", "work"]);
+    assert!(!one.exists());
 }

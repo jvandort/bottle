@@ -72,6 +72,10 @@ pub fn create(
             notes::REPO_STORE
         ));
     }
+    // Before anything's made of the thread.
+    if let Some(repo) = zone.repo().filter(|_| base.is_none()) {
+        crate::repos::default_start(&repo)?;
+    }
     let held = &lock::claim(engine.task(), zone, name)?;
     if let Some(taken) = taken(zone, name) {
         return Err(if exists(zone, name) {
