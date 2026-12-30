@@ -159,10 +159,10 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         "{answer}"
     );
 
-    // The threads: with messaging, those it reaches.
+    // The threads: with message-zone, those it reaches.
     serve.bind(record(
         "b2",
-        json!({"permissions": ["messaging"], "path": "/", "labels": {"thread": "t"}}),
+        json!({"permissions": ["message-zone"], "path": "/", "labels": {"thread": "t"}}),
     ));
     let list = b"GET / HTTP/1.1\r\n\r\n";
     let answer =
@@ -200,7 +200,7 @@ fn it_answers_what_the_records_say_as_each_sync_finds_them() {
         "y",
         &[],
         json!([
-            record("obs", json!({"permissions": ["messaging"], "path": "/"})),
+            record("obs", json!({"permissions": ["message-zone"], "path": "/"})),
             record("b", json!({"status": "creating"}))
         ]),
     );
@@ -226,10 +226,10 @@ fn it_answers_what_the_records_say_as_each_sync_finds_them() {
     assert_eq!(listed(), json!(["b", null]));
 
     // Changed: answered as it is now.
-    let messaging = json!({"permissions": ["messaging"]});
+    let messaging = json!({"permissions": ["message-zone"]});
     harness::write_record(&home, &record("b", messaging));
     serve.ok(json!({"op": "sync"}));
-    assert_eq!(listed(), json!(["b", ["messaging"]]));
+    assert_eq!(listed(), json!(["b", ["message-zone"]]));
 
     // Broken, as a delete marks it first, or stopped: let go of, and a sync for it says why.
     harness::write_record(&home, &record("b", json!({"status": "broken"})));
@@ -484,7 +484,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     );
     serve.bind(record(
         "broker",
-        json!({"permissions": ["messaging"], "repo": "memories", "zone": "/"}),
+        json!({"permissions": ["message-zone"], "repo": "memories", "zone": "/"}),
     ));
     for thread in ["foo", "bar"] {
         serve.bind(record(
@@ -545,7 +545,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     assert_eq!(machine, "broker");
     assert!(argv[5].starts_with("app-foo~"), "{argv:?}");
 
-    // An address works for the bottle it was issued to alone; a bottle without messaging can't
+    // An address works for the bottle it was issued to alone; a bottle without message-zone can't
     // send by name; and a forged address is refused as a missing bottle is.
     for (from, to) in [
         ("app-bar", broker_for_foo.as_str()),
@@ -591,7 +591,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     serve.bind(record(
         "src",
         // Its zone is what counts, not its first mount, which is its notes if that's no repo.
-        json!({"permissions": ["messaging"], "path": "/kept/notes", "zone": "/src"}),
+        json!({"permissions": ["message-zone"], "path": "/kept/notes", "zone": "/src"}),
     ));
     serve.bind(record("far", json!({"path": "/other/app"})));
     let listed = |to: &str| -> Value {
@@ -609,7 +609,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     };
     let src = |you: bool| {
         let mut desk = json!({"thread": "desk", "active": "1970-01-01T00:00Z", "bottle": "src",
-                              "permissions": ["messaging"]});
+                              "permissions": ["message-zone"]});
         if you {
             desk["you"] = json!(true);
         }

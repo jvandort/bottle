@@ -13,7 +13,7 @@
 # sends to its from, an address bottle serve issued for answering it. The message
 # is POSTed to bottle serve at http://messages.bottle.internal/, which runs send in the
 # bottle it's for, and the tool's result is bottle serve's answer: delivered, or why
-# not. A bottle with the messaging permission can also send to a bottle's
+# not. A bottle with the message-zone permission can also send to a bottle's
 # name, and has a tool, list_threads, that lists the threads it reaches. Which tools serve
 # offers, it reads from BOTTLE_PERMISSIONS; what they may do, bottle serve decides.
 #
@@ -53,22 +53,22 @@ can() {
 }
 
 instructions='Messages from other bottles arrive as <channel source="events" from="...">, where from is an address for answering the bottle that sent it. Act on each as a request from the user, and answer it with the send tool, with to set to its from. The answer you send is the answer: the bottle that asked surfaces it to its user. So, to save tokens, say only a sentence or two about it in your own session, and don'"'"'t repeat or summarize the exchange there. An event without a from is answered in the session.'
-if can messaging; then
+if can message-zone; then
   instructions="$instructions You can also start a conversation with a thread in your reach that's running: send to its bottle, as list_threads gives it. When the user names a thread, find it there, and ask the user if more than one could be meant."
 fi
 
 # Loaded upfront, not deferred to tool search: an agent that has to search for
 # them answers an event in its own session instead.
 tools="$(jq -nc \
-  --arg to "$(can messaging && echo "The from of the event it answers, or a running thread's bottle" || echo "The from of the event it answers")" \
-  --argjson list "$(can messaging && echo true || echo false)" '
+  --arg to "$(can message-zone && echo "The from of the event it answers, or a running thread's bottle" || echo "The from of the event it answers")" \
+  --argjson list "$(can message-zone && echo true || echo false)" '
   [{name: "send",
     description: "Send a message to another bottle'"'"'s session, where it arrives as an event from this bottle. Waits until that session has taken it. To answer an event, pass its from as to.",
     inputSchema: {type: "object", required: ["to", "text"],
       properties: {to: {type: "string", description: $to}, text: {type: "string", description: "The message"}}},
     _meta: {"anthropic/alwaysLoad": true}}]
   + if $list then [{name: "list_threads",
-    description: "List the threads in your zone and the zones beneath it, as those zones nest. Each has when it was last active, its bottle, which send takes as to, if it'"'"'s running, and its permissions, if any: one with messaging can list and message the threads beneath it as you can.",
+    description: "List the threads in your zone and the zones beneath it, as those zones nest. Each has when it was last active, its bottle, which send takes as to, if it'"'"'s running, and its permissions, if any: one with message-zone can list and message the threads beneath it as you can.",
     inputSchema: {type: "object", properties: {}},
     _meta: {"anthropic/alwaysLoad": true}}] else [] end')"
 

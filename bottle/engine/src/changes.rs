@@ -307,21 +307,21 @@ mod tests {
     #[test]
     fn permissions_are_given_and_taken_away() {
         let given = Changes {
-            permissions: strings(&["messaging", "another"]),
+            permissions: strings(&["message-zone", "another"]),
             ..Changes::default()
         };
-        let both = strings(&["another", "messaging"]);
+        let both = strings(&["another", "message-zone"]);
         let with = given.to_spec(&spec()).unwrap();
         assert_eq!(with.permissions, both);
         assert_eq!(given.to_spec(&with).unwrap(), with);
         let taken = Changes {
-            no_permissions: strings(&["messaging"]),
+            no_permissions: strings(&["message-zone"]),
             ..Changes::default()
         };
         assert_eq!(taken.to_spec(&with).unwrap().permissions, ["another"]);
         assert_eq!(
             taken.to_spec(&spec()).unwrap_err(),
-            "there's no permission messaging to take away (permissions: none)"
+            "there's no permission message-zone to take away (permissions: none)"
         );
         // A thread has the repo's and its own, and can lose only its own.
         let own = given.to_settings(&Settings::default(), "thread t").unwrap();
@@ -331,7 +331,7 @@ mod tests {
             taken
                 .to_settings(&Settings::default(), "thread t")
                 .unwrap_err(),
-            "thread t isn't given permission messaging (its own: none); one the repo gives can't be taken away"
+            "thread t isn't given permission message-zone (its own: none); one the repo gives can't be taken away"
         );
         assert_eq!(Takes::of(&Settings::default(), &own), Takes::REMAKE);
     }
@@ -344,13 +344,13 @@ mod tests {
             runner: Some("box".into()),
             nested: Some(true),
             disks: disks(&[("/", "100G")]),
-            permissions: strings(&["messaging"]),
+            permissions: strings(&["message-zone"]),
         };
         assert_eq!(Changes::default().to_settings(&own, "t").unwrap(), own);
         let without = Changes {
             no_features: strings(&["jvm"]),
             no_disks: strings(&["/"]),
-            no_permissions: strings(&["messaging"]),
+            no_permissions: strings(&["message-zone"]),
             memory: Set::Unset,
             nested: Set::Unset,
             runner: Set::Unset,

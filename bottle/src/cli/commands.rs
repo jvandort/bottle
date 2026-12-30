@@ -371,7 +371,7 @@ pub(super) fn command() -> Command {
                      keep it, so it can't be taken from a thread (the repo only; repeatable)",
                 ))
                 .arg(Arg::new("permission").long("permission").value_name("PERMISSION").action(ArgAction::Append).help(
-                    "let the agent do more: messaging, to list the threads in this zone and those beneath it, and \
+                    "let the agent do more: message-zone, to list the threads in this zone and those beneath it, and \
                      message the running ones (repeatable)",
                 ))
                 .arg(Arg::new("no-permission").long("no-permission").value_name("PERMISSION").action(ArgAction::Append).help(

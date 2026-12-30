@@ -21,7 +21,7 @@
 //! say which thread it's for), shown with its machine (`bottle vm ls`):
 //!
 //! ```json
-//! {"features": ["claude"], "memory": "4G", "permissions": ["messaging"], "labels": {"thread": "fix-it"}}
+//! {"features": ["claude"], "memory": "4G", "permissions": ["message-zone"], "labels": {"thread": "fix-it"}}
 //! ```
 //!
 //! Whoever creates a bottle owns its spec (bottle: a repo's, a sidecar's), and canonical checks it
@@ -95,7 +95,7 @@ pub fn permissions_of(written: Vec<String>) -> Vec<String> {
         .into_iter()
         .filter(|p| p != "list-bottles")
         .map(|p| match p.as_str() {
-            "message-any" => "messaging".into(),
+            "message-any" => "message-zone".into(),
             _ => p,
         })
         .collect();
@@ -165,7 +165,7 @@ const OLD_KEYS: [&str; 1] = ["disk"];
 /// What a bottle may be allowed beyond answering messages (peers.rs), and what its agent
 /// is told it can do with each (bottles' context).
 pub const PERMISSIONS: [(&str, &str); 1] = [(
-    "messaging",
+    "message-zone",
     "You can list the threads in your reach, with the `list_threads` tool, and start
   a conversation with one that's running, with the `send` tool. The agent there
   acts on your message as a request from the user, so send work only when the user
@@ -291,7 +291,7 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
             .collect::<Vec<_>>(),
         Some(_) => {
             return Err(format!(
-                r#"permissions is a list of permissions, e.g. ["messaging"]; the permissions are: {}"#,
+                r#"permissions is a list of permissions, e.g. ["message-zone"]; the permissions are: {}"#,
                 permission_names()
             ));
         }
@@ -578,12 +578,12 @@ mod tests {
             (json!({"memory": 8}), "memory is a string"),
             (json!({"memory": "lots"}), "invalid memory"),
             (
-                json!({"memory": "2G", "permissions": "messaging"}),
+                json!({"memory": "2G", "permissions": "message-zone"}),
                 "permissions is a list",
             ),
             (
                 json!({"memory": "2G", "permissions": ["root"]}),
-                "unknown permission root; the permissions are: messaging",
+                "unknown permission root; the permissions are: message-zone",
             ),
             (
                 json!({"memory": "2G", "labels": ["thread"]}),
@@ -679,16 +679,16 @@ mod tests {
     fn permissions_from_before_they_were_one_are_read_as_what_they_let_it_do() {
         let of =
             |written: Value| Spec::of(json!({"memory": "2G", "permissions": written})).permissions;
-        assert_eq!(of(json!(["list-bottles", "message-any"])), ["messaging"]);
-        assert_eq!(of(json!(["message-any", "messaging"])), ["messaging"]);
+        assert_eq!(of(json!(["list-bottles", "message-any"])), ["message-zone"]);
+        assert_eq!(of(json!(["message-any", "message-zone"])), ["message-zone"]);
         assert!(of(json!(["list-bottles"])).is_empty());
     }
 
     #[test]
     fn permissions_are_sorted_once_each_and_left_out_when_none() {
-        let spec =
-            canon(json!({"memory": "2G", "permissions": ["messaging", "messaging"]})).unwrap();
-        assert_eq!(spec["permissions"], json!(["messaging"]));
+        let spec = canon(json!({"memory": "2G", "permissions": ["message-zone", "message-zone"]}))
+            .unwrap();
+        assert_eq!(spec["permissions"], json!(["message-zone"]));
         assert!(
             canon(json!({"memory": "2G", "permissions": []}))
                 .unwrap()

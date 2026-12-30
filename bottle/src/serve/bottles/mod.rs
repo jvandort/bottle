@@ -1,4 +1,4 @@
-//! The bottles service: for a bottle with the messaging permission, `GET http://bottle.internal/`, the
+//! The bottles service: for a bottle with the message-zone permission, `GET http://bottle.internal/`, the
 //! threads it reaches, in their zones (threads::within); and for any, `POST
 //! http://bottle.internal/activity`, its agent at work (activity.rs), whatever the body says, and
 //! `POST http://bottle.internal/typing`, someone typing at its Claude, which counts only while a
@@ -83,7 +83,7 @@ impl Bottles {
                 &mut writer,
                 403,
                 "Forbidden",
-                b"listing threads needs the messaging permission\n",
+                b"listing threads needs the message-zone permission\n",
                 "text/plain",
             );
             return Flow::new("bottles", "refused");

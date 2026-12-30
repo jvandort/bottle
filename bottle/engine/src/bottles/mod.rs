@@ -113,8 +113,8 @@ mod tests {
                 ("BOTTLE_MIRROR_ENV".into(), "BOTTLE_WORKDIR".into())
             ])
         );
-        let env = machine_env(&["tools".into()], &["messaging".into()], "/w").unwrap();
-        assert_eq!(env["BOTTLE_PERMISSIONS"], "messaging");
+        let env = machine_env(&["tools".into()], &["message-zone".into()], "/w").unwrap();
+        assert_eq!(env["BOTTLE_PERMISSIONS"], "message-zone");
         assert_eq!(
             env["BOTTLE_MIRROR_ENV"],
             "BOTTLE_PERMISSIONS BOTTLE_WORKDIR"
@@ -155,7 +155,7 @@ mod tests {
         );
         assert!(text.contains("\n### Feature 'tools'\n\n"));
         assert!(!context_of(&bottle(&[], json!({}))).contains("## Features"));
-        let text = context_of(&bottle(&[], json!({"permissions": ["messaging"]})));
+        let text = context_of(&bottle(&[], json!({"permissions": ["message-zone"]})));
         assert!(
             text.contains("## Permissions")
                 && text.contains(specs::PERMISSIONS[0].1)

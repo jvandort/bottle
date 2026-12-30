@@ -17,7 +17,7 @@ use bottle_formats::policy::{Cached, Policy, Route};
 /// for (HTTP's Host), is a name's, whatever the address. Names under .internal, which ICANN keeps for
 /// private use: none is ever anyone's.
 pub const HOST_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
-/// The threads a bottle reaches, for one with messaging: `GET http://bottle.internal/`.
+/// The threads a bottle reaches, for one with message-zone: `GET http://bottle.internal/`.
 pub const BOTTLES_HOST: &str = "bottle.internal";
 /// A bottle's repos' remotes: http://git.bottle.internal/<mount>/<remote>.
 pub const GIT_HOST: &str = "git.bottle.internal";
@@ -42,7 +42,7 @@ pub enum Service {
     Git,
     /// Messages to other bottles.
     Messages,
-    /// The threads it reaches, for one with messaging.
+    /// The threads it reaches, for one with message-zone.
     Bottles,
     /// ssh to the bottles it may reach.
     Ssh,

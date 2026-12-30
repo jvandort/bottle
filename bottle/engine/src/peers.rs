@@ -2,7 +2,7 @@
 //! the threads there are (threads). bottle serve carries what a bottle asks here, and says which bottles
 //! there are (Bound).
 //!
-//! A message is sent to a bottle's name, for one with the messaging permission, or to an address
+//! A message is sent to a bottle's name, for one with the message-zone permission, or to an address
 //! (addresses.rs), for whoever it was issued to. It's delivered by `bottle-event send` in the
 //! recipient (the claude feature's channel), which queues it and waits until its session takes it, or
 //! says none did in time. The recipient has the sender's address with it, to answer by.
@@ -233,7 +233,7 @@ fn reaches(bottle: &Bind, there: &Bind) -> bool {
 
 /// Whether `bottle` may message those it reaches by name, and be told of them (threads).
 fn may_message(bottle: &Bind) -> bool {
-    bottle.permissions.iter().any(|p| p == "messaging")
+    bottle.permissions.iter().any(|p| p == "message-zone")
 }
 
 /// The threads `bottle` reaches, in their zones, its own thread among them; None if it isn't let
@@ -320,7 +320,7 @@ mod tests {
         let these = These(vec![Arc::new(bottle("app-bar"))]);
         let refused = send(&unwatched(), &these, &foo, "app-bar", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
-        foo.permissions = vec!["messaging".into()];
+        foo.permissions = vec!["message-zone".into()];
         let refused = send(&unwatched(), &these, &foo, "app-gone", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
         let refused = send(&unwatched(), &these, &foo, "app-foo", "hello").unwrap_err();
@@ -332,7 +332,7 @@ mod tests {
         let _home = crate::tempdir::isolated();
         let at = |name: &str, path: Option<&str>| Bind {
             path: path.map(Into::into),
-            permissions: vec!["messaging".into()],
+            permissions: vec!["message-zone".into()],
             ..bottle(name)
         };
         let all = [

@@ -905,7 +905,7 @@ mod tests {
             spec[key] = value;
             Spec::of(spec)
         };
-        let permitted = with("permissions", json!(["messaging"]));
+        let permitted = with("permissions", json!(["message-zone"]));
         assert!(check_zone_spec(permitted.clone(), Which::Own).is_ok());
         assert!(
             check_zone_spec(permitted, Which::Sidecar)
