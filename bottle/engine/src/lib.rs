@@ -27,6 +27,7 @@ mod git_hooks;
 pub mod idle;
 mod images;
 pub mod lanes;
+pub mod lock;
 pub mod log;
 pub mod machines;
 pub mod migrate;
