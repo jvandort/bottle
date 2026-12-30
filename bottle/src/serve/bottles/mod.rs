@@ -1,9 +1,11 @@
 //! The bottles service: for a bottle with the message-zone permission, `GET http://bottle.internal/`, the
-//! threads it reaches, in their zones (threads::within); and for any, `POST
+//! threads it reaches, in their zones (threads::within); and for any, `GET
+//! http://bottle.internal/thread`, its own as others are told of it, `POST
 //! http://bottle.internal/activity`, its agent at work (activity.rs), whatever the body says, and
 //! `POST http://bottle.internal/typing`, someone typing at its Claude, which counts only while a
 //! snapshot is due (activity::typing). `POST http://bottle.internal/claims` with `{"link": ...}` has
 //! its thread claim that (threads::claim), and DELETE no longer, each answered with what it claims.
+//! `PUT http://bottle.internal/goal` with `{"goal": ...}` says what its thread is for (threads::set_goal).
 
 use std::os::unix::net::UnixStream;
 
@@ -25,6 +27,9 @@ impl Service for Bottles {
         let path = head.path_and_query().0;
         if path == "/claims" && ["POST", "DELETE"].contains(&head.method.as_str()) {
             return claims(caller, head.method == "POST", &body, &mut writer);
+        }
+        if path == "/goal" && head.method == "PUT" {
+            return goal(caller, &body, &mut writer);
         }
         self.answer(caller, &head, path, &mut writer)
     }
@@ -75,12 +80,16 @@ impl Bottles {
                 }
             };
         }
+        if head.method == "GET" && path == "/thread" {
+            let thread = bottle_engine::peers::thread(caller.bound, &caller.bottle.bind);
+            return json(thread, "thread", writer);
+        }
         if head.method != "GET" || path != "/" {
             http::respond(
                 &mut writer,
                 405,
                 "Method Not Allowed",
-                b"GET / for the threads you reach, POST /activity or /typing, or POST or DELETE /claims\n",
+                b"GET / for the threads you reach, GET /thread for your own, POST /activity or /typing, POST or DELETE /claims, or PUT /goal\n",
                 "text/plain",
             );
             return Flow::new("bottles", "bad-request");
@@ -95,49 +104,68 @@ impl Bottles {
             );
             return Flow::new("bottles", "refused");
         };
-        let threads = match threads {
-            Ok(threads) => serde_json::to_string(&threads).expect("threads are JSON"),
-            Err(e) => {
-                http::respond(
-                    &mut writer,
-                    500,
-                    "Internal Server Error",
-                    format!("{e}\n").as_bytes(),
-                    "text/plain",
-                );
-                return Flow::new("bottles", "threads-failed");
-            }
-        };
-        http::respond(
-            &mut writer,
-            200,
-            "OK",
-            format!("{threads}\n").as_bytes(),
-            "application/json",
-        );
-        Flow::new("bottles", "threads")
+        json(threads, "threads", writer)
     }
+}
+
+/// Answers with `what`, as JSON: its outcome `outcome`, if there's no error.
+fn json(
+    what: Result<impl serde::Serialize, String>,
+    outcome: &'static str,
+    writer: &mut UnixStream,
+) -> Flow {
+    let what = what.map(|w| serde_json::to_string(&w).expect("it's JSON"));
+    answered(
+        what.map_err(Refused::Failed),
+        [outcome, outcome, "threads-failed"],
+        writer,
+    )
 }
 
 /// Claims what `body` links to for the caller's thread, or no longer does.
 fn claims(caller: &Caller, claim: bool, body: &[u8], writer: &mut UnixStream) -> Flow {
     let bottle = &caller.bottle.bind.bottle;
-    let link = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|b| b["link"].as_str().map(String::from));
-    let claimed = match link {
+    let claimed = match said(body, "link") {
         None => Err(Refused::Asked(r#"it takes {"link": "https://..."}"#.into())),
         Some(link) if claim => threads::claim(bottle, &link),
         Some(link) => threads::unclaim(bottle, &link),
     };
-    let (status, reason, text, outcome) = match claimed {
-        Ok(claims) => {
-            let claims = serde_json::json!({ "claims": claims });
-            let outcome = if claim { "claimed" } else { "unclaimed" };
-            (200, "OK", claims.to_string(), outcome)
-        }
-        Err(Refused::Asked(why)) => (400, "Bad Request", why, "claim-refused"),
-        Err(Refused::Failed(why)) => (500, "Internal Server Error", why, "claim-failed"),
+    let outcomes = [
+        if claim { "claimed" } else { "unclaimed" },
+        "claim-refused",
+        "claim-failed",
+    ];
+    let claimed = claimed.map(|claims| serde_json::json!({ "claims": claims }).to_string());
+    answered(claimed, outcomes, writer)
+}
+
+/// Says what the caller's thread is for, as `body` has it.
+fn goal(caller: &Caller, body: &[u8], writer: &mut UnixStream) -> Flow {
+    let set = match said(body, "goal") {
+        None => Err(Refused::Asked(r#"it takes {"goal": "..."}"#.into())),
+        Some(goal) => threads::set_goal(&caller.bottle.bind.bottle, &goal),
+    };
+    let set = set.map(|goal| serde_json::json!({ "goal": goal }).to_string());
+    answered(set, ["goal", "goal-refused", "goal-failed"], writer)
+}
+
+/// The text `body`, a JSON object, has as `key`.
+fn said(body: &[u8], key: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    body[key].as_str().map(String::from)
+}
+
+/// Answers with what's `done`, as JSON, or why it isn't. Its outcome is one of `outcomes`: done,
+/// refused, and failed.
+fn answered(
+    done: Result<String, Refused>,
+    outcomes: [&'static str; 3],
+    writer: &mut UnixStream,
+) -> Flow {
+    let (status, reason, text, outcome) = match done {
+        Ok(now) => (200, "OK", now, outcomes[0]),
+        Err(Refused::Asked(why)) => (400, "Bad Request", why, outcomes[1]),
+        Err(Refused::Failed(why)) => (500, "Internal Server Error", why, outcomes[2]),
     };
     let kind = if status == 200 {
         "application/json"

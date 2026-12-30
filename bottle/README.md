@@ -222,7 +222,7 @@ another repo's view, a branch of its has the same keys, and enter goes to its
 thread. A repo's view
 has the same, under "Left over", of threads there are no more, and reviews whose
 branch is gone. A repo's threads are a table, most recently active first: THREAD, ACTIVE,
-STATE, SNAPSHOT (its age, then its size), GIT, NOTES, DISK (see Disks), RUNNER, and SIDECAR. GIT is the disk space of
+STATE, SNAPSHOT (its age, then its size), GIT, NOTES, DISK (see Disks), RUNNER, SIDECAR, and GOAL, what its agent says it's for, cut off at the screen's edge. GIT is the disk space of
 what the thread's lanes hold, in every repo it works in, and no other ref of that repo does, your fetched
 copies of them and your own branches of them at their heads aside: what deleting the
 thread, and those, would free once git collects its garbage. NOTES is the
@@ -840,7 +840,9 @@ A spec can also give the bottle `permissions`, what bottle serve lets it do beyo
 what every bottle may. There's one, `message-zone`: to list threads, and to send messages
 to a running one's bottle by its name rather than only answer one. The list is the zones
 in reach, as they nest, each with its threads but the archived ones: when each's agent last worked,
-its bottle's name if it's running, the links it claims, and its permissions. Any thread's agent can
+its bottle's name if it's running, its goal, the links it claims, and its permissions. Any thread's agent
+says what the thread is for, its goal, in a line of 150 characters at most, and can
+ask for its own as the list has it. It can
 claim a link to an issue, a pull request, or the like that its thread works on, and take it
 back: an http or https URL, of 512 characters at most, and 64 of them. More than one thread can
 claim the same one. A spec can also give `labels`

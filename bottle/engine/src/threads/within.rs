@@ -11,7 +11,7 @@ use crate::activity;
 use crate::bottles::{self, Bottle};
 use crate::zones::{self, Which, Zone};
 
-use super::{Thread, all, claims};
+use super::{Thread, all, claims, goal, of_bottle};
 
 /// A zone, its threads, most recently active first, those with no record of it last, and the zones in it,
 /// each in the nearest one around it.
@@ -32,6 +32,9 @@ pub struct Told {
     /// Whether it's the one that asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub you: bool,
+    /// What it's for, if its agent has said (goal.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     /// When its agent last worked (activity::last), to the minute, in UTC, whether or not it's running;
     /// None if there's no record of it, as for a thread that hasn't worked since bottle's kept one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +65,18 @@ pub fn within(top: &Path, you: &str, running: &dyn Fn(&str) -> bool) -> Result<W
         running,
     };
     asked.zone(top)
+}
+
+/// The thread whose bottle is `you`, as `within` tells of it.
+pub fn told(you: &str, running: &dyn Fn(&str) -> bool) -> Result<Told, String> {
+    let (zone, thread) = of_bottle(you).ok_or("this bottle isn't a thread's")?;
+    let asked = Asked {
+        known: &[],
+        bottles: bottles::load()?,
+        you,
+        running,
+    };
+    asked.thread(&zone, &thread, activity::last(you))
 }
 
 /// What's looked at of every zone.
@@ -112,6 +127,7 @@ impl Asked<'_> {
         Ok(Told {
             thread: thread.name.clone(),
             you: thread.bottle == self.you,
+            goal: goal(zone, thread)?,
             active: active.map(minute),
             bottle: (self.running)(&thread.bottle).then(|| thread.bottle.clone()),
             claims: claims(zone, thread)?,

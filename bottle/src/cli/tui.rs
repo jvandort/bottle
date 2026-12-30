@@ -708,11 +708,12 @@ fn zone_items(engine: &Engine, zone: &Zone) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-/// The header of a repo's threads' table: who, how lately, and how it is first, and where it runs
-/// last. A snapshot has two columns, its age then its size, and the second's header is blank.
+/// The header of a repo's threads' table: who, how lately, and how it is first, then where it runs,
+/// and what it's for last, as that's long, and cut off at the screen's edge. A snapshot has two
+/// columns, its age then its size, and the second's header is blank.
 fn thread_header(disks: bool) -> Vec<String> {
     let mut header = vec![
-        "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "RUNNER", "SIDECAR",
+        "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "RUNNER", "SIDECAR", "GOAL",
     ];
     if disks {
         header.insert(7, "DISK");
@@ -757,6 +758,7 @@ fn thread_columns(thread: &Listed, git: Size, notes: Size, disks: bool) -> Vec<C
             said
         }
     }));
+    columns.push(Cell::Text(thread.goal.clone().unwrap_or_default()));
     columns
 }
 
@@ -2801,10 +2803,11 @@ mod tests {
             disks: None,
             runner: "local".into(),
             sidecar: None,
+            goal: None,
         };
         let row = shown(&bare, false);
         assert_eq!(row[1..4], ["running", "-", ""]);
-        assert_eq!(row[6..], ["local", "-"]);
+        assert_eq!(row[6..], ["local", "-", ""]);
         let usage = |used| Usage { used, size_gib: 64 };
         let with = Listed {
             disks: Some(usage(Some(21 << 30))),
@@ -2813,10 +2816,14 @@ mod tests {
                 state: Some(State::Running),
                 disks: Some(usage(None)),
             }),
+            goal: Some("Fix it".into()),
             ..bare
         };
         let row = shown(&with, true);
-        assert_eq!(row[6..], ["21G/64G", "local", "box (running) ?/64G"]);
+        assert_eq!(
+            row[6..],
+            ["21G/64G", "local", "box (running) ?/64G", "Fix it"]
+        );
     }
 
     #[test]
@@ -3128,6 +3135,8 @@ mod tests {
         assert_eq!(rows[1], "│  THREAD  STATE    ACTIVE             │");
         assert_eq!(rows[2], "│▸ memory  running  just now           │");
         assert_eq!(rows[3], "│  gpu     paused   3d ago             │");
+        // Too narrow for a row, its last column is cut off.
+        assert_eq!(drawn(&mut m, 24, 9)[2], "│▸ memory  running  jus│");
         // The archived threads are a table of their own, its columns as wide as its own are.
         m.reload(
             [

@@ -30,7 +30,7 @@ use crate::control::Bind;
 use crate::log::log;
 use crate::machines::{self, Cli, Exec};
 use crate::task::Task;
-use crate::threads::{Within, within};
+use crate::threads::{Told, Within, told, within};
 
 /// How long a message waits for its bottle's session to take it, and how much longer the exec that
 /// waits is given.
@@ -243,6 +243,11 @@ pub fn threads(bound: &dyn Bound, bottle: &Bind) -> Option<Result<Within, String
         let top = (bottle.path.as_deref()).ok_or("bottle doesn't know the zone it's in")?;
         within(top, &bottle.bottle, &|name| bound.bound(name).is_some())
     })
+}
+
+/// `bottle`'s own thread, as `threads` tells others of it, whatever its permissions.
+pub fn thread(bound: &dyn Bound, bottle: &Bind) -> Result<Told, String> {
+    told(&bottle.bottle, &|name| bound.bound(name).is_some())
 }
 
 #[cfg(test)]

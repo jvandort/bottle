@@ -690,6 +690,66 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         );
     }
 
+    // A thread's agent says what it's for, in place of what it said before.
+    let goal = |goal: &str| -> String {
+        let body = json!({ "goal": goal }).to_string();
+        let request = format!(
+            "PUT /goal HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        String::from_utf8_lossy(&serve.flow(
+            "bottles",
+            [192, 0, 2, 1],
+            80,
+            None,
+            false,
+            "app-foo",
+            request.as_bytes(),
+        ))
+        .into_owned()
+    };
+    for (said, now) in [
+        ("Fix it", json!("Fix it")),
+        (" Fix that\n", json!("Fix that")),
+        ("", Value::Null),
+    ] {
+        let answer = goal(said);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(listed("src")["zones"][0]["threads"][1]["goal"], now);
+    }
+    // It's told of itself as others are of it, whatever its permissions.
+    goal("Fix it");
+    let own = |bottle: &str| {
+        String::from_utf8_lossy(&serve.flow(
+            "bottles",
+            [192, 0, 2, 1],
+            80,
+            None,
+            false,
+            bottle,
+            b"GET /thread HTTP/1.1\r\n\r\n",
+        ))
+        .into_owned()
+    };
+    let answer = own("app-foo");
+    let mut told: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(told["goal"], json!("Fix it"));
+    assert_eq!(
+        told.as_object_mut().unwrap().remove("you"),
+        Some(json!(true))
+    );
+    assert_eq!(told, listed("src")["zones"][0]["threads"][1]);
+    let answer = own("src-sidecar");
+    assert!(
+        answer.starts_with("HTTP/1.1 500") && answer.contains("isn't a thread's"),
+        "{answer}"
+    );
+    let answer = goal(&"a".repeat(151));
+    assert!(
+        answer.starts_with("HTTP/1.1 400") && answer.contains("150 characters at most"),
+        "{answer}"
+    );
+
     // Any bottle's agent says it's at work, whatever it sends: the time of it, kept.
     let said = String::from_utf8_lossy(&serve.flow(
         "bottles",

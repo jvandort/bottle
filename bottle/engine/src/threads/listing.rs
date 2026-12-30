@@ -7,7 +7,7 @@ use crate::timing::span;
 use crate::zones::{Which, Zone};
 
 use super::disks::{self, Usage};
-use super::{all, last_active, recent, runner_of, snapshot_size, snapshot_taken, states};
+use super::{all, goal, last_active, recent, runner_of, snapshot_size, snapshot_taken, states};
 
 /// A thread, as a listing has it.
 pub struct Listed {
@@ -22,6 +22,8 @@ pub struct Listed {
     /// Where its bottle is; for one without, where its next is made.
     pub runner: String,
     pub sidecar: Option<Sidecar>,
+    /// What it's for, if its agent has said (goal.rs).
+    pub goal: Option<String>,
 }
 
 pub struct Snapshot {
@@ -88,6 +90,7 @@ pub fn listed(engine: &Engine, zone: &Zone) -> Result<Vec<Listed>, String> {
             disks: disks::usage(own, &there),
             runner,
             sidecar,
+            goal: goal(zone, thread)?,
         })
     });
     each.collect()

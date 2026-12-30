@@ -40,6 +40,7 @@ mod checkouts;
 mod claims;
 mod detach;
 pub mod disks;
+mod goal;
 mod lifecycle;
 pub mod listing;
 mod lock;
@@ -59,6 +60,7 @@ pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchi
 pub use checkouts::{places, unchanged, working};
 pub use claims::{Refused, claim, claims, unclaim};
 pub use detach::{Clearing, Did, attach_runner, detaching};
+pub use goal::{goal, set_goal};
 pub use lifecycle::{
     Plan, YourLane, create, delete, delete_branch, drop_review, rename, set_settings, unmerged,
 };
@@ -77,7 +79,7 @@ pub use sidecar::{
 pub use state::{last_active, recent, state_of, states};
 pub use takeover::{Left, takeover, takeover_plan};
 pub use wanted::wanted;
-pub use within::{Within, within};
+pub use within::{Told, Within, told, within};
 pub use zone::remove_zone;
 
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than

@@ -385,7 +385,7 @@ fn the_menu_without_a_terminal_lists_the_threads_for_a_program_to_read() {
         header.split('\t').collect::<Vec<_>>(),
         [
             "THREAD", "ACTIVE", "STATE", "SNAPSHOT", "", "GIT", "NOTES", "DISK", "RUNNER",
-            "SIDECAR", "PATH"
+            "SIDECAR", "GOAL", "PATH"
         ]
     );
     // Its branches aren't listed: a thread can have a great many. Its lane holds nothing your
