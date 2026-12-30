@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::{env, fs, io};
 
+use crate::lock::Lock;
 use crate::task::Task;
 
 use super::SAYS;
@@ -254,8 +255,22 @@ impl Runner {
         Ok(())
     }
 
-    /// The runner's distribution brought up to date with this one: its target.
-    pub(super) fn check_dist(&self) -> io::Result<String> {
+    /// The runner's distribution brought up to date with this one: its target. What it has is
+    /// looked at, and changed, by one process of this machine's at a time, so two don't each copy
+    /// into the same place, and one that waited finds it up to date.
+    fn check_dist(&self) -> io::Result<String> {
+        let dir = crate::home().join("ssh");
+        fs::create_dir_all(&dir)?;
+        let _held = Lock::at(dir.join(format!("{}.dist.lock", self.name)))
+            .take(&self.task, "copying bottle-runner", |_| {
+                crate::task::say!(
+                    self.task,
+                    "runner",
+                    "bottle: runner {} is being given this bottle-runner: waiting for that to finish (Ctrl-C to give up)...",
+                    self.name
+                )
+            })
+            .map_err(other)?;
         let found = self.run(
             &format!(r#"uname -m; cd "$HOME/{DIST}" 2>/dev/null && sha256sum -- * 2>/dev/null"#),
             None,
