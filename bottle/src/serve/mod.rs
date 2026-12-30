@@ -1,6 +1,6 @@
 //! `bottle serve`: bottle serve, which answers what bottles' machines route to it.
 //!
-//!     bottle serve --control PATH --service NAME=PATH... [--restore]
+//!     bottle serve --control PATH --service NAME=PATH...
 //!
 //! bottle-vm decides a bottle's connections itself, by the policy its machine was made with, and
 //! gives bottle serve the ones that policy routes here, on a unix socket per service (--service
@@ -10,15 +10,14 @@
 //! (bottles/: the list of them), ssh (ssh/: to the bottles it may reach) and credentials
 //! (credentials/: its credentials' hosts). A connection from a machine no bottle is is dropped.
 //!
-//! What bottle asks of it comes on --control, a JSON line per request, answered with one:
-//! `{"op": "ping"}` (it says the code it runs: a hash of this program), `{"op": "bind", ...}` (a
-//! bottle: its machine, runner, repos, features, permissions, labels and ssh grants, all it needs of
-//! the bottle, so bottle serve reads no record of bottle's; and, for one on a runner, what to forward
-//! there), `{"op": "release", "bottle": NAME}` (it's gone: with none left, bottle serve stops),
-//! `{"op": "shutdown"}`, and `{"op": "listen", "bottle": NAME}` (what the bottle says to the snapshot
-//! address, forwarded down the connection, `{"answer": TEXT}` a line, until it's closed). With
-//! --restore, before it answers anything, it binds the bottles a JSON array on stdin says: those whose
-//! machines were running when it last stopped.
+//! What it answers is what the bottles' records say (bottles::bindings): it reads them as it starts,
+//! before it answers anything, and again whenever it's asked to sync. What bottle asks of it comes on
+//! --control, a JSON line per request, answered with one: `{"op": "ping"}` (it says the code it runs:
+//! a hash of this program), `{"op": "sync"}` (it answers what the records say, and no more: with none
+//! left, bottle serve stops), `{"op": "sync", "bottle": NAME}` (that, answered once the bottle's
+//! answered, its runner's forward up, or why it isn't), `{"op": "shutdown"}`, and `{"op": "listen",
+//! "bottle": NAME}` (what the bottle says to the snapshot address, forwarded down the connection,
+//! `{"answer": TEXT}` a line, until it's closed).
 //!
 //! It also snapshots a thread whose agent has been at rest a while, as bottle pause would, the bottle
 //! kept: idle.rs says when, and this asks it, by a timer.
@@ -53,7 +52,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bottle_engine::control::{Bind, Reply, Request};
+use bottle_engine::control::{Bind, Remote, Reply, Request};
 use bottle_engine::credentials::{Injection, injections_for};
 use bottle_engine::idle::{self, Idle};
 use bottle_engine::lock::Lock;
@@ -65,7 +64,7 @@ use service::{Caller, Service};
 
 use crate::FAILED;
 
-const USAGE: &str = "serve --control PATH --service NAME=PATH... [--restore]";
+const USAGE: &str = "serve --control PATH --service NAME=PATH...";
 /// How long a routed connection has to say what it is.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest a relay's read of a bottle's side sleeps before it looks again: macOS can fail to
@@ -84,10 +83,33 @@ pub struct Bottle {
 
 impl Bottle {
     fn from_bind(bind: Bind) -> Result<Bottle, String> {
+        // Fail closed: a remote its spec wouldn't make (one pushing to no namespace, say) is refused,
+        // as a record's are taken unchecked.
+        for served in &bind.repos {
+            for remote in &served.remotes {
+                Remote::parse(&String::from(remote.clone()))?;
+            }
+        }
         Ok(Bottle {
             injections: injections_for(&bind.features, &bottle_engine::auth::keychain)?,
             bind: Arc::new(bind),
         })
+    }
+}
+
+/// What a sync did: why the bottles it couldn't answer weren't, by name, and whether it let go of the
+/// last one it answered.
+#[derive(Default)]
+struct Synced {
+    refused: HashMap<String, String>,
+    none_left: bool,
+}
+
+impl Synced {
+    fn log(&self) {
+        for (name, why) in &self.refused {
+            log!("bottle.daemon", "{name}: not answered: {why}");
+        }
     }
 }
 
@@ -232,6 +254,8 @@ impl Reached {
 
 pub struct Server {
     bottles: Mutex<HashMap<String, Arc<Bottle>>>,
+    /// Held while it syncs to the records, so it does so once at a time.
+    syncing: Mutex<()>,
     /// Who's listening for what each bottle says to the snapshot address: a connection each, by an
     /// id of its own.
     listening: Mutex<HashMap<String, Vec<(u64, UnixStream)>>>,
@@ -258,9 +282,10 @@ impl Server {
             .cloned()
     }
 
-    fn bind(self: &Arc<Self>, bottle: Bottle) {
+    /// Answers `bottle`, and forwards to its runner, if that isn't under way: refused if it can't
+    /// be, why, and then the bottle's answered all the same, as what's here is.
+    fn bind(self: &Arc<Self>, bottle: Bottle) -> Result<(), String> {
         let runner = bottle.bind.runner.clone();
-        let forwards = bottle.bind.forwards.clone();
         log!(
             "bottle.daemon",
             "{}: bound, machine {} on {runner}",
@@ -271,13 +296,53 @@ impl Server {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(bottle.bind.bottle.clone(), Arc::new(bottle));
-        if runner != LOCAL && !forwards.is_empty() {
-            self.forward(&runner, forwards);
+        if runner != LOCAL {
+            self.forward(&runner)?;
         }
+        Ok(())
+    }
+
+    /// Answers what the bottles' records say, and no more: a bottle new to it, or changed, answered
+    /// as it is now, its credentials read; one gone, or no longer to be answered, let go of.
+    fn sync(self: &Arc<Self>) -> Result<Synced, String> {
+        let _syncing = self.syncing.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = bottle_engine::bottles::bindings()?;
+        let had: HashMap<String, Arc<Bind>> = self
+            .bottles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(name, b)| (name.clone(), b.bind.clone()))
+            .collect();
+        let mut synced = Synced::default();
+        for name in had.keys() {
+            if !wanted.iter().any(|b| b.bottle == *name) {
+                synced.none_left = self.release(name);
+            }
+        }
+        for bind in wanted {
+            if had.get(&bind.bottle).is_some_and(|b| **b == bind) {
+                continue;
+            }
+            let name = bind.bottle.clone();
+            let bound = Bottle::from_bind(bind).and_then(|bottle| self.bind(bottle));
+            if let Err(e) = bound {
+                synced.refused.insert(name, e);
+            }
+        }
+        synced.none_left &= self
+            .bottles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        Ok(synced)
     }
 
     /// Waits for `runner` to reach the services here, so a machine there does as soon as it starts.
     fn reached_from(&self, runner: &str) -> Result<(), String> {
+        if runner == LOCAL {
+            return Ok(());
+        }
         let reached = self
             .forwards
             .lock()
@@ -288,7 +353,7 @@ impl Server {
             Some(reached) => reached
                 .wait(FORWARD_TIMEOUT)
                 .map_err(|why| format!("runner {runner} can't reach it: {why}")),
-            None => Ok(()),
+            None => Err(format!("runner {runner} isn't forwarded to")),
         }
     }
 
@@ -318,13 +383,17 @@ impl Server {
             .is_empty()
     }
 
-    /// Forwards `forwards` to `runner`, unless that's under way already: each service's socket
-    /// there to one here of that runner's own, so what comes by it is known to be from there.
-    fn forward(self: &Arc<Self>, runner: &str, forwards: Vec<String>) {
+    /// Forwards its services to `runner`, unless that's under way already: each service's socket
+    /// there to one here of that runner's own, so what comes by it is known to be from there. Where
+    /// they are there is asked only now, as it's the runner's (its home).
+    fn forward(self: &Arc<Self>, runner: &str) -> Result<(), String> {
         let mut all = self.forwards.lock().unwrap_or_else(|e| e.into_inner());
         if all.get(runner).is_some_and(|f| !f.thread.is_finished()) {
-            return;
+            return Ok(());
         }
+        let forwards = bottle_engine::runners::get(&task(), runner)?
+            .forwards()
+            .map_err(|e| format!("runner {runner}: {e}"))?;
         if let Some(old) = all.remove(runner) {
             self.close(&old);
         }
@@ -378,6 +447,7 @@ impl Server {
                 reached,
             },
         );
+        Ok(())
     }
 
     /// Takes the connections to `listener`, `service`'s for machines on `runner`, until `stop`, or
@@ -449,29 +519,26 @@ impl Server {
                     code: Some(self.code.clone()),
                     ..Reply::ok()
                 },
-                Request::Bind(bind) => match Bottle::from_bind(*bind) {
-                    Ok(bottle) => {
-                        let runner = bottle.bind.runner.clone();
-                        self.bind(bottle);
-                        match self.reached_from(&runner) {
-                            Ok(()) => Reply::ok(),
-                            Err(e) => Reply::refused(e),
+                Request::Sync { bottle } => match self.sync() {
+                    Err(e) => Reply::refused(format!("couldn't read the bottles to answer: {e}")),
+                    Ok(synced) => {
+                        synced.log();
+                        let reply = match bottle {
+                            None => Reply::ok(),
+                            Some(name) => self.answered(&name, &synced),
+                        };
+                        if synced.none_left {
+                            // Answered first, as a shutdown is: the wind-up may end this process
+                            // before an answer after it is written.
+                            let reply = serde_json::to_string(&reply).expect("a reply is JSON");
+                            let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+                            log!("bottle.daemon", "no bottle left to answer: stopping");
+                            self.stop();
+                            return;
                         }
+                        reply
                     }
-                    Err(e) => Reply::refused(e),
                 },
-                Request::Release { bottle } => {
-                    let none_left = self.release(&bottle);
-                    if none_left {
-                        // Answered first, as a shutdown is: the wind-up may end this process
-                        // before an answer after it is written.
-                        let _ = (&stream).write_all(b"{\"ok\": true}\n");
-                        log!("bottle.daemon", "no bottle left to answer: stopping");
-                        self.stop();
-                        return;
-                    }
-                    Reply::ok()
-                }
                 Request::Shutdown => {
                     log!("bottle.daemon", "shutdown requested");
                     // Answered first: the wind-up closes what comes after unanswered.
@@ -484,6 +551,29 @@ impl Server {
         };
         let reply = serde_json::to_string(&reply).expect("a reply is JSON");
         let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+    }
+
+    /// Whether bottle `name` is answered, once `synced`, its runner's forward up: why not, if it isn't.
+    fn answered(&self, name: &str, synced: &Synced) -> Reply {
+        if let Some(why) = synced.refused.get(name) {
+            return Reply::refused(format!("bottle serve can't answer {name}: {why}"));
+        }
+        let runner = self
+            .bottles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .map(|b| b.bind.runner.clone());
+        let Some(runner) = runner else {
+            return Reply::refused(format!(
+                "{name} isn't to be answered: its record says it's stopped, broken, gone, or on a \
+                 runner that's detached"
+            ));
+        };
+        match self.reached_from(&runner) {
+            Ok(()) => Reply::ok(),
+            Err(e) => Reply::refused(e),
+        }
     }
 
     /// Forwards what `bottle` says to the snapshot address down `stream` until whoever listens
@@ -666,7 +756,7 @@ fn raised(soft: u64, hard: Option<u64>, mut set: impl FnMut(u64) -> bool) -> u64
 
 pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
     let mut args = args.peekable();
-    let (mut control, mut services, mut restore) = (None, Vec::new(), false);
+    let (mut control, mut services) = (None, Vec::new());
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.peek().cloned()) {
             ("--control", Some(path)) => {
@@ -680,14 +770,13 @@ pub fn main(args: impl Iterator<Item = String>) -> ExitCode {
                 services.push((name.to_string(), PathBuf::from(path)));
                 args.next();
             }
-            ("--restore", _) => restore = true,
             _ => return crate::usage_error(USAGE),
         }
     }
     let Some(control) = control else {
         return crate::usage_error(USAGE);
     };
-    match run(control, services, restore) {
+    match run(control, services) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             log!("bottle.daemon", "bottle serve failed: {e}");
@@ -723,7 +812,7 @@ fn orphaned_exits(control: PathBuf) -> io::Result<()> {
     Ok(())
 }
 
-fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io::Result<()> {
+fn run(control: PathBuf, services: Vec<(String, PathBuf)>) -> io::Result<()> {
     log!("bottle.daemon", "open files: up to {}", raise_open_files());
     if let Some(dir) = control.parent() {
         bottle_engine::store::private_dir(dir)?;
@@ -752,6 +841,7 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
     }
     let server = Arc::new(Server {
         bottles: Mutex::new(HashMap::new()),
+        syncing: Mutex::new(()),
         listening: Mutex::new(HashMap::new()),
         forwards: Mutex::new(HashMap::new()),
         routes: Mutex::new(HashMap::new()),
@@ -785,26 +875,6 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
         "services listening on {}",
         paths.join(", ")
     );
-    // Before answering anyone: whoever started it may be about to use a bottle whose machine is
-    // running, and what it routes here must find it bound.
-    if restore {
-        let mut given = String::new();
-        io::stdin().read_to_string(&mut given)?;
-        let bottles: Vec<Request> = serde_json::from_str(given.trim()).unwrap_or_default();
-        for message in bottles {
-            let Request::Bind(bind) = message else {
-                continue;
-            };
-            let name = bind.bottle.clone();
-            match Bottle::from_bind(*bind) {
-                Ok(bottle) => server.bind(bottle),
-                Err(e) => log!(
-                    "bottle.daemon",
-                    "{name}: couldn't restore its decisions: {e}"
-                ),
-            }
-        }
-    }
     let listener = listen(&control)?;
     log!(
         "bottle.daemon",
@@ -812,6 +882,12 @@ fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io:
         std::process::id(),
         control.display()
     );
+    // Before answering anyone, what's asked of it meanwhile waiting: whoever started it may be about
+    // to use a bottle whose machine is running, and what it routes here must find it answered.
+    match server.sync() {
+        Ok(synced) => synced.log(),
+        Err(e) => log!("bottle.daemon", "couldn't read the bottles to answer: {e}"),
+    }
     orphaned_exits(control.clone())?;
     let mut winding = None;
     for stream in listener.incoming() {

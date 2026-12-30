@@ -68,7 +68,9 @@ impl Detaching {
                 ));
             }
         }
-        runner::detach(name, &stopped).map_err(|e| e.to_string())
+        runner::detach(name, &stopped).map_err(|e| e.to_string())?;
+        // Its bottles are no longer answered, nor forwarded to.
+        crate::daemon::Serve::new(task).sync(None)
     }
 }
 

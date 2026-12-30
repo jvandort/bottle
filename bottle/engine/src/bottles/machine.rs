@@ -11,7 +11,6 @@ use crate::specs::Spec;
 use crate::task::Task;
 use crate::{auth, builds, features, images};
 
-use super::bind::binding;
 use super::record::Made;
 use super::record::{forget, make, update};
 use super::state::Known;
@@ -46,7 +45,7 @@ pub(super) fn sh(script: &str) -> Vec<String> {
 /// hosts, and gives it to the bottle to trust (the base image's entrypoint does).
 pub(super) fn start_machine(known: &Known, bottle: &Bottle) -> Result<(), String> {
     known.task().step("Telling bottle serve of it", || {
-        known.serve.bind(binding(known.task(), bottle)?)
+        known.serve.sync(Some(&bottle.name))
     })?;
     known.task().step("Starting its machine", || {
         runner_of(known.task(), bottle)?.start(bottle.machine())
@@ -201,20 +200,13 @@ pub fn start(known: &Known, name: &str) -> Result<Bottle, String> {
     ensure_running(known, name)
 }
 
-/// A running bottle, bottle serve answering it: one on a runner is bound again, whatever bottle serve
-/// has of it, since one that started while the runner was detached (a thread there taken over,
-/// say) didn't bind it; one here, bottle serve binds as it starts, if it had stopped, unless
-/// `bottle stop` had it let go of (its machine since started some other way).
+/// A running bottle, bottle serve answering it: one `bottle stop` had it let go of, its machine since
+/// started some other way, is to be answered again, and bottle serve syncs to the records.
 fn rebind(known: &Known, bottle: &mut Bottle) -> Result<(), String> {
     if bottle.stopped {
-        known.serve.bind(binding(known.task(), bottle)?)?;
         *bottle = update(&bottle.name, |b| b.stopped = false)?;
-        Ok(())
-    } else if bottle.runner == runners::LOCAL {
-        known.serve.start().map(|_| ())
-    } else {
-        known.serve.bind(binding(known.task(), bottle)?)
     }
+    known.serve.sync(Some(&bottle.name))
 }
 
 /// Start the bottle's machine if it isn't running, bottle serve answering it; one `known` running
@@ -245,11 +237,12 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
             runner.configure(bottle.machine(), &network(&bottle)?)?;
             bottle = update(name, |b| b.network_version = NETWORK)?;
         }
-        start_machine(known, &bottle)?;
-        crate::log::log!("bottles", "{}: started", bottle.name);
+        // To be answered, as it's started.
         if bottle.stopped {
             bottle = update(name, |b| b.stopped = false)?;
         }
+        start_machine(known, &bottle)?;
+        crate::log::log!("bottles", "{}: started", bottle.name);
         if given {
             // What's set up in it for its policy, again; one made with this policy has all it needs
             // on its disk, as bottle-vm's start alone would find it.
@@ -319,7 +312,7 @@ pub fn stop(known: &Known, name: &str) -> Result<(), String> {
     known.forget(name);
     let running =
         || Ok::<_, String>(runner.state(bottle.machine())? == Some(listing::State::Running));
-    let stopped = known.serve.release(name).and_then(|()| {
+    let stopped = known.serve.sync(None).and_then(|()| {
         if !running()? {
             return Ok(());
         }
@@ -331,8 +324,8 @@ pub fn stop(known: &Known, name: &str) -> Result<(), String> {
     });
     if let Err(e) = stopped {
         // It runs on, answered as before.
-        let bottle = update(name, |b| b.stopped = false)?;
-        known.serve.bind(binding(known.task(), &bottle)?)?;
+        update(name, |b| b.stopped = false)?;
+        known.serve.sync(Some(name))?;
         return Err(format!("couldn't stop {name}: {e}"));
     }
     crate::log::log!("bottles", "{name}: stopped");
@@ -386,14 +379,16 @@ pub fn exec_command(
 /// Remove every part of the bottle that exists, then its record, and any images gone stale.
 ///
 /// Each step tolerates its part being absent, so this also finishes off a bottle left half-made or
-/// half-deleted. If a step fails, the record stays (marked broken) so the next delete can retry.
+/// half-deleted. It's marked broken first, so bottle serve lets go of it before its parts go, and the
+/// record stays so if a step fails, for the next delete to finish.
 pub fn delete(known: &Known, name: &str) -> Result<(), String> {
     known.forget(name);
-    let bottle = get(name)?;
+    get(name)?;
+    let bottle = update(name, |b| b.status = Made::Broken)?;
     // The registry says the machine is the bottle's: a machine has no labels to ask.
     let runner = runner_of(known.task(), &bottle)?;
     let mut failures = Vec::new();
-    if let Err(e) = known.serve.release(&bottle.name) {
+    if let Err(e) = known.serve.sync(None) {
         failures.push(format!("egress: {e}"));
     }
     if let Err(e) = runner.delete(bottle.machine()) {
@@ -406,7 +401,6 @@ pub fn delete(known: &Known, name: &str) -> Result<(), String> {
             "{name}: deleting left parts behind: {}",
             failures.join("; ")
         );
-        update(name, |b| b.status = Made::Broken)?;
         return Err(format!(
             "couldn't fully delete {name} ({}); try again, and what's left is deleted",
             failures.join("; ")
@@ -425,8 +419,8 @@ pub fn delete(known: &Known, name: &str) -> Result<(), String> {
 pub fn abandon(known: &Known, name: &str) -> Result<Bottle, String> {
     known.forget(name);
     let bottle = get(name)?;
-    known.serve.release(&bottle.name)?;
     forget(name);
+    known.serve.sync(None)?;
     crate::log::log!("bottles", "{name}: abandoned, on {}", bottle.runner);
     Ok(bottle)
 }
@@ -435,6 +429,7 @@ pub fn abandon(known: &Known, name: &str) -> Result<Bottle, String> {
 pub fn readopt(known: &Known, bottle: &Bottle, owner: &std::path::Path) -> Result<(), String> {
     known.forget(&bottle.name);
     make(bottle, owner)?;
+    known.serve.sync(None)?;
     crate::log::log!("bottles", "{}: readopted", bottle.name);
     Ok(())
 }

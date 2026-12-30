@@ -1,6 +1,7 @@
 //! bottle serve's control protocol: what bottle (daemon.rs) asks of bottle serve (serve/mod.rs) on its
-//! control socket, a JSON line each way, and what it's told of a bottle to answer. Types only:
-//! both ends, and what builds a bind (bottles.rs), depend on this, and it on nothing of theirs.
+//! control socket, a JSON line each way, and what bottle serve makes of a bottle's record to answer
+//! it (Bind). Types only: both ends, and what builds a bind (bottles.rs), depend on this, and it on
+//! nothing of theirs.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,11 +14,13 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     /// What code it runs: Reply's code.
     Ping,
-    /// Answer a bottle's machine.
-    Bind(Box<Bind>),
-    /// Stop answering a bottle's machine: with none left, bottle serve stops.
-    Release {
-        bottle: String,
+    /// Answer what the bottles' records say to answer, and no more (bottles::bindings): answered
+    /// once it does, and with `bottle`, once that bottle's answered, its runner's forward up, or why
+    /// it isn't. Whoever only tells it doesn't wait for the answer. With none left to answer, bottle
+    /// serve stops.
+    Sync {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottle: Option<String>,
     },
     Shutdown,
     /// Forward what the bottle says to the snapshot address down this connection, an Answer a line,
@@ -60,10 +63,9 @@ impl Reply {
     }
 }
 
-/// What bottle serve is told of a bottle: its machine, on its runner, and what that routes to bottle
-/// serve to answer: its repos, features (whose credentials it attaches), permissions, labels and
-/// first repo's name (as the list of bottles has them), the bottles it may ssh to, and, on a runner,
-/// what to forward there (THERE=HERE).
+/// What bottle serve makes of a bottle's record: its machine, on its runner, and what that routes to
+/// bottle serve to answer: its repos, features (whose credentials it attaches), permissions, labels
+/// and first repo's name (as the list of bottles has them), and the bottles it may ssh to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bind {
     pub bottle: String,
@@ -83,8 +85,6 @@ pub struct Bind {
     pub repo: Option<String>,
     #[serde(default)]
     pub ssh: Vec<Grant>,
-    #[serde(default)]
-    pub forwards: Vec<String>,
 }
 
 /// One repo a bottle is served -- a mount's -- with its remotes (specs), under git.bottle.internal/<at>.

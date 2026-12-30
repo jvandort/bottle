@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 mod harness;
-use harness::{STANDIN, Serve, bind};
+use harness::{STANDIN, Serve, record};
 
 const REAL: &str = "real-token";
 /// How much a host that answers as it's sent (duplex) answers.
@@ -113,7 +113,7 @@ impl Host {
             ],
             json!([]),
         );
-        serve.ok(bind("b", "m1", json!({"features": [name]})));
+        serve.bind(record("b", json!({"features": [name]})));
         Host {
             serve,
             port,
@@ -134,7 +134,7 @@ impl Host {
             port,
             Some(name),
             tls,
-            "m1",
+            "b",
             request,
         );
         String::from_utf8_lossy(&answer).into_owned()
@@ -620,7 +620,7 @@ fn the_stand_in_is_replaced_where_a_rewrite_says_and_in_kind() {
         host.port,
         Some("upstream.test"),
         true,
-        "m1",
+        "b",
     );
     s.write_all(b"POST /scans/publish/maven/1.0/token HTTP/1.1\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n")
         .unwrap();
@@ -721,7 +721,7 @@ fn a_websocket_upgrade_keeps_its_connection() {
         host.port,
         Some("upstream.test"),
         true,
-        "m1",
+        "b",
     );
     s.write_all(
         format!(
@@ -757,7 +757,7 @@ fn a_websocket_upgrade_keeps_its_connection() {
         host.port,
         Some("upstream.test"),
         true,
-        "m1",
+        "b",
     );
     s.write_all(b"GET /socket HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nearly")
         .unwrap();
@@ -798,7 +798,7 @@ fn nothing_follows_an_upgrade_the_host_ignored() {
             host.port,
             Some("upstream.test"),
             true,
-            "m1",
+            "b",
         );
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         s.write_all(&upgrade).unwrap();
@@ -838,7 +838,7 @@ fn an_answer_that_comes_while_the_request_does_goes_both_ways() {
         host.port,
         Some("upstream.test"),
         true,
-        "m1",
+        "b",
     );
     // The bottle sends the whole request before it reads any of the answer, which the host starts
     // on with the head: bottle has to keep taking the request while the bottle has no room for the

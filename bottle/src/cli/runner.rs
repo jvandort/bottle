@@ -30,7 +30,7 @@ pub(super) fn main(engine: &Engine, matches: &ArgMatches) -> Outcome {
         }
         "rm" => rm(name)?,
         "check" => check(task, name, flag(matches, "json"))?,
-        "detach" if flag(matches, "offline") => detach_offline(name)?,
+        "detach" if flag(matches, "offline") => detach_offline(task, name)?,
         "detach" => detach(task, name)?,
         "attach" => attach(task, name)?,
         "home" => println!("{}", runners::home(task, name)?),
@@ -122,12 +122,14 @@ fn detached_already(name: &str) {
     println!("Runner {name} is detached already: it's safe to turn off");
 }
 
-fn detach_offline(name: &str) -> Result<(), String> {
+fn detach_offline(task: &Task, name: &str) -> Result<(), String> {
     if runner::is_detached(name).map_err(|e| e.to_string())? {
         detached_already(name);
         return Ok(());
     }
     runner::detach(name, &[]).map_err(|e| e.to_string())?;
+    // Its bottles are no longer answered, nor forwarded to.
+    bottle_engine::daemon::Serve::new(task).sync(None)?;
     println!("Runner {name} detached, unasked: nothing was stopped or checked");
     Ok(())
 }

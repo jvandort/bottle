@@ -10,7 +10,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 mod harness;
-use harness::{Serve, bind};
+use harness::{Serve, record};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -61,7 +61,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
     let repos = json!([{"git_dir": git_dir, "at": "workspace",
                         "remotes": ["origin:fetch=upstream", "agent:fetch=ns/t-out,push=ns/t-out"]}]);
     // Restored: bound before it answers anything.
-    let serve = Serve::start("h", &[], json!([bind("b", "m1", json!({"repos": repos}))]));
+    let serve = Serve::start("h", &[], json!([record("b", json!({"repos": repos}))]));
     let code = serve.control(json!({"op": "ping"})).unwrap()["code"].clone();
     assert!(code.as_str().is_some_and(|c| c.len() == 16), "{code}");
 
@@ -72,7 +72,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         80,
         Some("git.bottle.internal"),
         false,
-        "m1",
+        "b",
         fetch,
     ))
     .into_owned();
@@ -84,7 +84,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
     // A push to a read-only remote is refused, saying where to push.
     let push = b"GET /workspace/origin/info/refs?service=git-receive-pack HTTP/1.1\r\n\r\n";
     let answer =
-        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "m1", push))
+        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "b", push))
             .into_owned();
     assert!(
         answer.starts_with("HTTP/1.1 403") && answer.contains("read-only; push to agent instead"),
@@ -93,12 +93,12 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
     // Nor is it served one by another spelling, which git reads as the same.
     let push = b"GET /workspace/origin/info/refs?service=git%2Dreceive-pack HTTP/1.1\r\n\r\n";
     let answer =
-        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "m1", push))
+        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "b", push))
             .into_owned();
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     let push = b"GET /workspace/agent/info/refs?service=git-receive-pack HTTP/1.1\r\n\r\n";
     let answer =
-        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "m1", push))
+        String::from_utf8_lossy(&serve.flow("git", [192, 0, 2, 1], 80, None, false, "b", push))
             .into_owned();
     assert!(
         answer.starts_with("HTTP/1.1 200") && answer.contains("git-receive-pack"),
@@ -119,7 +119,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         80,
         None,
         false,
-        "m1",
+        "b",
         b"GET /nowhere/origin/info/refs HTTP/1.1\r\n\r\n",
     ))
     .into_owned();
@@ -139,7 +139,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         80,
         None,
         false,
-        "m1",
+        "b",
         message("b2").as_bytes(),
     ))
     .into_owned();
@@ -150,7 +150,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         80,
         None,
         false,
-        "m1",
+        "b",
         b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}",
     ))
     .into_owned();
@@ -160,22 +160,14 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
     );
 
     // The bottles: with list-bottles, the others running.
-    serve.ok(bind(
+    serve.bind(record(
         "b2",
-        "m2",
         json!({"permissions": ["list-bottles"], "repo": "r", "labels": {"thread": "t"}}),
     ));
     let list = b"GET / HTTP/1.1\r\n\r\n";
-    let answer = String::from_utf8_lossy(&serve.flow(
-        "bottles",
-        [192, 0, 2, 1],
-        80,
-        None,
-        false,
-        "m1",
-        list,
-    ))
-    .into_owned();
+    let answer =
+        String::from_utf8_lossy(&serve.flow("bottles", [192, 0, 2, 1], 80, None, false, "b", list))
+            .into_owned();
     assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
     let answer = String::from_utf8_lossy(&serve.flow(
         "bottles",
@@ -183,22 +175,87 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
         80,
         None,
         false,
-        "m2",
+        "b2",
         list,
     ))
     .into_owned();
     assert!(
-        answer.ends_with("[{\"labels\":{},\"name\":\"b\",\"repo\":null}]\n"),
+        answer.ends_with("[{\"labels\":{},\"name\":\"b\",\"repo\":\"hub\"}]\n"),
         "{answer}"
     );
 
-    // Released, all of them: it stops, and is gone.
-    serve.ok(json!({"op": "release", "bottle": "b2"}));
+    // Their records gone, all of them: it stops, and is gone.
+    serve.release("b2");
     assert!(serve.control(json!({"op": "ping"})).is_some());
-    serve.ok(json!({"op": "release", "bottle": "b"}));
+    serve.release("b");
     serve.eventually("it's gone", || !serve.dir.join("serve.sock").exists());
     assert!(serve.log().contains("no bottle left to answer: stopping"));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn it_answers_what_the_records_say_as_each_sync_finds_them() {
+    // One being made is answered, as its machine is about to start.
+    let serve = Serve::start(
+        "y",
+        &[],
+        json!([
+            record("obs", json!({"permissions": ["list-bottles"]})),
+            record("b", json!({"status": "creating"}))
+        ]),
+    );
+    let listed = || -> Value {
+        let answer = String::from_utf8_lossy(&serve.flow(
+            "bottles",
+            [192, 0, 2, 1],
+            80,
+            None,
+            false,
+            "obs",
+            b"GET / HTTP/1.1\r\n\r\n",
+        ))
+        .into_owned();
+        serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    };
+    assert_eq!(listed(), json!([{"name": "b", "repo": null, "labels": {}}]));
+
+    // Changed: answered as it is now.
+    let home = serve.dir.join("home");
+    harness::write_record(&home, &record("b", json!({"labels": {"thread": "t"}})));
+    serve.ok(json!({"op": "sync"}));
+    assert_eq!(
+        listed(),
+        json!([{"name": "b", "repo": null, "labels": {"thread": "t"}}])
+    );
+
+    // Broken, as a delete marks it first, or stopped: let go of, and a sync for it says why.
+    harness::write_record(&home, &record("b", json!({"status": "broken"})));
+    serve.ok(json!({"op": "sync"}));
+    assert_eq!(listed(), json!([]));
+    let mut stopped = record("b", json!({}));
+    stopped["stopped"] = json!(true);
+    harness::write_record(&home, &stopped);
+    let refused = serve.control(json!({"op": "sync", "bottle": "b"})).unwrap();
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("b isn't to be answered")),
+        "{refused}"
+    );
+    assert_eq!(listed(), json!([]));
+
+    // On a runner it can't forward to: a sync for it says why.
+    harness::write_record(&home, &record("far", json!({"runner": "far"})));
+    let refused = serve
+        .control(json!({"op": "sync", "bottle": "far"}))
+        .unwrap();
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no runner named \"far\"")),
+        "{refused}"
+    );
+    serve.ok(json!({"op": "shutdown"}));
 }
 
 #[test]
@@ -214,28 +271,28 @@ fn ssh_reaches_the_bottle_granted_at_an_address_and_nothing_else() {
         &[("BOTTLE_RUNNER", fake.display().to_string())],
         json!([]),
     );
-    serve.ok(bind("sidecar", "m-side", json!({"id": "7"})));
-    serve.ok(bind("b", "m1", json!({"ssh": [{"name": "sidecar", "bottle": "sidecar", "id": "7", "address": "192.0.2.2"}]})));
+    serve.bind(record("sidecar", json!({"id": "7"})));
+    serve.bind(record("b", json!({"ssh": [{"name": "sidecar", "bottle": "sidecar", "id": "7", "address": "192.0.2.2"}]})));
     let echoed = serve.flow(
         "ssh",
         [192, 0, 2, 2],
         22,
         None,
         false,
-        "m1",
+        "b",
         b"SSH-2.0-hello\n",
     );
     assert_eq!(echoed, b"SSH-2.0-hello\n", "{}", serve.log());
     // An address granted nothing, and a bottle made again since its grant.
     assert!(
         serve
-            .flow("ssh", [192, 0, 2, 3], 22, None, false, "m1", b"x")
+            .flow("ssh", [192, 0, 2, 3], 22, None, false, "b", b"x")
             .is_empty()
     );
-    serve.ok(bind("sidecar", "m-side", json!({"id": "8"})));
+    serve.bind(record("sidecar", json!({"id": "8"})));
     assert!(
         serve
-            .flow("ssh", [192, 0, 2, 2], 22, None, false, "m1", b"x")
+            .flow("ssh", [192, 0, 2, 2], 22, None, false, "b", b"x")
             .is_empty()
     );
     serve.ok(json!({"op": "shutdown"}));
@@ -244,17 +301,17 @@ fn ssh_reaches_the_bottle_granted_at_an_address_and_nothing_else() {
 }
 
 #[test]
-fn its_control_socket_says_its_code_binds_restores_and_shuts_it_down() {
+fn its_control_socket_says_its_code_syncs_to_the_records_and_shuts_it_down() {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
 
-    // Restored: one whose features are gone is left out, and the rest are bound.
+    // Read as it starts: one whose features are gone is left out, and the rest are answered.
     let serve = Serve::start(
         "ctl",
         &[],
         json!([
-            bind("bad", "m-bad", json!({"features": ["gone"]})),
-            bind("good", "m-good", json!({}))
+            record("bad", json!({"features": ["gone"]})),
+            record("good", json!({}))
         ]),
     );
     let program = fs::read(env!("CARGO_BIN_EXE_bottle")).unwrap();
@@ -266,7 +323,11 @@ fn its_control_socket_says_its_code_binds_restores_and_shuts_it_down() {
         serve.control(json!({"op": "ping"})).unwrap(),
         json!({"ok": true, "code": code[..16]})
     );
-    assert!(serve.log().contains("bad: couldn't restore its decisions"));
+    assert!(
+        serve.log().contains("bad: not answered: "),
+        "{}",
+        serve.log()
+    );
     let list = b"GET / HTTP/1.1\r\n\r\n";
     let answer = |machine| {
         String::from_utf8_lossy(&serve.flow(
@@ -280,8 +341,8 @@ fn its_control_socket_says_its_code_binds_restores_and_shuts_it_down() {
         ))
         .into_owned()
     };
-    assert!(answer("m-good").starts_with("HTTP/1.1 403"));
-    assert!(answer("m-bad").is_empty());
+    assert!(answer("good").starts_with("HTTP/1.1 403"));
+    assert!(answer("bad").is_empty());
 
     // Its sockets are its owner's alone.
     for socket in [
@@ -307,13 +368,15 @@ fn its_control_socket_says_its_code_binds_restores_and_shuts_it_down() {
             .contains("unknown variant `nope`"),
         "{unknown}"
     );
-    let refused = serve
-        .control(bind(
+    // A record whose remote its spec wouldn't make isn't answered, and a sync for it says why.
+    harness::write_record(
+        &serve.dir.join("home"),
+        &record(
             "b",
-            "m",
             json!({"repos": [{"git_dir": "/x", "at": "w", "remotes": ["origin:fetch=nowhere"]}]}),
-        ))
-        .unwrap();
+        ),
+    );
+    let refused = serve.control(json!({"op": "sync", "bottle": "b"})).unwrap();
     assert_eq!(refused["ok"], false, "{refused}");
     assert!(
         refused["error"]
@@ -416,15 +479,13 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         ],
         json!([]),
     );
-    serve.ok(bind(
+    serve.bind(record(
         "broker",
-        "m-broker",
         json!({"permissions": ["list-bottles", "message-any"], "repo": "memories"}),
     ));
     for thread in ["foo", "bar"] {
-        serve.ok(bind(
+        serve.bind(record(
             &format!("app-{thread}"),
-            &format!("m-{thread}"),
             json!({"repo": "app", "labels": {"thread": thread}}),
         ));
     }
@@ -460,12 +521,12 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     };
 
     // A bottle that may message any sends by name, as an address the recipient can answer.
-    let answer = send("m-broker", "app-foo", "status?\nall of it");
+    let answer = send("broker", "app-foo", "status?\nall of it");
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     let (machine, argv, stdin) = ran().unwrap();
     assert_eq!(
         (machine.as_str(), stdin.as_str()),
-        ("m-foo", "status?\nall of it")
+        ("app-foo", "status?\nall of it")
     );
     assert_eq!(
         argv[..5],
@@ -475,19 +536,19 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     assert!(broker_for_foo.starts_with("broker~"), "{broker_for_foo}");
 
     // The recipient answers by it; the sender gets an address of the recipient's, its own.
-    let answer = send("m-foo", &broker_for_foo, "done");
+    let answer = send("app-foo", &broker_for_foo, "done");
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     let (machine, argv, _) = ran().unwrap();
-    assert_eq!(machine, "m-broker");
+    assert_eq!(machine, "broker");
     assert!(argv[5].starts_with("app-foo~"), "{argv:?}");
 
     // An address works for the bottle it was issued to alone; a bottle without message-any can't
     // send by name; and a forged address is refused as a missing bottle is.
     for (from, to) in [
-        ("m-bar", broker_for_foo.as_str()),
-        ("m-foo", "broker"),
-        ("m-foo", &format!("broker~{}", "a".repeat(26))),
-        ("m-broker", "nobody"),
+        ("app-bar", broker_for_foo.as_str()),
+        ("app-foo", "broker"),
+        ("app-foo", &format!("broker~{}", "a".repeat(26))),
+        ("broker", "nobody"),
     ] {
         let answer = send(from, to, "hi");
         assert!(
@@ -497,19 +558,19 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         );
         assert!(ran().is_none(), "{from} to {to}");
     }
-    let answer = send("m-broker", "broker", "hi");
+    let answer = send("broker", "broker", "hi");
     assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
 
     // No session taking it in time; and any other failure, saying what went wrong.
     fs::write(dir.join("exit"), "75").unwrap();
-    let answer = send("m-broker", "app-foo", "hi");
+    let answer = send("broker", "app-foo", "hi");
     assert!(
         answer.starts_with("HTTP/1.1 504") && answer.contains("no session"),
         "{answer}"
     );
     fs::write(dir.join("exit"), "127").unwrap();
     fs::write(dir.join("err"), "bottle-event: not found").unwrap();
-    let answer = send("m-broker", "app-foo", "hi");
+    let answer = send("broker", "app-foo", "hi");
     assert!(
         answer.starts_with("HTTP/1.1 502") && answer.contains("bottle-event: not found"),
         "{answer}"
@@ -522,7 +583,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         80,
         None,
         false,
-        "m-broker",
+        "broker",
         b"GET / HTTP/1.1\r\n\r\n",
     ))
     .into_owned();
@@ -540,7 +601,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         80,
         None,
         false,
-        "m-foo",
+        "app-foo",
         b"POST /activity HTTP/1.1\r\nContent-Length: 9\r\n\r\nanything!",
     ))
     .into_owned();
@@ -562,7 +623,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         ))
         .into_owned()
     };
-    let said = typing("m-bar");
+    let said = typing("app-bar");
     assert!(said.starts_with("HTTP/1.1 204"), "{said}");
     assert!(!serve.dir.join("home/activity/app-bar").exists());
     let at = |b: &str| {
@@ -573,7 +634,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     };
     let before = at("app-foo");
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let said = typing("m-foo");
+    let said = typing("app-foo");
     assert!(said.starts_with("HTTP/1.1 204"), "{said}");
     assert!(at("app-foo") > before);
     let _ = fs::remove_dir_all(&dir);
@@ -592,9 +653,9 @@ fn an_ssh_connection_outlives_the_bottle_serve_that_took_it() {
         &[("BOTTLE_RUNNER", fake.display().to_string())],
         json!([]),
     );
-    serve.ok(bind("sidecar", "m-side", json!({"id": "7"})));
-    serve.ok(bind("b", "m1", json!({"ssh": [{"name": "sidecar", "bottle": "sidecar", "id": "7", "address": "192.0.2.2"}]})));
-    let mut flow = serve.connect("ssh", [192, 0, 2, 2], 22, None, false, "m1");
+    serve.bind(record("sidecar", json!({"id": "7"})));
+    serve.bind(record("b", json!({"ssh": [{"name": "sidecar", "bottle": "sidecar", "id": "7", "address": "192.0.2.2"}]})));
+    let mut flow = serve.connect("ssh", [192, 0, 2, 2], 22, None, false, "b");
     let mut said = |text: &[u8]| {
         flow.write_all(text)?;
         let mut back = vec![0; text.len()];

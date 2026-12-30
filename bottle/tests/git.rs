@@ -14,7 +14,8 @@ use std::process::{Command, Output};
 use harness::{Bottle, git_in};
 use serde_json::{Value, json};
 
-const MACHINE: &str = "t-m";
+/// The bottle, and its machine, which is named after it.
+const MACHINE: &str = "t";
 
 /// One repo a bottle is served, as bottle serve is told of it: its git dir, its remotes' specs, and
 /// where under git.bottle.internal they are.
@@ -22,9 +23,10 @@ fn served(git_dir: &Path, remotes: &[&str]) -> Value {
     json!({"git_dir": git_dir, "at": "", "remotes": remotes})
 }
 
-fn bind_message(repos: Vec<Value>) -> Value {
-    json!({"op": "bind", "bottle": "t", "machine": MACHINE, "runner": "local", "id": "", "features": [],
-           "permissions": [], "labels": {}, "repo": null, "ssh": [], "forwards": [], "repos": repos})
+/// The bottle served `repos`: its record written, and bottle serve's answer to a sync for it.
+fn bind(f: &Bottle, repos: Vec<Value>) -> Value {
+    harness::write_record(&f.home, &harness::record(MACHINE, json!({"repos": repos})));
+    control(f, &json!({"op": "sync", "bottle": MACHINE}))
 }
 
 /// One request to bottle serve, on its control socket, as bottle makes one: its answer.
@@ -41,7 +43,7 @@ fn control(f: &Bottle, message: &Value) -> Value {
 /// for its machine: its port, and the environment git runs with.
 fn serve_git(f: &Bottle, repos: Vec<Value>) -> (u16, Vec<(String, String)>) {
     f.ok(&["serve", "start"]);
-    let reply = control(f, &bind_message(repos));
+    let reply = bind(f, repos);
     assert_eq!(reply["ok"], true, "{reply}");
     let port = harness::bridge(f.home.join("services/git.sock"), MACHINE.into());
     let mut env = f.env.clone();
@@ -135,7 +137,6 @@ struct Remotes {
     w: Workspace,
     upstream: PathBuf,
     repo: PathBuf,
-    served: Value,
 }
 
 impl Remotes {
@@ -156,7 +157,7 @@ impl Remotes {
                 "work:fetch=ns/bottle-b-in,push=ns/bottle-b-out",
             ],
         );
-        let (port, env) = serve_git(&f, vec![served.clone()]);
+        let (port, env) = serve_git(&f, vec![served]);
         let dir = f.tmp.join("workspace");
         f.git(&["init", "-q", "-b", "main", &s(&dir)]);
         for remote in ["origin", "host", "work"] {
@@ -175,7 +176,6 @@ impl Remotes {
             w: Workspace { f, dir, env, port },
             upstream,
             repo,
-            served,
         }
     }
 
@@ -570,13 +570,16 @@ fn a_rewrite_of_what_had_all_the_users_deletes_their_copy() {
 
 #[test]
 fn a_remote_that_would_push_to_no_namespace_isnt_served() {
-    // Fail closed: with no namespace a push would write the host's own refs. bottle serve takes
-    // remotes only as specs, and refuses one that would push to no namespace.
+    // Fail closed: with no namespace a push would write the host's own refs. bottle serve checks
+    // each remote as its spec would make it, and refuses one that would push to no namespace.
     let r = Remotes::new();
     r.work("agent work");
-    let mut message = bind_message(vec![r.served.clone()]);
-    message["repos"] = json!([{"git_dir": r.repo.join(".git"), "at": "", "remotes": ["work:fetch=heads,push=ns/"]}]);
-    let reply = control(&r.w.f, &message);
+    let reply = bind(
+        &r.w.f,
+        vec![
+            json!({"git_dir": r.repo.join(".git"), "at": "", "remotes": ["work:fetch=heads,push=ns/"]}),
+        ],
+    );
     assert_eq!(reply["ok"], false);
     assert!(
         reply["error"].as_str().unwrap().contains("invalid remote"),

@@ -1,15 +1,15 @@
 //! bottle serve, as bottle talks to it: on its control socket in bottle's home, a JSON line per
-//! request (serve/mod.rs says what it answers). bind() has it answer a bottle's machine (starting it,
-//! if it isn't running), release() stops that, and start() and stop() are `bottle serve start` and
-//! `stop`. bottle-vm decides a bottle's connections itself, by the policy its machine was made with
+//! request (serve/mod.rs says what it answers). sync() has it answer what the bottles' records say,
+//! and waits until it does (starting it, if it isn't running, for a bottle to answer), tell() asks the
+//! same without waiting, and start() and stop() are `bottle serve start` and `stop`. bottle-vm
+//! decides a bottle's connections itself, by the policy its machine was made with
 //! (services::network), and gives bottle serve the ones that policy routes to it, on a socket per
 //! service (services_sockets).
 //!
-//! A bind says all bottle serve needs of a bottle (its machine, runner, repos, features,
-//! permissions, labels and ssh grants, and what to forward to its runner: control.rs), so bottle
-//! serve reads no record of bottle's; when it starts, it's given the bottles whose machines are
-//! running, to answer before anyone else: what its caller's restore says (Serve::new). A command finds it running this
-//! program, or restarts it first: one running another may not know what's asked of it.
+//! What bottle serve answers is what the records say (bottles::bindings): it reads them as it starts,
+//! and again as it's asked to sync, so whoever changes a record of what's to be answered asks it to
+//! sync after. A command finds it running this program, or restarts it first: one running another may
+//! not know what's asked of it.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::control::{Bind, Reply, Request};
+use crate::control::{Reply, Request};
 use crate::lock::{Held, Lock};
 use crate::task::Task;
 
@@ -76,42 +76,51 @@ pub fn code_hash() -> String {
     crate::control::code()
 }
 
-/// What bottle serve is to answer as it starts: every bottle there is to answer.
-pub type Restore = fn(&Task) -> Result<Vec<Bind>, String>;
-
 /// bottle serve, as a command talks to it: whether the command has seen it running this program
-/// (asked once a command, see ensure_current), and what a bottle serve it starts is to answer first
-/// (`restore`). Made by each command, as part of what it knows of bottles (bottles::Known), or for
-/// `bottle serve start`.
+/// (asked once a command, see ensure_current). Made by each command, as part of what it knows of
+/// bottles (bottles::Known), or for `bottle serve start`.
 pub struct Serve {
     current: Cell<bool>,
     task: Task,
-    restore: Restore,
 }
 
 impl Serve {
-    pub fn new(task: &Task, restore: Restore) -> Serve {
+    pub fn new(task: &Task) -> Serve {
         Serve {
             current: Cell::new(false),
             task: task.clone(),
-            restore,
         }
     }
 
-    /// Have bottle serve answer a bottle's machine, starting bottle serve if it isn't running. Its
-    /// credentials are read as it's bound: a login reaches a bottle when it's next started, or when
-    /// bottle serve is.
-    pub fn bind(&self, bind: Bind) -> Result<(), String> {
-        self.request(&Request::Bind(Box::new(bind)), true)
-            .map(|_| ())
+    /// Have bottle serve answer what the bottles' records say, and wait until it does. With
+    /// `bottle`, bottle serve is started if it isn't running, and this waits until it answers that
+    /// bottle, its runner's forward up, or says why it doesn't. Without, bottle serve that isn't
+    /// running is left so: the next one reads the records as it starts. A bottle's credentials are
+    /// read as it's first answered: a login reaches a bottle when it's next started, or when bottle
+    /// serve is.
+    pub fn sync(&self, bottle: Option<&str>) -> Result<(), String> {
+        let sync = Request::Sync {
+            bottle: bottle.map(String::from),
+        };
+        self.request(&sync, bottle.is_some()).map(|_| ())
     }
 
-    /// Stop answering `bottle`'s machine, if bottle serve is running at all.
-    pub fn release(&self, bottle: &str) -> Result<(), String> {
-        let release = Request::Release {
-            bottle: bottle.into(),
+    /// As sync for `bottle`, without waiting for it: what's slow of answering it (its runner's forward)
+    /// is under way while this goes on.
+    pub fn tell(&self, bottle: &str) -> Result<(), String> {
+        self.ensure_current()?;
+        let sync = Request::Sync {
+            bottle: Some(bottle.into()),
         };
-        self.request(&release, false).map(|_| ())
+        match UnixStream::connect(control()) {
+            Ok(stream) => {
+                let line = format!("{}\n", serde_json::to_string(&sync).unwrap());
+                let _ = (&stream).write_all(line.as_bytes());
+                Ok(())
+            }
+            // Started, it reads the records as it starts.
+            Err(_) => self.up().map(|_| ()),
+        }
     }
 
     /// What `bottle` says to the snapshot address, from now until the Listening is dropped, starting
@@ -142,7 +151,6 @@ impl Serve {
         Serve {
             current: self.current.clone(),
             task: self.task.undoing(),
-            restore: self.restore,
         }
     }
 
@@ -173,7 +181,7 @@ impl Serve {
             Err(Failure::NotRunning) => {}
             Err(Failure::Other(e)) => return Err(e),
         }
-        start_daemon(&held, &self.task, self.restore)?;
+        start_daemon(&held)?;
         Ok(true)
     }
 }
@@ -284,7 +292,7 @@ impl Serve {
         let held = changing(&self.task)?;
         let was = stop_now(&held)?;
         if was || !if_running {
-            start_daemon(&held, &self.task, self.restore)?;
+            start_daemon(&held)?;
             self.current.set(true);
         }
         Ok(was)
@@ -310,8 +318,7 @@ impl Serve {
         self.ensure_current()?;
         let op = match message {
             Request::Ping => "ping",
-            Request::Bind(_) => "bind",
-            Request::Release { .. } => "release",
+            Request::Sync { .. } => "sync",
             Request::Shutdown => "shutdown",
             Request::Listen { .. } => "listen",
         };
@@ -382,18 +389,10 @@ fn send(message: &Request, timeout: Duration) -> Result<Reply, Failure> {
 }
 
 /// bottle serve, this program's `serve`, on bottle serve's sockets, for whoever asks to run as they
-/// like, and what it's to be given on stdin: the bottles to answer (restore).
-pub fn command(task: &Task, restore: Restore) -> Result<(Command, String), String> {
-    let restore: Vec<Request> = restore(task)?
-        .into_iter()
-        .map(|bind| Request::Bind(Box::new(bind)))
-        .collect();
-    let restore = serde_json::to_string(&restore).unwrap();
+/// like.
+pub fn command() -> Command {
     let mut command = Command::new(crate::me());
-    command
-        .args(["serve", "--control"])
-        .arg(control())
-        .arg("--restore");
+    command.args(["serve", "--control"]).arg(control());
     for (name, path) in services_sockets() {
         command
             .arg("--service")
@@ -403,14 +402,14 @@ pub fn command(task: &Task, restore: Restore) -> Result<(Command, String), Strin
         .env("BOTTLE_HOME", crate::home())
         .env("BOTTLE_FEATURES", crate::features::dir())
         .env("BOTTLE_RUNNER", crate::machines::binary())
-        .stdin(Stdio::piped());
-    Ok((command, restore))
+        .stdin(Stdio::null());
+    command
 }
 
 /// bottle serve started, to outlive this process: in a session of its own and in / (a machine's
 /// directory may be deleted while it runs, and then every git it runs fails), its output in its log.
-fn launch(_: &Held, task: &Task, restore: Restore) -> Result<(), String> {
-    let (mut command, restore) = command(task, restore)?;
+fn launch(_: &Held) -> Result<(), String> {
+    let mut command = command();
     let log = crate::log::open(LOG).map_err(|e| format!("{}: {e}", log_path().display()))?;
     command
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -424,15 +423,13 @@ fn launch(_: &Held, task: &Task, restore: Restore) -> Result<(), String> {
             Ok(())
         });
     }
-    let mut child = command.spawn().map_err(|e| format!("bottle serve: {e}"))?;
-    let mut stdin = child.stdin.take().unwrap();
-    let _ = stdin.write_all(restore.as_bytes());
+    command.spawn().map_err(|e| format!("bottle serve: {e}"))?;
     Ok(())
 }
 
-fn start_daemon(held: &Held, task: &Task, restore: Restore) -> Result<(), String> {
+fn start_daemon(held: &Held) -> Result<(), String> {
     crate::log::log!("daemon", "starting bottle serve");
-    launch(held, task, restore)?;
+    launch(held)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         match send(&Request::Ping, DEFAULT_TIMEOUT) {

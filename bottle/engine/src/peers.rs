@@ -288,7 +288,6 @@ mod tests {
             labels: Default::default(),
             repo: None,
             ssh: Vec::new(),
-            forwards: Vec::new(),
         }
     }
 

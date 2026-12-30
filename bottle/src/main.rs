@@ -4,7 +4,7 @@
 //!
 //! Beside the commands a person types (`bottle --help`), it's its own helper, as bottle runs it:
 //!
-//!     bottle serve --control PATH --service NAME=PATH... [--restore]   (bottle serve itself)
+//!     bottle serve --control PATH --service NAME=PATH...   (bottle serve itself)
 //!     bottle ssh-relay WHAT COMMAND...   (an ssh connection bottle serve took)
 //!     bottle hook pre-receive|post-receive   (git's, for a bottle's push)
 //!     bottle hook lane-pre-receive   (git's, for the user's push to a thread's lane)

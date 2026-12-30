@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 mod serve;
 // Each test binary uses what it does of these.
 #[allow(unused_imports)]
-pub use serve::{Serve, bind, header};
+pub use serve::{Serve, header, record, write_record};
 
 pub const BOTTLE: &str = env!("CARGO_BIN_EXE_bottle");
 pub const STANDIN: &str = "the-egress-proxy-holds-the-real-one";

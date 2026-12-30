@@ -9,7 +9,6 @@ use bottle_formats::listing;
 use crate::task::Task;
 use crate::{daemon, runners};
 
-use super::bind::bindings;
 use super::record::Made;
 use super::{Bottle, load};
 
@@ -102,7 +101,7 @@ struct Learned {
 impl Known {
     pub fn new(task: Task) -> Known {
         Known {
-            serve: daemon::Serve::new(&task, bindings),
+            serve: daemon::Serve::new(&task),
             task,
             learned: Rc::default(),
         }

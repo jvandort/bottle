@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -16,11 +16,15 @@ pub struct Serve {
 }
 
 impl Serve {
-    pub fn start(tag: &str, env: &[(&str, String)], restore: Value) -> Serve {
+    /// Started with `records` the bottles' records, which it reads as it starts.
+    pub fn start(tag: &str, env: &[(&str, String)], records: Value) -> Serve {
         // Short: unix socket paths are.
         let dir = PathBuf::from(format!("/tmp/fs{tag}{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        for record in records.as_array().unwrap() {
+            write_record(&dir.join("home"), record);
+        }
         let log = fs::File::create(dir.join("serve.log")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_bottle"));
         command
@@ -37,21 +41,14 @@ impl Serve {
                         ]
                     }),
             )
-            .arg("--restore")
             .env("BOTTLE_HOME", dir.join("home"))
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log);
         for (k, v) in env {
             command.env(k, v);
         }
-        let mut child = command.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(restore.to_string().as_bytes())
-            .unwrap();
+        let child = command.spawn().unwrap();
         let serve = Serve { dir, child };
         serve.eventually("it answers", || {
             serve.control(json!({"op": "ping"})).is_some()
@@ -104,6 +101,19 @@ impl Serve {
             "{message}: {answer}; its log:\n{}",
             self.log()
         );
+    }
+
+    /// `record` written, as bottle writes a bottle's record, and synced to, as bottle then has it: the
+    /// bottle answered.
+    pub fn bind(&self, record: Value) {
+        write_record(&self.dir.join("home"), &record);
+        self.ok(json!({"op": "sync", "bottle": record["name"]}));
+    }
+
+    /// Bottle `name`'s record deleted, and synced to.
+    pub fn release(&self, name: &str) {
+        remove_record(&self.dir.join("home"), name);
+        self.ok(json!({"op": "sync"}));
     }
 
     /// A connection `machine`'s guest opened to `address`:`port`, as bottle-runner gives it here, to
@@ -195,11 +205,77 @@ pub fn header(
     out
 }
 
-pub fn bind(bottle: &str, machine: &str, extra: Value) -> Value {
-    let mut message = json!({"op": "bind", "bottle": bottle, "machine": machine, "runner": "local", "id": "1",
-                             "features": [], "repos": [], "permissions": [], "labels": {}, "ssh": []});
-    for (k, v) in extra.as_object().unwrap() {
-        message[k] = v.clone();
+/// A ready bottle's record, as bottle writes one, its machine its name: what bottle serve makes of it
+/// is as `extra` says, which takes what bottle serve is told of a bottle (control::Bind). A repo's
+/// git_dir is the repo it's mounted from, as its mount's is, and `repo` is the name of the first
+/// one's, or of a repo that's gone.
+pub fn record(bottle: &str, extra: Value) -> Value {
+    let field = |k: &str, default: Value| extra.get(k).cloned().unwrap_or(default);
+    let mut mounts: Vec<Value> = field("repos", json!([]))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|served| {
+            let at = served["at"].as_str().unwrap();
+            let repo = match served["git_dir"].as_str() {
+                Some(git_dir) => git_dir.strip_suffix("/.git").unwrap_or(git_dir).to_string(),
+                None => "/gone/repo".to_string(),
+            };
+            let remotes: Vec<Value> = served["remotes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|spec| remote(spec.as_str().unwrap()))
+                .collect();
+            json!({"path": format!("/{at}"), "repo": repo, "branch": null, "commit": "",
+                   "remotes": remotes, "at": at})
+        })
+        .collect();
+    if let Some(repo) = extra.get("repo").and_then(Value::as_str) {
+        assert!(
+            mounts.is_empty(),
+            "a bottle with repos is named after its first"
+        );
+        mounts.push(
+            json!({"path": "/w", "repo": format!("/gone/{repo}"), "branch": null,
+                           "commit": "", "remotes": [], "at": "w"}),
+        );
     }
-    message
+    json!({"name": bottle, "id": field("id", json!("1")), "image": "base", "created": 0.0,
+           "status": field("status", json!("ready")), "features": field("features", json!([])),
+           "spec": {"memory": "1G", "permissions": field("permissions", json!([])),
+                    "labels": field("labels", json!({}))},
+           "mounts": mounts, "context": "", "runner": field("runner", json!("local")),
+           "ssh": field("ssh", json!([])), "network_version": 0, "last_active": 0.0})
+}
+
+/// A remote as a record keeps it, from its spec, NAME:fetch=VIEW[,push=NS], unchecked.
+fn remote(spec: &str) -> Value {
+    let (name, rest) = spec.split_once(':').unwrap();
+    let mut remote = json!({"name": name, "fetch": "", "push": null});
+    for item in rest.split(',') {
+        let (k, v) = item.split_once('=').unwrap();
+        remote[k] = json!(v);
+    }
+    remote
+}
+
+/// Where bottle `name`'s record is in bottle home `home`: a thread's of its own.
+fn record_path(home: &Path, name: &str) -> PathBuf {
+    home.join("r")
+        .join(name)
+        .join("bottles")
+        .join(format!("{name}.json"))
+}
+
+/// `record` written in bottle home `home`.
+pub fn write_record(home: &Path, record: &Value) {
+    let path = record_path(home, record["name"].as_str().unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, record.to_string()).unwrap();
+}
+
+/// Bottle `name`'s record deleted from bottle home `home`.
+pub fn remove_record(home: &Path, name: &str) {
+    fs::remove_file(record_path(home, name)).unwrap();
 }

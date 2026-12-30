@@ -12,7 +12,6 @@ use crate::specs::Spec;
 use crate::task::Task;
 use crate::{builds, features, runners, services};
 
-use super::bind::binding;
 use super::context::{context, machine_env};
 use super::machine::runner_of;
 use super::machine::{
@@ -357,6 +356,9 @@ pub(super) fn bring_up(
         );
     }
     make(&bottle, owner)?;
+    // Told now, bottle serve forwards to its runner while its machine's made: start_machine waits
+    // for that, and finds it done. A failure here is start_machine's to say.
+    let _ = known.serve.tell(&bottle.name);
     let bottle = match run_machine(known, bottle.clone(), mounted, restored, image) {
         Ok(bottle) => bottle,
         Err(failure) => {
@@ -512,7 +514,7 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
             b.ssh = bottle.ssh.clone();
             b.context = bottle.context.clone();
         })?;
-        known.serve.bind(binding(known.task(), &bottle)?)?;
+        known.serve.sync(Some(name))?;
         point_at_host(known.task(), &bottle)?;
         for grant in &bottle.ssh {
             let_in(known, &bottle, grant)?;
@@ -522,11 +524,11 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
     if let Err(e) = joined {
         let known = &known.undoing();
         (|| {
-            let before = update(name, |b| {
+            update(name, |b| {
                 b.ssh = before.ssh.clone();
                 b.context = before.context.clone();
             })?;
-            known.serve.bind(binding(known.task(), &before)?)
+            known.serve.sync(Some(name))
         })()
         .map_err(|undo| format!("{e}; putting {name} back also failed: {undo}"))?;
         return Err(e);
@@ -575,7 +577,7 @@ pub fn add_mounts(
             b.mounts = bottle.mounts.clone();
             b.context = bottle.context.clone();
         })?;
-        known.serve.bind(binding(known.task(), &bottle)?)?;
+        known.serve.sync(Some(name))?;
         init_mounts(known.task(), &bottle, &mounts, &[], &BTreeMap::new())
     });
     if let Err(e) = added {
@@ -585,7 +587,7 @@ pub fn add_mounts(
                 b.mounts = before.mounts.clone();
                 b.context = before.context.clone();
             })?;
-            known.serve.bind(binding(known.task(), &before)?)?;
+            known.serve.sync(Some(name))?;
             exec_setting_up(
                 known.task(),
                 &before,
