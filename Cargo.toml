@@ -21,6 +21,8 @@ bottle-build = { path = "bottle/build" }
 bottle-oci = { path = "bottle/oci" }
 bottle-net = { path = "vm/net" }
 bottle-vm = { path = "vm/machine" }
+# URLs, as RFC 3986 has them: refused, not mended, if they aren't.
+fluent-uri = { version = "0.4.1", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 # xz, which Debian's package indexes are, in Rust alone: read, never written.

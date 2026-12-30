@@ -37,6 +37,7 @@ use crate::zones::{Which, Zone};
 mod archive;
 mod busy;
 mod checkouts;
+mod claims;
 mod detach;
 pub mod disks;
 mod lifecycle;
@@ -56,6 +57,7 @@ mod zone;
 pub use crate::zones::Settings;
 pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchive};
 pub use checkouts::{places, unchanged, working};
+pub use claims::{Refused, claim, claims, unclaim};
 pub use detach::{Clearing, Did, attach_runner, detaching};
 pub use lifecycle::{
     Plan, YourLane, create, delete, delete_branch, drop_review, rename, set_settings, unmerged,
@@ -64,7 +66,7 @@ pub use listing::listed;
 pub use others::{Given, of_other_repos, others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
-    Thread, all, archived, exists, is_name, load, load_any, notes_dir, snapshot_size,
+    Thread, all, archived, exists, is_name, load, load_any, notes_dir, of_bottle, snapshot_size,
     snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};

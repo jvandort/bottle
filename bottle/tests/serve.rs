@@ -636,6 +636,60 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     let answer = send("src", "far", "hi");
     assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
 
+    // A thread claims links, which it's listed with, whatever its permissions.
+    let claims = |bottle: &str, method: &str, body: &str| -> String {
+        let request = format!(
+            "{method} /claims HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        String::from_utf8_lossy(&serve.flow(
+            "bottles",
+            [192, 0, 2, 1],
+            80,
+            None,
+            false,
+            bottle,
+            request.as_bytes(),
+        ))
+        .into_owned()
+    };
+    let (one, two) = ("https://example.com/issue/1", "http://example.com/?id=2#c3");
+    let link = |link: &str| json!({ "link": link }).to_string();
+    for (method, asked, now) in [
+        ("POST", one, json!([one])),
+        ("POST", two, json!([one, two])),
+        ("POST", one, json!([one, two])),
+        ("DELETE", one, json!([two])),
+    ] {
+        let answer = claims("app-foo", method, &link(asked));
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let said: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(said, json!({ "claims": now }));
+    }
+    assert!(claims("src", "POST", &link(two)).starts_with("HTTP/1.1 200"));
+    let threads = listed("src");
+    assert_eq!(threads["threads"][0]["claims"], json!([two]));
+    let foo = &threads["zones"][0]["threads"][1];
+    assert_eq!(
+        (&foo["thread"], &foo["claims"]),
+        (&json!("foo"), &json!([two]))
+    );
+    for (bottle, method, body, why) in [
+        ("app-foo", "POST", link("fixing it"), "isn't a link"),
+        ("app-foo", "DELETE", link(one), "doesn't claim that"),
+        ("app-foo", "POST", "one".into(), "it takes"),
+        ("src-sidecar", "POST", link(one), "isn't a thread's"),
+    ] {
+        if bottle == "src-sidecar" {
+            serve.bind(record(bottle, json!({"path": "/src"})));
+        }
+        let answer = claims(bottle, method, &body);
+        assert!(
+            answer.starts_with("HTTP/1.1 400") && answer.contains(why),
+            "{answer}"
+        );
+    }
+
     // Any bottle's agent says it's at work, whatever it sends: the time of it, kept.
     let said = String::from_utf8_lossy(&serve.flow(
         "bottles",

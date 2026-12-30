@@ -840,7 +840,10 @@ A spec can also give the bottle `permissions`, what bottle serve lets it do beyo
 what every bottle may. There's one, `message-zone`: to list threads, and to send messages
 to a running one's bottle by its name rather than only answer one. The list is the zones
 in reach, as they nest, each with its threads but the archived ones: when each's agent last worked,
-its bottle's name if it's running, and its permissions. A spec can also give `labels`
+its bottle's name if it's running, the links it claims, and its permissions. Any thread's agent can
+claim a link to an issue, a pull request, or the like that its thread works on, and take it
+back: an http or https URL, of 512 characters at most, and 64 of them. More than one thread can
+claim the same one. A spec can also give `labels`
 (`{"labels": {"thread": "fix-it"}}`; bottle's say which thread a bottle is for).
 bottle serve checks the bottle's spec, never the bottle; the bottle sees its
 permissions as `BOTTLE_PERMISSIONS`, so its tools know what to offer. A thread's

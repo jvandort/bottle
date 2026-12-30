@@ -306,6 +306,14 @@ pub(super) fn snapshot(zone: &Zone, thread: &Thread) -> Option<PathBuf> {
         .filter(|slot| slot.join(snapshots::CLAUDE_ARCHIVE).exists())
 }
 
+/// The thread whose bottle is `bottle`, and its zone.
+pub fn of_bottle(bottle: &str) -> Option<(Zone, Thread)> {
+    crate::zones::known().into_iter().find_map(|zone| {
+        let thread = all(&zone).ok()?.into_iter().find(|t| t.bottle == bottle)?;
+        Some((zone, thread))
+    })
+}
+
 /// Where the thread's notes are kept: in its directory, so a rename takes them along.
 pub fn notes_dir(zone: &Zone, name: &str) -> PathBuf {
     directory(zone, name).join("notes")

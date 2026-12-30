@@ -11,7 +11,7 @@ use crate::activity;
 use crate::bottles::{self, Bottle};
 use crate::zones::{self, Which, Zone};
 
-use super::{Thread, all};
+use super::{Thread, all, claims};
 
 /// A zone, its threads, most recently active first, those with no record of it last, and the zones in it,
 /// each in the nearest one around it.
@@ -39,6 +39,9 @@ pub struct Told {
     /// Its bottle's name, which a message goes to, if that's running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bottle: Option<String>,
+    /// The links it claims to work on (claims.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
 }
@@ -111,6 +114,7 @@ impl Asked<'_> {
             you: thread.bottle == self.you,
             active: active.map(minute),
             bottle: (self.running)(&thread.bottle).then(|| thread.bottle.clone()),
+            claims: claims(zone, thread)?,
             // Those it has, or its next bottle would.
             permissions: match bottle {
                 Some(bottle) => bottle.spec.permissions.clone(),

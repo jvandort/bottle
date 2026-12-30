@@ -14,7 +14,8 @@
 # is POSTed to bottle serve at http://messages.bottle.internal/, which runs send in the
 # bottle it's for, and the tool's result is bottle serve's answer: delivered, or why
 # not. A bottle with the message-zone permission can also send to a bottle's
-# name, and has a tool, list_threads, that lists the threads it reaches. Which tools serve
+# name, and has a tool, list_threads, that lists the threads it reaches. Any
+# has claim and unclaim, for what its thread works on, by link. Which tools serve
 # offers, it reads from BOTTLE_PERMISSIONS; what they may do, bottle serve decides.
 #
 # The two meet in the spool, where an event is a file that moves through three
@@ -68,9 +69,16 @@ tools="$(jq -nc \
       properties: {to: {type: "string", description: $to}, text: {type: "string", description: "The message"}}},
     _meta: {"anthropic/alwaysLoad": true}}]
   + if $list then [{name: "list_threads",
-    description: "List the threads in your zone and the zones beneath it, as those zones nest. Each has active, when its agent last worked, in UTC, whether or not it'"'"'s running (left out if there'"'"'s no record of it), its bottle, which send takes as to, if it'"'"'s running, and its permissions, if any: one with message-zone can list and message the threads beneath it as you can.",
+    description: "List the threads in your zone and the zones beneath it, as those zones nest. Each has active, when its agent last worked, in UTC, whether or not it'"'"'s running (left out if there'"'"'s no record of it), its bottle, which send takes as to, if it'"'"'s running, claims, the links to what it works on, if any, and its permissions, if any: one with message-zone can list and message the threads beneath it as you can.",
     inputSchema: {type: "object", properties: {}},
-    _meta: {"anthropic/alwaysLoad": true}}] else [] end')"
+    _meta: {"anthropic/alwaysLoad": true}}] else [] end
+  + ({type: "object", required: ["link"], properties: {link: {type: "string", description: "Its http or https URL"}}} as $link
+    | [{name: "claim",
+      description: "Claim an issue, a pull request, or the like that this thread works on: threads that list this one are told of it. Another thread may claim it too. Answers with all this thread claims.",
+      inputSchema: $link},
+    {name: "unclaim",
+      description: "Take back a claim of this thread'"'"'s, once it no longer works on that. Answers with what it still claims.",
+      inputSchema: $link}])')"
 
 # One line of JSON to Claude Code. The spool watcher and the request loop both
 # write, so each takes the lock for its line.
@@ -95,11 +103,19 @@ call() {
         error=false || error=true ;;
     list_threads)
       reply="$(curl -sS --max-time 30 --fail-with-body "$bottles" 2>&1)" && error=false || error=true ;;
+    claim) reply="$(claims POST "$1")" && error=false || error=true ;;
+    unclaim) reply="$(claims DELETE "$1")" && error=false || error=true ;;
     *)
       reply="no such tool" error=true ;;
   esac
   emit "$(printf '%s' "$1" | jq -c --arg reply "$reply" --argjson error "$error" \
     '{jsonrpc: "2.0", id, result: {content: [{type: "text", text: $reply}], isError: $error}}')"
+}
+
+# Has the thread claim, or no longer (method $1), the link in tools/call request $2.
+claims() {
+  printf '%s' "$2" | jq -c '.params.arguments // {} | {link}' |
+    curl -sS --max-time 30 --fail-with-body -X "$1" -H 'Content-Type: application/json' --data-binary @- "${bottles%/}/claims" 2>&1
 }
 
 # Claims and forwards event $1, unless send withdrew it first.

@@ -2,9 +2,12 @@
 //! threads it reaches, in their zones (threads::within); and for any, `POST
 //! http://bottle.internal/activity`, its agent at work (activity.rs), whatever the body says, and
 //! `POST http://bottle.internal/typing`, someone typing at its Claude, which counts only while a
-//! snapshot is due (activity::typing).
+//! snapshot is due (activity::typing). `POST http://bottle.internal/claims` with `{"link": ...}` has
+//! its thread claim that (threads::claim), and DELETE no longer, each answered with what it claims.
 
 use std::os::unix::net::UnixStream;
+
+use bottle_engine::threads::{self, Refused};
 
 use super::http;
 use super::service::{Caller, Flow, Service};
@@ -15,11 +18,15 @@ pub struct Bottles;
 impl Service for Bottles {
     fn serve(&self, caller: &Caller, stream: UnixStream) -> Flow {
         // An event's body is read past, unread: it says nothing that counts.
-        let (head, _, mut writer) = match http::read_request(stream, 64 * 1024) {
+        let (head, body, mut writer) = match http::read_request(stream, 64 * 1024) {
             Ok(request) => request,
             Err(outcome) => return Flow::new("bottles", outcome),
         };
-        self.answer(caller, &head, head.path_and_query().0, &mut writer)
+        let path = head.path_and_query().0;
+        if path == "/claims" && ["POST", "DELETE"].contains(&head.method.as_str()) {
+            return claims(caller, head.method == "POST", &body, &mut writer);
+        }
+        self.answer(caller, &head, path, &mut writer)
     }
 }
 
@@ -73,7 +80,7 @@ impl Bottles {
                 &mut writer,
                 405,
                 "Method Not Allowed",
-                b"GET / for the threads you reach, or POST /activity or /typing\n",
+                b"GET / for the threads you reach, POST /activity or /typing, or POST or DELETE /claims\n",
                 "text/plain",
             );
             return Flow::new("bottles", "bad-request");
@@ -110,4 +117,33 @@ impl Bottles {
         );
         Flow::new("bottles", "threads")
     }
+}
+
+/// Claims what `body` links to for the caller's thread, or no longer does.
+fn claims(caller: &Caller, claim: bool, body: &[u8], writer: &mut UnixStream) -> Flow {
+    let bottle = &caller.bottle.bind.bottle;
+    let link = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|b| b["link"].as_str().map(String::from));
+    let claimed = match link {
+        None => Err(Refused::Asked(r#"it takes {"link": "https://..."}"#.into())),
+        Some(link) if claim => threads::claim(bottle, &link),
+        Some(link) => threads::unclaim(bottle, &link),
+    };
+    let (status, reason, text, outcome) = match claimed {
+        Ok(claims) => {
+            let claims = serde_json::json!({ "claims": claims });
+            let outcome = if claim { "claimed" } else { "unclaimed" };
+            (200, "OK", claims.to_string(), outcome)
+        }
+        Err(Refused::Asked(why)) => (400, "Bad Request", why, "claim-refused"),
+        Err(Refused::Failed(why)) => (500, "Internal Server Error", why, "claim-failed"),
+    };
+    let kind = if status == 200 {
+        "application/json"
+    } else {
+        "text/plain"
+    };
+    http::respond(writer, status, reason, format!("{text}\n").as_bytes(), kind);
+    Flow::new("bottles", outcome)
 }

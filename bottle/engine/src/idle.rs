@@ -49,7 +49,7 @@ fn put_off() -> Duration {
 /// Someone typing at `bottle`'s Claude (activity::typing), its thread's last snapshot looked up:
 /// whether it counted. A bottle that's no thread's has none.
 pub fn typing(bottle: &str) -> std::io::Result<bool> {
-    let taken = thread_of(bottle).and_then(|(zone, thread)| taken(&zone, &thread));
+    let taken = threads::of_bottle(bottle).and_then(|(zone, thread)| taken(&zone, &thread));
     crate::activity::typing(bottle, taken)
 }
 
@@ -57,17 +57,6 @@ pub fn typing(bottle: &str) -> std::io::Result<bool> {
 fn taken(zone: &Zone, thread: &Thread) -> Option<SystemTime> {
     threads::snapshot_taken(zone, thread)
         .map(|t| SystemTime::UNIX_EPOCH + Duration::from_secs_f64(t))
-}
-
-/// The thread whose bottle is `bottle`, and its repo.
-fn thread_of(bottle: &str) -> Option<(Zone, Thread)> {
-    crate::zones::known().into_iter().find_map(|zone| {
-        let thread = threads::all(&zone)
-            .ok()?
-            .into_iter()
-            .find(|t| t.bottle == bottle)?;
-        Some((zone, thread))
-    })
 }
 
 /// A thread to snapshot, its agent at rest.
@@ -95,7 +84,7 @@ impl Idle {
         {
             return None;
         }
-        let (zone, thread) = thread_of(bottle)?;
+        let (zone, thread) = threads::of_bottle(bottle)?;
         if taken(&zone, &thread).is_some_and(|taken| crate::activity::quiet_since(bottle, taken)) {
             return None;
         }
