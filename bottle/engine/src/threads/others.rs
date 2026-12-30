@@ -37,16 +37,16 @@ pub(super) fn place(root: &str, name: &str, taken: &[&str]) -> String {
     }
 }
 
-/// `repo`'s other repos with those at `add` added and those named `remove` taken away, checked but
-/// not saved.
+/// Other repos `all` of `repo`'s, with those at `add` added and those named `remove` taken away,
+/// checked but not saved.
 ///
 /// One of the name of one that's gone is that one, moved.
 pub fn others_changed(
     repo: &Repo,
+    mut all: Vec<OtherRepo>,
     add: &[String],
     remove: &[String],
 ) -> Result<Vec<OtherRepo>, String> {
-    let mut all = repo.repos()?;
     for name in remove {
         let Some(at) = all.iter().position(|r| r.name == *name) else {
             let there: Vec<&str> = all.iter().map(|r| r.name.as_str()).collect();
@@ -203,10 +203,16 @@ fn expanded(path: &str) -> PathBuf {
     }
 }
 
-/// Save `others` as `repo`'s other repos. A thread that has one of them where it no longer is has it
-/// where it's now said to be: the names of those threads.
-pub fn save_others(task: &Task, repo: &Repo, others: &[OtherRepo]) -> Result<Vec<String>, String> {
-    repo.save_repos(others)?;
+/// Save `repo`'s other repos with those at `add` added and those named `remove` taken away, as they
+/// are once its lock is held (others_changed). A thread that has one of them where it no longer is
+/// has it where it's now said to be. The repos saved, and the names of those threads.
+pub fn save_others(
+    task: &Task,
+    repo: &Repo,
+    add: &[String],
+    remove: &[String],
+) -> Result<(Vec<OtherRepo>, Vec<String>), String> {
+    let others = &repo.update_repos(|all| others_changed(repo, all, add, remove))?;
     remember(others)?;
     let mut moved = Vec::new();
     for thread in every(repo)? {
@@ -219,7 +225,7 @@ pub fn save_others(task: &Task, repo: &Repo, others: &[OtherRepo]) -> Result<Vec
             moved.push(thread.name);
         }
     }
-    Ok(moved)
+    Ok((others.clone(), moved))
 }
 
 /// A repo a running thread has been given.

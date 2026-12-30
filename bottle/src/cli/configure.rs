@@ -159,14 +159,14 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
         );
         return Ok(0);
     }
-    let mut spec = Spec::default();
-    let others = threads::others_changed(repo, &add, &remove)?;
+    // Checked before anything's saved, the runner included, and made again of the settings as they
+    // are once the repo's lock is held, as they're saved.
+    threads::others_changed(repo, repo.repos()?, &add, &remove)?;
+    let spec_of = |current: &Spec| {
+        engine::validate_spec(&repos::check_repo_spec(changes.to_spec(current)?, which)?)
+    };
     if changes.any_of_spec() {
-        // Checked before anything's saved, the runner included.
-        spec = engine::validate_spec(&repos::check_repo_spec(
-            changes.to_spec(&repo.spec_for(which)?)?,
-            which,
-        )?)?;
+        spec_of(&repo.spec_for(which)?)?;
     }
     match &changes.runner {
         Set::Kept => {}
@@ -182,7 +182,7 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
         ),
     };
     if changes.any_of_spec() {
-        repo.save_spec_for(which, &spec)?;
+        let spec = repo.update_spec_for(which, spec_of)?;
         println!(
             "Set {whose} spec: {}{}{hint}",
             spec_text(&spec),
@@ -195,13 +195,19 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
         );
     }
     if changes_others {
-        save_others(engine, repo, &others)?;
+        save_others(engine, repo, &add, &remove)?;
     }
     Ok(0)
 }
 
-fn save_others(engine: &Engine, repo: &Repo, others: &[OtherRepo]) -> Result<(), String> {
-    let moved = threads::save_others(engine.task(), repo, others)?;
+fn save_others(
+    engine: &Engine,
+    repo: &Repo,
+    add: &[String],
+    remove: &[String],
+) -> Result<(), String> {
+    let (others, moved) = threads::save_others(engine.task(), repo, add, remove)?;
+    let others = others.as_slice();
     println!(
         "Set {}'s other repos: {}. A thread gets one with its next bottle, a paused one as it resumes, and \
          keeps those it has.",

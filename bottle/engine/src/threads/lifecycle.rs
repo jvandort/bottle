@@ -148,12 +148,9 @@ pub(super) fn make_bottle(
     }
     // Checked again each time: a feature can have changed since the spec was saved. The repo's is
     // saved as checked: validating drops what bottle doesn't know.
-    let repos_spec =
-        engine::validate_spec(&check_repo_spec(repo.spec_for(Which::Own)?, Which::Own)?)?;
-    repo.remember()?;
-    if repo.spec()?.as_ref() != Some(&repos_spec) {
-        repo.save_spec(&repos_spec)?;
-    }
+    let repos_spec = repo.update_spec_for(Which::Own, |spec| {
+        engine::validate_spec(&check_repo_spec(spec.clone(), Which::Own)?)
+    })?;
     let spec = if thread.settings.changes_spec() {
         engine::validate_spec(&check_repo_spec(
             thread.settings.over(&repos_spec),

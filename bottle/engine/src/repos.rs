@@ -17,6 +17,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::git::{bottle_git, git};
+use crate::lock::{Held, Lock};
 use crate::shell::quote as q;
 use crate::specs::Spec;
 use crate::store;
@@ -265,33 +266,44 @@ impl Repo {
         Ok(Some(spec))
     }
 
-    pub fn save_spec(&self, spec: &Spec) -> Result<(), String> {
-        self.remember()?;
-        store::write_json(&self.spec_path(), spec)
+    /// The lock on its settings, held while they're read and written, so that what one writer
+    /// changes another doesn't undo. Each change is short.
+    fn lock(&self) -> Result<Held, String> {
+        let dir = self.directory();
+        fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Lock::at(dir.join("repo.lock")).wait("changing its settings")
     }
 
     /// Give the repo its directory, if it hasn't one yet.
     pub fn remember(&self) -> Result<(), String> {
-        if !self.record_path().exists() {
-            self.save_record(None, &[], &Settings::default())?;
+        if self.record_path().exists() {
+            return Ok(());
         }
-        Ok(())
+        self.change_record(|_, _, _| Ok(()))
     }
 
-    fn save_record(
+    /// Its record, as `change` changes its runner, other repos, and sidecar settings, as they are
+    /// once its lock is held: only what `change` sets is set.
+    fn change_record<T>(
         &self,
-        runner: Option<&str>,
-        repos: &[OtherRepo],
-        sidecar: &Settings,
-    ) -> Result<(), String> {
+        change: impl FnOnce(
+            &mut Option<String>,
+            &mut Vec<OtherRepo>,
+            &mut Settings,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _held = self.lock()?;
+        let (mut runner, mut repos, mut sidecar) = (self.runner()?, self.repos()?, self.sidecar()?);
+        let changed = change(&mut runner, &mut repos, &mut sidecar)?;
         let record = Record {
             name: &self.name,
             path: self.path.to_string_lossy().into_owned(),
-            runner,
-            repos,
-            sidecar,
+            runner: runner.as_deref().filter(|r| !r.is_empty()),
+            repos: &repos,
+            sidecar: &sidecar,
         };
-        store::write_json(&self.record_path(), &record)
+        store::write_json(&self.record_path(), &record)?;
+        Ok(changed)
     }
 
     /// The spec `which` of its threads' bottles are made from, but for what a thread says itself.
@@ -303,15 +315,34 @@ impl Repo {
         })
     }
 
-    pub fn save_spec_for(&self, which: Which, spec: &Spec) -> Result<(), String> {
+    /// The spec `which` of its threads' bottles are made from, as `change` makes it of what it is
+    /// once the repo's lock is held, saved if that's not what's saved.
+    pub fn update_spec_for(
+        &self,
+        which: Which,
+        change: impl FnOnce(&Spec) -> Result<Spec, String>,
+    ) -> Result<Spec, String> {
         match which {
-            Which::Own => self.save_spec(spec),
-            Which::Sidecar => self.save_sidecar(&Settings {
-                features: spec.features.clone(),
-                memory: Some(spec.memory.clone()),
-                nested: spec.nested.then_some(true),
-                runner: self.sidecar()?.runner,
-                disks: spec.disks.clone(),
+            Which::Own => {
+                self.remember()?;
+                let _held = self.lock()?;
+                let saved = self.spec()?;
+                let spec = change(saved.as_ref().unwrap_or(&which.default_spec()))?;
+                if saved.as_ref() != Some(&spec) {
+                    store::write_json(&self.spec_path(), &spec)?;
+                }
+                Ok(spec)
+            }
+            Which::Sidecar => self.change_record(|_, _, sidecar| {
+                let spec = change(&sidecar.over(&which.default_spec()))?;
+                *sidecar = Settings {
+                    features: spec.features.clone(),
+                    memory: Some(spec.memory.clone()),
+                    nested: spec.nested.then_some(true),
+                    runner: sidecar.runner.take(),
+                    disks: spec.disks.clone(),
+                };
+                Ok(spec)
             }),
         }
     }
@@ -326,13 +357,14 @@ impl Repo {
     }
 
     pub fn save_runner_for(&self, which: Which, runner: Option<&str>) -> Result<(), String> {
-        match which {
-            Which::Own => self.save_runner(runner),
-            Which::Sidecar => self.save_sidecar(&Settings {
-                runner: runner.filter(|r| !r.is_empty()).map(String::from),
-                ..self.sidecar()?
-            }),
-        }
+        let runner = runner.filter(|r| !r.is_empty()).map(String::from);
+        self.change_record(|own, _, sidecar| {
+            match which {
+                Which::Own => *own = runner,
+                Which::Sidecar => sidecar.runner = runner,
+            }
+            Ok(())
+        })
     }
 
     /// The runner its threads' bottles are made on, unless a thread says otherwise; None: bottle's
@@ -340,14 +372,6 @@ impl Repo {
     pub fn runner(&self) -> Result<Option<String>, String> {
         Ok(store::read_json(&self.record_path())?
             .and_then(|r| r.get("runner").and_then(Value::as_str).map(String::from)))
-    }
-
-    pub fn save_runner(&self, runner: Option<&str>) -> Result<(), String> {
-        self.save_record(
-            runner.filter(|r| !r.is_empty()),
-            &self.repos()?,
-            &self.sidecar()?,
-        )
     }
 
     /// The other repos its threads work in too, from their next bottles on. What a thread has is its
@@ -361,8 +385,15 @@ impl Repo {
         }
     }
 
-    pub fn save_repos(&self, repos: &[OtherRepo]) -> Result<(), String> {
-        self.save_record(self.runner()?.as_deref(), repos, &self.sidecar()?)
+    /// Its other repos, as `change` makes them of what they are once the repo's lock is held.
+    pub fn update_repos(
+        &self,
+        change: impl FnOnce(Vec<OtherRepo>) -> Result<Vec<OtherRepo>, String>,
+    ) -> Result<Vec<OtherRepo>, String> {
+        self.change_record(|_, repos, _| {
+            *repos = change(std::mem::take(repos))?;
+            Ok(repos.clone())
+        })
     }
 
     /// What its threads' sidecars have, over what a new one does, as its record keeps it.
@@ -373,10 +404,6 @@ impl Repo {
             Some(sidecar) => serde_json::from_value(sidecar)
                 .map_err(|e| format!("{}: {e}", self.record_path().display())),
         }
-    }
-
-    fn save_sidecar(&self, sidecar: &Settings) -> Result<(), String> {
-        self.save_record(self.runner()?.as_deref(), &self.repos()?, sidecar)
     }
 }
 
@@ -816,8 +843,10 @@ mod tests {
             "not in a git repo; bottle works on the repo you're in"
         );
         assert!(known().is_empty());
-        repo.save_spec(&Spec::of(json!({"features": [], "memory": "2G"})))
-            .unwrap();
+        repo.update_spec_for(Which::Own, |_| {
+            Ok(Spec::of(json!({"features": [], "memory": "2G"})))
+        })
+        .unwrap();
         assert_eq!(known(), std::slice::from_ref(&repo));
         assert_eq!(
             repo.spec().unwrap().unwrap(),
