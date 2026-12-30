@@ -21,7 +21,7 @@
 //! a new one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -37,6 +37,7 @@ use crate::features::BASE;
 use crate::features::repo::RepoFeature;
 use crate::features::{self, Feature};
 use crate::images::{self, Hashes, MOUNT, On, Recipe};
+use crate::lock::{Held, Lock};
 use crate::runners::Runner;
 use crate::task::Task;
 use crate::{machines, updates};
@@ -203,23 +204,23 @@ fn convert_old(there: &mut [Disk], cli: &machines::Cli) -> Result<(), String> {
 
 /// Held while a bottle's made on an image, from finding it until its machine is on it: the sweep
 /// waits for none, and is skipped meanwhile.
-pub struct Hold(#[allow(dead_code)] File);
+pub struct Hold(#[allow(dead_code)] Held);
 
-fn lock_file() -> Result<File, String> {
-    let path = crate::home().join(LOCK);
-    let opened = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path);
-    opened.map_err(|e| format!("{}: {e}", path.display()))
+fn lock() -> Lock {
+    Lock::at(crate::home().join(LOCK))
 }
 
-/// Held until it's dropped.
-pub fn hold() -> Result<Hold, String> {
-    let file = lock_file()?;
-    file.lock_shared().map_err(|e| format!("{LOCK}: {e}"))?;
-    Ok(Hold(file))
+/// Held until it's dropped, once no sweep is going on. Whoever waits is told why, and Ctrl-C ends
+/// the wait.
+pub fn hold(task: &Task) -> Result<Hold, String> {
+    let held = lock().share(task, |sweeping| {
+        crate::task::say!(
+            task,
+            "images",
+            "Waiting for bottle to finish {sweeping} (Ctrl-C to give up)..."
+        );
+    })?;
+    Ok(Hold(held))
 }
 
 /// Build the base image with the features in `specs`, and those of `repos`, in order, on
@@ -559,12 +560,9 @@ fn try_sweep(runner: &Runner) -> Result<(), String> {
     let Some(sweeping) = SWEEPING.get() else {
         return Ok(());
     };
-    let file = lock_file()?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(()),
-        Err(TryLockError::Error(e)) => return Err(format!("{LOCK}: {e}")),
-    }
+    let Some(_held) = lock().try_take("removing stale images")? else {
+        return Ok(());
+    };
     // First, so what they were on can go too. Each one's deletion sweeps again, which finds the lock
     // held, and leaves it to this one.
     (sweeping.first)(runner.task(), &runner.name);

@@ -112,7 +112,7 @@ pub fn create(known: &Known, order: &Order) -> Result<Bottle, String> {
         .map(|f| f.spec())
         .collect();
     // From finding its image until its machine is on it, and that's recorded: the sweep waits.
-    let held = builds::hold()?;
+    let held = builds::hold(known.task())?;
     let image = || {
         known.task().step("Checking its image", || {
             builds::ensure_built(&installed, &repo_features, &on)
