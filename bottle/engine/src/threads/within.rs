@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -122,7 +122,10 @@ impl Asked<'_> {
 
 /// `when`, as 2026-12-30T17:20Z.
 fn minute(when: SystemTime) -> String {
-    let at = OffsetDateTime::from(when);
+    let seconds = when
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let at = OffsetDateTime::from_unix_timestamp(seconds).unwrap_or(OffsetDateTime::UNIX_EPOCH);
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}Z",
         at.year(),
