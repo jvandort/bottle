@@ -69,18 +69,15 @@ pub(super) fn main(engine: &Engine) -> Outcome {
 /// A cell of a table's row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
-    /// What `/` searches.
     Text(String),
-    /// Shown, not searched: a size and how old it is.
-    Quiet(String),
-    /// A size, not searched, which may be still to come.
+    /// A size, which may be still to come.
     Size(Size),
 }
 
 impl Cell {
     fn shown(&self) -> String {
         match self {
-            Cell::Text(t) | Cell::Quiet(t) => t.clone(),
+            Cell::Text(t) => t.clone(),
             Cell::Size(s) => s.shown(),
         }
     }
@@ -90,18 +87,6 @@ impl From<&str> for Cell {
     fn from(text: &str) -> Cell {
         Cell::Text(text.into())
     }
-}
-
-/// What a row's cells say to `/`: its text, not its sizes.
-fn searched(cells: &[Cell]) -> String {
-    cells
-        .iter()
-        .filter_map(|c| match c {
-            Cell::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// The sizes still to come in `items`, in their order, each once.
@@ -257,32 +242,20 @@ impl Item {
         )
     }
 
-    /// What a search looks in: the row's words.
+    /// What a search looks in: the row's names, not what's said beside them.
     fn text(&self) -> String {
         match self {
             Item::Heading(t) | Item::Part(t) | Item::Note(t) => t.clone(),
             Item::Proposal(p) => format!("{} {} {}", p.store.label, p.thread, p.branch),
-            Item::Open { label, columns, .. }
-            | Item::Thread {
-                name: label,
-                columns,
-                ..
-            } => format!("{label} {}", searched(columns)),
-            Item::Go { label, note, .. } => format!("{label} {note}"),
-            Item::Table { title, header } => format!("{title} {}", header.join(" ")),
+            Item::Open { label, .. } | Item::Thread { name: label, .. } => label.clone(),
+            Item::Go { label, .. } => label.clone(),
+            Item::Table { title, .. } => title.clone(),
             Item::Branch(b) => {
-                let review = if b.review { "review" } else { "" };
                 let from = b.from.as_ref().map_or("", |f| f.label.as_str());
-                format!(
-                    "{from} {} {} {} {review} {}",
-                    b.name,
-                    b.lanes,
-                    b.local.join(" "),
-                    b.subject
-                )
+                format!("{from} {}", b.name)
             }
-            Item::Remnant(r) => format!("{} {}", r.label, r.note),
-            Item::Version(v) => format!("{} {}", v.n, v.subject),
+            Item::Remnant(r) => r.label.clone(),
+            Item::Version(v) => v.n.to_string(),
         }
     }
 
@@ -736,7 +709,7 @@ fn thread_columns(thread: &Listed, git: Size, notes: Size, disks: bool) -> Vec<C
         Cell::Text(ago(thread.active)),
         Cell::Text(thread.state.to_string()),
         Cell::Text(taken),
-        Cell::Quiet(size),
+        Cell::Text(size),
         Cell::Size(git),
         Cell::Size(notes),
     ];
@@ -3171,9 +3144,9 @@ mod tests {
         );
     }
 
-    /// A size is drawn as "…" until it's walked, then filled in, and `/` never finds one.
+    /// A size is drawn as "…" until it's walked, then filled in, and `/` finds only names.
     #[test]
-    fn sizes_come_later_and_arent_searched() {
+    fn sizes_come_later_and_only_names_are_searched() {
         let zone = Zone::new("bottle", "/repos/bottle");
         let walk = |n: &str| Walk::Git {
             repo: "/repos/bottle".into(),
@@ -3185,7 +3158,7 @@ mod tests {
             name: name.into(),
             path: None,
             columns: vec![
-                Cell::Quiet("1.5M 2d ago".into()),
+                Cell::Text("1.5M 2d ago".into()),
                 Cell::Size(git),
                 Cell::Text("running".into()),
             ],
@@ -3220,8 +3193,8 @@ mod tests {
             rows[4],
             "│  twin    1.5M 2d ago  3.0M  running            │"
         );
-        // Its text is searched, its sizes aren't.
-        for (search, found) in [("running", true), ("3.0M", false), ("1.5M", false)] {
+        // A thread's name is searched, and nothing else in its row.
+        for (search, found) in [("twin", true), ("running", false), ("3.0M", false)] {
             m.status.clear();
             m.searched = search.into();
             m.find(false);

@@ -231,7 +231,7 @@ walk of the repo, up to half a second in a big one, and the NOTES a few
 milliseconds each, which add up, so the TUI is drawn without them, `…` in
 their place, and they fill in as they come, up to 8 walks at
 a time, fewer with fewer CPUs (`BOTTLE_WALKS` to set it). A thread's branches' sizes come the same
-way. `/` doesn't search sizes. Enter only moves between views, into a repo or a thread,
+way. `/` searches names alone. Enter only moves between views, into a repo or a thread,
 and `-` goes back up, as vim-vinegar goes up a directory. Coming up leaves where
 you came from chosen. Moving is vim's: `j` and `k`, `gg` and `G`, `}` and `{`
 to a section's end and start (as by paragraph), and Ctrl-d, Ctrl-u, Ctrl-f, and
