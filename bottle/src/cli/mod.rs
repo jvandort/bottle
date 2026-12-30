@@ -112,7 +112,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         "serve" => match sub.subcommand().unwrap() {
             ("start", sub) => serve_start(engine, sub),
             ("restart", sub) => serve_restart(engine, sub),
-            _ => serve_stop(),
+            _ => serve_stop(engine),
         },
         "auth" => match sub.subcommand().unwrap() {
             ("list", _) => auth_list(),

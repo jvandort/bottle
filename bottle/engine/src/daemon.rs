@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::control::{Bind, Reply, Request};
+use crate::lock::{Held, Lock};
 use crate::task::Task;
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -147,21 +148,41 @@ impl Serve {
 
     /// Start bottle serve in the background. False if it was already running this program.
     pub fn start(&self) -> Result<bool, String> {
+        let started = self.up()?;
+        self.current.set(true);
+        Ok(started)
+    }
+
+    /// bottle serve running this program: started if it isn't running, or restarted if it runs
+    /// another, under the lock on changing it, and looked at once that's held, as another command
+    /// may have started it meanwhile. Whether it was started.
+    fn up(&self) -> Result<bool, String> {
+        let held = changing(&self.task)?;
         match send(&Request::Ping, DEFAULT_TIMEOUT) {
-            Err(Failure::NotRunning) => {
-                start_daemon(&self.task, self.restore)?;
-                Ok(true)
+            Ok(reply) if reply.code.as_deref() == Some(code_hash().as_str()) => return Ok(false),
+            Ok(_) => {
+                crate::task::say!(
+                    self.task,
+                    "daemon",
+                    "bottle: bottle serve was running other code; restarting it"
+                );
+                stop_now(&held)?;
             }
             // On its way out: this one starts once it's gone.
-            Err(Failure::Closed) => {
-                wait_gone();
-                start_daemon(&self.task, self.restore)?;
-                Ok(true)
-            }
-            Err(Failure::Other(e)) => Err(e),
-            Ok(_) => self.ensure_current(),
+            Err(Failure::Closed) => wait_gone(),
+            Err(Failure::NotRunning) => {}
+            Err(Failure::Other(e)) => return Err(e),
         }
+        start_daemon(&held, &self.task, self.restore)?;
+        Ok(true)
     }
+}
+
+/// Held by whoever starts or stops bottle serve, from looking at it until it's up or gone, so that
+/// two commands don't each start one, or stop the one the other just started.
+fn changing(task: &Task) -> Result<Held, String> {
+    let lock = Lock::at(crate::home().join("serve-changing.lock"));
+    lock.take(task, "starting or stopping bottle serve", |_| {})
 }
 
 /// Listening to what a bottle says to the snapshot address (Serve::listen); done when it's dropped.
@@ -207,7 +228,12 @@ impl Listening {
 
 /// Stop bottle serve and every egress it serves, and wait for it to be gone, so a command after
 /// finds none. False if it wasn't running.
-pub fn stop() -> Result<bool, String> {
+pub fn stop(task: &Task) -> Result<bool, String> {
+    stop_now(&changing(task)?)
+}
+
+/// As stop, with the lock on changing bottle serve held.
+fn stop_now(_: &Held) -> Result<bool, String> {
     crate::log::log!("daemon", "asking bottle serve to stop");
     let reply = match send(&Request::Shutdown, DEFAULT_TIMEOUT) {
         Err(Failure::NotRunning) => return Ok(false),
@@ -248,21 +274,17 @@ impl Serve {
         if reply.code.as_deref() == Some(code_hash().as_str()) {
             return Ok(false);
         }
-        crate::task::say!(
-            self.task,
-            "daemon",
-            "bottle: bottle serve was running other code; restarting it"
-        );
-        self.restart(false)
+        self.up()
     }
 
     /// Restart bottle serve with this program, or start it if it isn't running, unless `if_running`.
     /// Running bottles lose only the connections they open in between, as ensure_current says.
     /// Whether it was running.
     pub fn restart(&self, if_running: bool) -> Result<bool, String> {
-        let was = stop()?;
+        let held = changing(&self.task)?;
+        let was = stop_now(&held)?;
         if was || !if_running {
-            start_daemon(&self.task, self.restore)?;
+            start_daemon(&held, &self.task, self.restore)?;
             self.current.set(true);
         }
         Ok(was)
@@ -296,7 +318,7 @@ impl Serve {
         let reply = match send(message, DEFAULT_TIMEOUT) {
             Err(Failure::NotRunning) if !start => return Ok(Reply::ok()),
             Err(Failure::NotRunning) => {
-                start_daemon(&self.task, self.restore)?;
+                self.up()?;
                 send(message, DEFAULT_TIMEOUT)
             }
             other => other,
@@ -387,7 +409,7 @@ pub fn command(task: &Task, restore: Restore) -> Result<(Command, String), Strin
 
 /// bottle serve started, to outlive this process: in a session of its own and in / (a machine's
 /// directory may be deleted while it runs, and then every git it runs fails), its output in its log.
-fn launch(task: &Task, restore: Restore) -> Result<(), String> {
+fn launch(_: &Held, task: &Task, restore: Restore) -> Result<(), String> {
     let (mut command, restore) = command(task, restore)?;
     let log = crate::log::open(LOG).map_err(|e| format!("{}: {e}", log_path().display()))?;
     command
@@ -408,9 +430,9 @@ fn launch(task: &Task, restore: Restore) -> Result<(), String> {
     Ok(())
 }
 
-fn start_daemon(task: &Task, restore: Restore) -> Result<(), String> {
+fn start_daemon(held: &Held, task: &Task, restore: Restore) -> Result<(), String> {
     crate::log::log!("daemon", "starting bottle serve");
-    launch(task, restore)?;
+    launch(held, task, restore)?;
     let deadline = Instant::now() + START_TIMEOUT;
     while Instant::now() < deadline {
         match send(&Request::Ping, DEFAULT_TIMEOUT) {

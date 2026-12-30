@@ -343,6 +343,37 @@ fn its_control_socket_says_its_code_binds_restores_and_shuts_it_down() {
 }
 
 #[test]
+fn one_started_while_another_holds_its_lock_touches_no_socket_and_leaves() {
+    // Short: unix socket paths are.
+    let dir = PathBuf::from(format!("/tmp/fsl{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("home")).unwrap();
+    // As one that's running, but for its control socket: one that's just started, say.
+    let lock = fs::File::create(dir.join("serve.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bottle"));
+    command
+        .args(["serve", "--control"])
+        .arg(dir.join("serve.sock"))
+        .env("BOTTLE_HOME", dir.join("home"));
+    for s in ["git", "messages", "bottles", "ssh", "credentials"] {
+        command
+            .arg("--service")
+            .arg(format!("{s}={}", dir.join(format!("s/{s}.sock")).display()));
+    }
+    let out = command.output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("another bottle serve is already running"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!dir.join("serve.sock").exists());
+    assert!(!dir.join("s").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn it_exits_once_its_control_socket_is_gone_or_anothers() {
     // Gone, as when its home is deleted: a test's, once the test that started it is done.
     let mut gone = Serve::start("g", &[], json!([]));

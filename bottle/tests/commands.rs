@@ -220,11 +220,8 @@ fn one_that_closes_connections_as_it_stops_is_waited_out() {
         "bottle: bottle serve was running other code; restarting it\n"
     );
     assert_eq!(out, "Started bottle serve\n");
-    // Asked whether it runs, then its code.
-    assert_eq!(
-        asked(&calls),
-        ["ping", "ping", "shutdown", "closed", "closed"]
-    );
+    // Asked once, with the lock on changing it held, whether it runs, and its code.
+    assert_eq!(asked(&calls), ["ping", "shutdown", "closed", "closed"]);
     assert_eq!(
         said(&home.bottle(&["serve", "start"])).0,
         "bottle serve is already running\n"
@@ -242,7 +239,7 @@ fn one_from_before_it_said_its_code_is_restarted() {
             "bottle: bottle serve was running other code; restarting it\n".into()
         )
     );
-    assert_eq!(asked(&calls), ["ping", "ping", "shutdown"]);
+    assert_eq!(asked(&calls), ["ping", "shutdown"]);
 }
 
 #[test]

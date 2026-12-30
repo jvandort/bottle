@@ -44,10 +44,10 @@ pub(super) fn serve_restart(engine: &Engine, matches: &ArgMatches) -> Outcome {
     Ok(0)
 }
 
-pub(super) fn serve_stop() -> Outcome {
+pub(super) fn serve_stop(engine: &Engine) -> Outcome {
     println!(
         "{}",
-        if daemon::stop()? {
+        if daemon::stop(engine.task())? {
             "Stopped bottle serve"
         } else {
             "bottle serve isn't running"

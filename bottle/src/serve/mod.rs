@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 use bottle_engine::control::{Bind, Reply, Request};
 use bottle_engine::credentials::{Injection, injections_for};
 use bottle_engine::idle::{self, Idle};
+use bottle_engine::lock::Lock;
 use bottle_engine::log::log;
 use bottle_engine::machines::LOCAL;
 use bottle_engine::peers::Bound;
@@ -724,19 +725,30 @@ fn orphaned_exits(control: PathBuf) -> io::Result<()> {
 
 fn run(control: PathBuf, services: Vec<(String, PathBuf)>, restore: bool) -> io::Result<()> {
     log!("bottle.daemon", "open files: up to {}", raise_open_files());
-    if control.exists() {
-        if UnixStream::connect(&control).is_ok() {
+    if let Some(dir) = control.parent() {
+        bottle_engine::store::private_dir(dir)?;
+    }
+    // Held for as long as this runs, so there's only ever one: another started meanwhile, by
+    // whatever, leaves before it touches a socket. One that's winding up holds it a moment after
+    // its control socket's gone, so that's waited for.
+    let serving = Lock::at(control.with_extension("lock"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _serving = loop {
+        if let Some(held) = serving.try_take("serving").map_err(io::Error::other)? {
+            break held;
+        }
+        if UnixStream::connect(&control).is_ok() || Instant::now() > deadline {
             log!(
                 "bottle.daemon",
                 "another bottle serve is already running; exiting"
             );
             return Ok(());
         }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if control.exists() {
         // Left over from one that died.
         fs::remove_file(&control)?;
-    }
-    if let Some(dir) = control.parent() {
-        bottle_engine::store::private_dir(dir)?;
     }
     let server = Arc::new(Server {
         bottles: Mutex::new(HashMap::new()),
