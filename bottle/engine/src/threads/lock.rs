@@ -7,10 +7,7 @@
 //! once it's held, as it may have changed since the command read it. A lock isn't taken twice: what's
 //! called while it's held doesn't take it.
 
-use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{Read, Seek, Write};
-use std::time::Duration;
-
+use crate::lock::Lock;
 use crate::repos::Repo;
 use crate::task::Task;
 
@@ -18,10 +15,10 @@ use super::{Thread, directory, recorded};
 
 const FILE: &str = "lock";
 
-/// The lock, held until this is dropped.
-#[derive(Debug)]
-pub(super) struct Held {
-    _file: File,
+pub(super) use crate::lock::Held;
+
+fn lock(repo: &Repo, thread: &Thread) -> Lock {
+    Lock::at(directory(repo, &thread.name).join(FILE))
 }
 
 /// The thread's lock, waited for, and the thread as it is now. `doing` is what's being done to it, as
@@ -32,24 +29,21 @@ pub(super) fn take(
     thread: &Thread,
     doing: &str,
 ) -> Result<(Held, Thread), String> {
-    let mut said = false;
-    loop {
-        if let Some(held) = try_take(repo, thread, doing)? {
-            return Ok(held);
-        }
-        if !said {
-            said = true;
-            crate::task::say!(
-                task,
-                "threads",
-                "Thread {} is being {}: waiting for that to finish (Ctrl-C to give up)...",
-                thread.name,
-                holder(repo, thread)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        task.check()?;
-    }
+    present(repo, thread)?;
+    let held = lock(repo, thread).take(task, doing, |holder| {
+        crate::task::say!(
+            task,
+            "threads",
+            "Thread {} is being {}: waiting for that to finish (Ctrl-C to give up)...",
+            thread.name,
+            match holder {
+                "" => "changed",
+                doing => doing,
+            }
+        );
+    });
+    let held = held.or_else(|e| present(repo, thread).and(Err(e)))?;
+    Ok((held, now(repo, thread)?))
 }
 
 /// As take, but None if something else holds it.
@@ -58,45 +52,31 @@ pub(super) fn try_take(
     thread: &Thread,
     doing: &str,
 ) -> Result<Option<(Held, Thread)>, String> {
-    let path = directory(repo, &thread.name).join(FILE);
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let gone = || format!("there's no thread {} any more", thread.name);
-    recorded(repo, &thread.name).ok_or_else(gone)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(failed)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(None),
-        Err(TryLockError::Error(e)) => return Err(failed(e)),
-    }
-    file.set_len(0)
-        .and_then(|()| file.rewind())
-        .and_then(|()| file.write_all(doing.as_bytes()))
-        .map_err(failed)?;
-    // Read with it held: deleted or renamed meanwhile, there's none.
-    let now = recorded(repo, &thread.name).ok_or_else(gone)?;
-    // Archived meanwhile, only what was for an archived one goes on.
+    present(repo, thread)?;
+    let taken = lock(repo, thread).try_take(doing);
+    let Some(held) = taken.or_else(|e| present(repo, thread).and(Err(e)))? else {
+        return Ok(None);
+    };
+    Ok(Some((held, now(repo, thread)?)))
+}
+
+/// Refused if the thread's gone: its lock went with it.
+fn present(repo: &Repo, thread: &Thread) -> Result<(), String> {
+    recorded(repo, &thread.name)
+        .map(|_| ())
+        .ok_or_else(|| format!("there's no thread {} any more", thread.name))
+}
+
+/// The thread as it's recorded, read with its lock held: deleted or renamed meanwhile, there's
+/// none. Archived meanwhile, only what was for an archived one goes on.
+fn now(repo: &Repo, thread: &Thread) -> Result<Thread, String> {
+    let now = recorded(repo, &thread.name)
+        .ok_or_else(|| format!("there's no thread {} any more", thread.name))?;
     if now.archived.is_some() && thread.archived.is_none() {
         return Err(format!(
             "thread {name} is archived; `bottle unarchive {name}` brings it back",
             name = thread.name
         ));
     }
-    Ok(Some((Held { _file: file }, now)))
-}
-
-/// What's being done to the thread, as whoever holds its lock says.
-fn holder(repo: &Repo, thread: &Thread) -> String {
-    let mut doing = String::new();
-    let _ = File::open(directory(repo, &thread.name).join(FILE))
-        .and_then(|mut f| f.read_to_string(&mut doing));
-    match doing.as_str() {
-        "" => "changed".into(),
-        _ => doing,
-    }
+    Ok(now)
 }
