@@ -38,9 +38,10 @@
 //! only when it isn't the main one.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+use crate::lock::Lock;
 
 const ZERO: &str = "0000000000000000000000000000000000000000";
 /// What a worktree may be in the middle of, by the file under its git dir that says so.
@@ -345,11 +346,10 @@ fn follow_push(
     moved: &BTreeMap<String, (String, String)>,
 ) -> Vec<String> {
     // One push at a time moves a repo's branches, whichever bottle it's from.
-    let Ok(lock) = fs::File::create(git_dir.join("bottle-follow.lock")) else {
+    // Released at return, as it's dropped.
+    let Ok(_held) = Lock::at(git_dir.join("bottle-follow.lock")).wait("following a push") else {
         return vec![];
     };
-    // Released at return, as `lock` closes.
-    let _ = lock.lock();
     let main_worktree = (git_dir.file_name().is_some_and(|n| n == ".git"))
         .then(|| git_dir.parent().unwrap().to_path_buf());
     let mut said = Vec::new();

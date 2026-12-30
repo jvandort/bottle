@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::lock::Lock;
 use crate::store;
 
 /// The format bottle writes.
@@ -27,11 +28,8 @@ pub fn ensure() -> Result<(), String> {
     if !home.is_dir() || stamped(&home) == Some(FORMAT) {
         return Ok(());
     }
-    let lock = fs::File::create(home.join(".format.lock"))
-        .map_err(|e| format!("{}: {e}", home.display()))?;
-    // Released as it's closed.
-    lock.lock()
-        .map_err(|e| format!("{}: {e}", home.display()))?;
+    // Released as it's dropped.
+    let _held = Lock::at(home.join(".format.lock")).wait("converting bottle's home")?;
     match stamped(&home) {
         Some(FORMAT) => Ok(()), // another command stamped it meanwhile
         None => store::write_bytes(&home.join(STAMP), format!("{FORMAT}\n").as_bytes()),
