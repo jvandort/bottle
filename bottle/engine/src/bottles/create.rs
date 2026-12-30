@@ -10,6 +10,7 @@ use crate::repos::{self, Repo};
 use crate::shell::quote as q;
 use crate::specs::Spec;
 use crate::task::Task;
+use crate::zones;
 use crate::{builds, features, runners, services};
 
 use super::context::{context, machine_env};
@@ -268,7 +269,7 @@ pub(super) fn plan_mounts(requests: &[MountRequest]) -> Result<Vec<(Mount, Repo)
 
 fn plan_mount(request: &MountRequest) -> Result<(Mount, Repo), String> {
     let toplevel = repos::toplevel(&request.repo)?;
-    let repo = Repo::new(repos::name(&toplevel)?, toplevel);
+    let repo = Repo::new(zones::name(&toplevel)?, toplevel);
     repos::check_complete(&repo)?;
     let start = start_at(&repo, request.checkout.as_deref())?;
     let served = request

@@ -6,10 +6,10 @@ use clap::ArgMatches;
 
 use bottle_engine::bottles::State;
 use bottle_engine::changes::{Changes, Set, Takes};
-use bottle_engine::repos::{self, OtherRepo, Repo, Which};
 use bottle_engine::runners;
 use bottle_engine::specs::Spec;
 use bottle_engine::threads::{self, Reaches, Settings, Thread};
+use bottle_engine::zones::{self, OtherRepo, Which, Zone};
 use bottle_engine::{Engine, engine};
 
 use super::thread_commands::{interactive, named_thread};
@@ -52,12 +52,12 @@ fn changes(matches: &ArgMatches, which: Which) -> Changes {
     if let Some(name) = no_features.iter().find(|n| n.contains([':', '='])) {
         refused(format!(
             "--no-feature takes a feature's name alone, e.g. {}",
-            repos::name_of(name)
+            zones::name_of(name)
         ));
     }
     let both: BTreeSet<&str> = features
         .iter()
-        .map(|f| repos::name_of(f))
+        .map(|f| zones::name_of(f))
         .filter(|n| no_features.iter().any(|t| t == n))
         .collect();
     if !both.is_empty() {
@@ -152,80 +152,80 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
     }
     let changes = changes(matches, which);
     let named = Named::of(matches)?;
-    let repo = &named.repo;
+    let zone = &named.zone;
     if let Some(name) = &named.name {
-        let thread = threads::load(repo, name)?;
+        let thread = threads::load(zone, name)?;
         return thread_configure(engine, &changes, &named, &thread, which, &add);
     }
     if !changes.any() && !changes_others {
         let unset = match which {
-            Which::Own if repo.spec()?.is_none() => " (the default; nothing set yet)",
+            Which::Own if zone.spec()?.is_none() => " (the default; nothing set yet)",
             _ => "",
         };
         let others = match which {
-            Which::Own => others_text(&listed_others(&repo.repos()?)),
+            Which::Own => others_text(&listed_others(&zone.repos()?)),
             Which::Sidecar => String::new(),
         };
         println!(
             "{}{unset}{}{others}",
-            spec_text(&repo.spec_for(which)?),
-            runner_text(repo, which)?,
+            spec_text(&zone.spec_for(which)?),
+            runner_text(zone, which)?,
         );
         return Ok(0);
     }
     // Checked before anything's saved, the runner included, and made again of the settings as they
     // are once the repo's lock is held, as they're saved.
-    threads::others_changed(repo, repo.repos()?, &add, &remove)?;
+    threads::others_changed(zone, zone.repos()?, &add, &remove)?;
     let spec_of = |current: &Spec| {
-        engine::validate_spec(&repos::check_repo_spec(changes.to_spec(current)?, which)?)
+        engine::validate_spec(&zones::check_zone_spec(changes.to_spec(current)?, which)?)
     };
     if changes.any_of_spec() {
-        spec_of(&repo.spec_for(which)?)?;
+        spec_of(&zone.spec_for(which)?)?;
     }
     match &changes.runner {
         Set::Kept => {}
-        Set::To(runner) => repo.save_runner_for(which, Some(runner))?,
-        Set::Unset => repo.save_runner_for(which, None)?,
+        Set::To(runner) => zone.save_runner_for(which, Some(runner))?,
+        Set::Unset => zone.save_runner_for(which, None)?,
     }
     let (whose, hint) = match which {
-        Which::Own => (format!("{}'s", repo.name), ""),
+        Which::Own => (format!("{}'s", zone.name), ""),
         Which::Sidecar => (
-            format!("{}'s sidecars'", repo.name),
+            format!("{}'s sidecars'", zone.name),
             ". A thread that has one gets it so with its next bottle, and `bottle sidecar add THREAD` gives one to \
              a thread that hasn't",
         ),
     };
     if changes.any_of_spec() {
-        let spec = repo.update_spec_for(which, spec_of)?;
+        let spec = zone.update_spec_for(which, spec_of)?;
         println!(
             "Set {whose} spec: {}{}{hint}",
             spec_text(&spec),
-            runner_text(repo, which)?
+            runner_text(zone, which)?
         );
     } else if changes.any() {
         println!(
             "Set {whose} runner: {}{hint}",
-            runner_name(repo.runner_for(which)?, which)
+            runner_name(zone.runner_for(which)?, which)
         );
     }
     if changes_others {
-        save_others(engine, repo, &add, &remove)?;
+        save_others(engine, zone, &add, &remove)?;
     }
     Ok(0)
 }
 
 fn save_others(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     add: &[String],
     remove: &[String],
 ) -> Result<(), String> {
-    let (others, moved) = threads::save_others(engine.task(), repo, add, remove)?;
+    let (others, moved) = threads::save_others(engine.task(), zone, add, remove)?;
     let others = others.as_slice();
     println!(
         "Set {}'s other repos: {}. A thread gets one with its next bottle, a paused one as it resumes, and \
          keeps those it has.",
-        repo.name,
+        zone.name,
         match others {
             [] => "none".into(),
             _ => listed_others(others),
@@ -271,8 +271,8 @@ fn threads_others(thread: &Thread) -> String {
 
 /// A thread's settings, or its sidecar's, as configure shows them: the bottle it gets next, and
 /// what of that it overrides of the repo's.
-fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<String, String> {
-    let spec = settings.spec(repo, which)?;
+fn settings_text(zone: &Zone, settings: &Settings, which: Which) -> Result<String, String> {
+    let spec = settings.spec(zone, which)?;
     let own = |is: bool| if is { " (overridden)" } else { "" };
     let features: Vec<String> = spec
         .features
@@ -296,7 +296,7 @@ fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<Strin
         features.join(", "),
         spec.memory,
         own(settings.memory.is_some()),
-        runner_name(settings.runner(repo, which)?, which),
+        runner_name(settings.runner(zone, which)?, which),
         own(settings.runner.is_some())
     ))
 }
@@ -319,7 +319,7 @@ fn given_text(thread: &Thread, given: &[threads::Given]) -> Vec<String> {
 
 /// When the repos the thread is still to have come.
 fn repos_come(engine: &Engine, named: &Named, thread: &Thread) -> Result<String, String> {
-    let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
+    let state = threads::states(engine, &named.zone, std::slice::from_ref(thread))?[&thread.name]
         .status
         .state;
     Ok(match state {
@@ -340,7 +340,7 @@ fn thread_configure(
     which: Which,
     add: &[String],
 ) -> Outcome {
-    let repo = &named.repo;
+    let zone = &named.zone;
     let current = match which {
         Which::Own => Some(&thread.settings),
         Which::Sidecar => thread.sidecar.as_ref(),
@@ -350,14 +350,14 @@ fn thread_configure(
             println!("Thread {} has no sidecar", thread.name);
             return Ok(0);
         };
-        let text = settings_text(repo, current, which)?;
+        let text = settings_text(zone, current, which)?;
         if which == Which::Sidecar {
             let name = thread.sidecar_bottle();
             let state = engine.status(std::slice::from_ref(&name))?[&name].state;
             println!("{text}; bottle {name}, {state}");
             return Ok(0);
         }
-        let state = threads::states(engine, repo, std::slice::from_ref(thread))?[&thread.name]
+        let state = threads::states(engine, zone, std::slice::from_ref(thread))?[&thread.name]
             .status
             .state;
         println!(
@@ -374,7 +374,7 @@ fn thread_configure(
     let current = current.cloned().unwrap_or_default();
     let settings = changes.to_settings(&current, &whose)?;
     if which == Which::Sidecar {
-        if changes.runner == Set::Unset && settings.runner(repo, which)?.is_none() {
+        if changes.runner == Set::Unset && settings.runner(zone, which)?.is_none() {
             return Err(format!(
                 "a sidecar is on a runner of its own; `bottle sidecar remove {}` takes it away",
                 named.called(&thread.name)
@@ -387,7 +387,7 @@ fn thread_configure(
     let takes = Takes::of(&current, &settings);
     // Made again of the settings as they are once the thread's lock is held.
     let change = |now: &Settings| changes.to_settings(now, &whose);
-    let (thread, given) = threads::set_settings(engine, repo, thread, change, add)?;
+    let (thread, given) = threads::set_settings(engine, zone, thread, change, add)?;
     // Given repos and nothing else, only that's said.
     if given.is_empty() || takes != Takes::NOTHING {
         let repos = match add.is_empty() || thread.coming.is_empty() {
@@ -397,7 +397,7 @@ fn thread_configure(
         println!(
             "Set thread {}: {}{}{}{repos}",
             thread.name,
-            settings_text(repo, &thread.settings, which)?,
+            settings_text(zone, &thread.settings, which)?,
             others_text(&threads_others(&thread)),
             when(engine, named, &thread, Which::Own, takes)?
         );
@@ -426,7 +426,7 @@ fn give_sidecar(
 ) -> Outcome {
     let name = named.called(&thread.name);
     let sidecar = change(thread.sidecar.as_ref())?;
-    if sidecar.runner(&named.repo, Which::Sidecar)?.is_none() {
+    if sidecar.runner(&named.zone, Which::Sidecar)?.is_none() {
         return Err(format!(
             "thread {} has no sidecar; give it one with `bottle sidecar configure {name} --runner RUNNER ...`",
             thread.name,
@@ -434,9 +434,9 @@ fn give_sidecar(
     }
     let before = thread.sidecar.clone();
     let (thread, reaches) =
-        threads::set_sidecar(engine, &named.repo, thread, |now| change(now).map(Some))?;
+        threads::set_sidecar(engine, &named.zone, thread, |now| change(now).map(Some))?;
     let now = thread.sidecar.as_ref().unwrap();
-    let text = settings_text(&named.repo, now, Which::Sidecar)?;
+    let text = settings_text(&named.zone, now, Which::Sidecar)?;
     let when = match reaches {
         Reaches::Now => ". It's there now, as `ssh sidecar` in the thread's bottle".into(),
         Reaches::Started => format!(". It comes as the thread's started: `bottle start {name}`"),
@@ -459,7 +459,7 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
         println!("Thread {} has no sidecar", thread.name);
         return Ok(0);
     }
-    let (thread, _) = threads::set_sidecar(engine, &named.repo, &thread, |_| Ok(None))?;
+    let (thread, _) = threads::set_sidecar(engine, &named.zone, &thread, |_| Ok(None))?;
     println!(
         "Took thread {}'s sidecar away{}",
         thread.name,
@@ -470,7 +470,7 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn sidecar_stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    let stopped = threads::sidecar_stop(engine, &named.repo, &thread)?;
+    let stopped = threads::sidecar_stop(engine, &named.zone, &thread)?;
     println!(
         "Thread {}'s sidecar is stopped{}. Start it with: bottle sidecar start {}",
         thread.name,
@@ -482,7 +482,7 @@ pub(super) fn sidecar_stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn sidecar_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    let started = threads::sidecar_start(engine, &named.repo, &thread)?;
+    let started = threads::sidecar_start(engine, &named.zone, &thread)?;
     println!(
         "Thread {}'s sidecar is running{}",
         thread.name,
@@ -493,7 +493,7 @@ pub(super) fn sidecar_start(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn sidecar_shell(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    let shell = threads::sidecar_shell_command(engine, &named.repo, &thread, interactive())?;
+    let shell = threads::sidecar_shell_command(engine, &named.zone, &thread, interactive())?;
     match replaced::by(engine.task(), shell, None)? {}
 }
 
@@ -505,7 +505,7 @@ fn when(
     which: Which,
     takes: Takes,
 ) -> Result<String, String> {
-    let state = threads::states(engine, &named.repo, std::slice::from_ref(thread))?[&thread.name]
+    let state = threads::states(engine, &named.zone, std::slice::from_ref(thread))?[&thread.name]
         .status
         .state;
     if matches!(state, State::Paused | State::Missing) {
@@ -545,8 +545,8 @@ fn runner_name(runner: Option<String>, which: Which) -> String {
 }
 
 /// The repo's runner for `which`, after its spec: for bottles of its threads' own, only if it says one.
-fn runner_text(repo: &Repo, which: Which) -> Result<String, String> {
-    let runner = repo.runner_for(which)?;
+fn runner_text(zone: &Zone, which: Which) -> Result<String, String> {
+    let runner = zone.runner_for(which)?;
     if runner.is_none() && which == Which::Own {
         return Ok(String::new());
     }

@@ -22,10 +22,10 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 
-use crate::repos::Repo;
 use crate::runners::{self, Runner};
 use crate::specs::{self, Spec};
 use crate::task::Task;
+use crate::zones::Zone;
 
 use super::{Thread, directory, lock};
 
@@ -62,8 +62,8 @@ impl Disk {
 }
 
 /// The thread's disks, and its sidecar's.
-pub fn load(repo: &Repo, thread: &Thread) -> Result<Vec<Disk>, String> {
-    let path = directory(repo, &thread.name).join(FILE);
+pub fn load(zone: &Zone, thread: &Thread) -> Result<Vec<Disk>, String> {
+    let path = directory(zone, &thread.name).join(FILE);
     match crate::store::read_json(&path)? {
         Some(disks) => {
             serde_json::from_value(disks).map_err(|e| format!("{}: {e}", path.display()))
@@ -73,9 +73,9 @@ pub fn load(repo: &Repo, thread: &Thread) -> Result<Vec<Disk>, String> {
 }
 
 /// Written whole, or not at all, with the thread's lock held.
-fn save(held: &lock::Held, repo: &Repo, thread: &Thread, disks: &[Disk]) -> Result<(), String> {
+fn save(held: &lock::Held, zone: &Zone, thread: &Thread, disks: &[Disk]) -> Result<(), String> {
     held.check(&thread.name)?;
-    let path = directory(repo, &thread.name).join(FILE);
+    let path = directory(zone, &thread.name).join(FILE);
     if !disks.is_empty() {
         return crate::store::write_json(&path, &disks);
     }
@@ -105,16 +105,16 @@ fn new_name(thread: &Thread, path: &str, sidecar: bool) -> String {
 /// their place (abandon).
 pub fn stranded_on_resume(
     engine: &crate::engine::Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<Vec<Disk>, String> {
-    if thread.broker || super::state_of(engine, repo, thread)? != crate::bottles::State::Paused {
+    if thread.broker || super::state_of(engine, zone, thread)? != crate::bottles::State::Paused {
         return Ok(Vec::new());
     }
-    let spec = thread.settings.spec(repo, crate::repos::Which::Own)?;
-    let to = super::runner_of(repo, thread)?;
+    let spec = thread.settings.spec(zone, crate::zones::Which::Own)?;
+    let to = super::runner_of(zone, thread)?;
     let to = to.as_deref().unwrap_or(runners::LOCAL);
-    let mut found = load(repo, thread)?;
+    let mut found = load(zone, thread)?;
     found.retain(|disk| {
         !disk.sidecar
             && spec.disks.contains_key(&disk.path)
@@ -126,25 +126,25 @@ pub fn stranded_on_resume(
 
 /// Leaves `gone`, disks of the thread's, on their runners, to be deleted when each is attached
 /// again, and forgets them: the next bottle given one at its path gets a new one.
-pub fn abandon(task: &Task, repo: &Repo, thread: &Thread, gone: &[Disk]) -> Result<(), String> {
-    let (held, thread) = &lock::take(task, repo, thread, "given new disks")?;
-    abandon_held(held, task, repo, thread, gone)
+pub fn abandon(task: &Task, zone: &Zone, thread: &Thread, gone: &[Disk]) -> Result<(), String> {
+    let (held, thread) = &lock::take(task, zone, thread, "given new disks")?;
+    abandon_held(held, task, zone, thread, gone)
 }
 
 /// As abandon, with the thread's lock held.
 pub(super) fn abandon_held(
     held: &lock::Held,
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     gone: &[Disk],
 ) -> Result<(), String> {
-    let mut disks = load(repo, thread)?;
+    let mut disks = load(zone, thread)?;
     for disk in gone {
         drop_copy(task, thread, disk);
         leave(task, &disk.runner, &disk.name)?;
         disks.retain(|v| v.name != disk.name);
-        save(held, repo, thread, &disks)?;
+        save(held, zone, thread, &disks)?;
         crate::log::log!(
             "threads",
             "{}: its {} ({}) left on {}, to be deleted when it's attached again",
@@ -157,16 +157,16 @@ pub(super) fn abandon_held(
     Ok(())
 }
 
-/// Undoes `abandon(repo, thread, gone)`: the thread's again, where they were, whatever new ones it
+/// Undoes `abandon(zone, thread, gone)`: the thread's again, where they were, whatever new ones it
 /// was given in their place deleted. Each step is tried, whatever fails.
 pub(super) fn restore(
     held: &lock::Held,
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     gone: &[Disk],
 ) -> Result<(), String> {
-    let mut disks = load(repo, thread)?;
+    let mut disks = load(zone, thread)?;
     for disk in gone {
         let _ = crate::runner::unleave_disk(&disk.runner, &disk.name);
         if let Some(at) = disks
@@ -180,7 +180,7 @@ pub(super) fn restore(
         }
         disks.push(disk.clone());
     }
-    save(held, repo, thread, &disks)
+    save(held, zone, thread, &disks)
 }
 
 /// The thread's disks (its sidecar's, if `sidecar`) that a bottle on runner `to` from `spec` is
@@ -189,13 +189,13 @@ pub(super) fn restore(
 pub(super) fn place(
     held: &lock::Held,
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     spec: &Spec,
     sidecar: bool,
     to: &str,
 ) -> Result<Vec<(String, String)>, String> {
-    let mut disks = load(repo, thread)?;
+    let mut disks = load(zone, thread)?;
     let mut placed = Vec::new();
     let there = runners::get(task, to)?;
     for (path, size) in spec.mounted() {
@@ -217,17 +217,17 @@ pub(super) fn place(
                     there.create_disk(&disk.name, specs::gib(size))
                 })?;
                 disks.push(disk);
-                save(held, repo, thread, &disks)?;
+                save(held, zone, thread, &disks)?;
                 disks.len() - 1
             }
         };
         if disks[at].runner != to {
-            move_to(held, task, repo, thread, &mut disks, at, &there)?;
+            move_to(held, task, zone, thread, &mut disks, at, &there)?;
         } else if disks[at].moving.is_some() {
             // A move that didn't finish, and this copy is used again: the other one's out of date.
             drop_copy(task, thread, &disks[at]);
             disks[at].moving = None;
-            save(held, repo, thread, &disks)?;
+            save(held, zone, thread, &disks)?;
         }
         let disk = &mut disks[at];
         let (has, wanted) = (specs::gib(&disk.size), specs::gib(size));
@@ -244,7 +244,7 @@ pub(super) fn place(
         if wanted > has {
             there.grow_disk(&disk.name, wanted)?;
             disk.size = size.clone();
-            save(held, repo, thread, &disks)?;
+            save(held, zone, thread, &disks)?;
         }
         placed.push((disks[at].name.clone(), path.clone()));
     }
@@ -257,7 +257,7 @@ pub(super) fn place(
 fn move_to(
     held: &lock::Held,
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     disks: &mut [Disk],
     at: usize,
@@ -282,7 +282,7 @@ fn move_to(
         }
         // Said first: should what follows the copy not be saved, the next move knows what's there.
         disks[at].moving = Some(to.name.clone());
-        save(held, repo, thread, disks)?;
+        save(held, zone, thread, disks)?;
         let moving = format!(
             "Moving its {} from {} to {}",
             disk.said(),
@@ -293,7 +293,7 @@ fn move_to(
     }
     disks[at].runner = to.name.clone();
     disks[at].moving = None;
-    save(held, repo, thread, disks)?;
+    save(held, zone, thread, disks)?;
     crate::log::log!(
         "threads",
         "{}: its {} moved from {} to {}",
@@ -366,10 +366,10 @@ fn drop_copy(task: &Task, thread: &Thread, disk: &Disk) {
 pub(super) fn delete_all(
     held: &lock::Held,
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<(), String> {
-    let mut disks = load(repo, thread)?;
+    let mut disks = load(zone, thread)?;
     while let Some(disk) = disks.first().cloned() {
         drop_copy(task, thread, &disk);
         // A runner removed takes what's on it out of bottle's reach.
@@ -389,7 +389,7 @@ pub(super) fn delete_all(
             );
         }
         disks.remove(0);
-        save(held, repo, thread, &disks)?;
+        save(held, zone, thread, &disks)?;
     }
     Ok(())
 }
@@ -490,8 +490,8 @@ pub(super) fn usage(held: &[Held], listed: &Listed) -> Option<Usage> {
 
 /// What deleting the thread would lose of its disks: a line for each, with how much of it is
 /// used, where that can be asked.
-pub fn losses(task: &Task, repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
-    let disks = load(repo, thread)?;
+pub fn losses(task: &Task, zone: &Zone, thread: &Thread) -> Result<Vec<String>, String> {
+    let disks = load(zone, thread)?;
     let on: std::collections::BTreeSet<String> = disks.iter().map(|d| d.runner.clone()).collect();
     let listed = used_on(task, &on);
     let mut lines = Vec::new();

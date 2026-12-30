@@ -4,7 +4,7 @@
 //! $BOTTLE_HOME (default ~/.bottle)/
 //!   apt/                       what apt repositories said they have (see updates.rs)
 //!   repos/broker/              where the broker kept its notes, before notes.rs (see broker.rs)
-//!   <repo key>/                one per repo (see repos.rs)
+//!   <repo key>/                one per repo (see zones.rs)
 //!     repo.json                the repo's path and name
 //!     spec.json                the repo's bottle spec, canonical
 //!     <thread>/

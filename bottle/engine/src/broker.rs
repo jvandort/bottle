@@ -18,10 +18,10 @@
 
 use std::path::PathBuf;
 
-use crate::repos::{self, Repo};
 use crate::specs::Spec;
+use crate::zones::{self, Zone};
 
-pub const NAME: &str = repos::BROKER;
+pub const NAME: &str = zones::BROKER;
 
 pub fn spec() -> Spec {
     let strings = |s: &[&str]| s.iter().map(|s| s.to_string()).collect();
@@ -34,12 +34,12 @@ pub fn spec() -> Spec {
 }
 
 /// The broker's identity, for where bottle keeps its state: the path its vault used to be.
-pub fn repo() -> Repo {
-    Repo::new(NAME, repos::owned_path(NAME))
+pub fn zone() -> Zone {
+    Zone::new(NAME, zones::owned_path(NAME))
 }
 
 /// Where the broker's notes are: its thread's notes, as any thread's (threads::notes_dir).
-pub fn notes_path(identity: &Repo) -> PathBuf {
+pub fn notes_path(identity: &Zone) -> PathBuf {
     identity.directory().join(NAME).join("notes")
 }
 

@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use crate::advice::{self, Told};
 use crate::engine::{Mount, Needed};
 use crate::lanes::{Lane, Place};
-use crate::repos::{Repo, is_there};
+use crate::repos::is_there;
 use crate::task::Task;
+use crate::zones::Zone;
 use crate::{notes, snapshots};
 
 use super::{Thread, notes_dir};
@@ -47,33 +48,34 @@ enum Of {
 /// The thread's checkouts, in the order its bottle has them: its repo's, which its sessions start
 /// in, the other repos' it works in, its notes, and the notes it shares. The broker's: its notes
 /// alone.
-pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
+pub(super) fn checkouts(zone: &Zone, thread: &Thread) -> Vec<Checkout> {
     let notes = |first: String| Checkout {
         path: notes::MOUNT.into(),
         archive: snapshots::archive_name(notes::MOUNT),
         what: "your personal notes".into(),
         push: advice::MAIN,
         of: Of::Notes {
-            path: notes_dir(repo, &thread.name),
+            path: notes_dir(zone, &thread.name),
             first,
         },
     };
     if thread.broker {
         return vec![notes("The broker's notes".into())];
     }
-    let mut all = vec![Checkout {
+    let own = zone.repo().map(|own| Checkout {
         path: thread.workspace.clone(),
         archive: snapshots::archive_name(&thread.workspace),
         what: "the work".into(),
         push: advice::BRANCHES,
         of: Of::Work {
             own: true,
-            repo: repo.path.clone(),
+            repo: own.path,
             base: thread.base.clone(),
             lane: Lane::of(&thread.name),
             notes: thread.repo_notes.clone(),
         },
-    }];
+    });
+    let mut all: Vec<Checkout> = own.into_iter().collect();
     for other in &thread.repos {
         all.push(Checkout {
             path: other.path.clone(),
@@ -86,13 +88,13 @@ pub(super) fn checkouts(repo: &Repo, thread: &Thread) -> Vec<Checkout> {
                 // The thread's base is a branch of its own repo.
                 base: None,
                 // By its repo's key too: the other repo may have a thread of the same name.
-                lane: Lane::of_repos(&repo.key(), &thread.name),
+                lane: Lane::of_repos(&zone.key(), &thread.name),
                 notes: other.notes.clone(),
             },
         });
     }
     all.push(notes(format!("Notes of thread {}", thread.name)));
-    for shared in notes::shared(repo, thread) {
+    for shared in notes::shared(zone, thread) {
         all.push(Checkout {
             path: shared.mount.clone(),
             archive: snapshots::archive_name(&shared.mount),
@@ -134,8 +136,8 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
 /// The mounts the thread's bottle is made with, its stores of notes made first if they aren't
 /// there, and what its agent is told of each. Without another repo that isn't there, which resuming
 /// refuses first, unless it's told to go on.
-pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<Told>), String> {
-    let mut all = checkouts(repo, thread);
+pub(super) fn mounts(zone: &Zone, thread: &Thread) -> Result<(Vec<Mount>, Vec<Told>), String> {
+    let mut all = checkouts(zone, thread);
     all.retain(Checkout::is_there);
     let told = told(&all);
     let mounts = all
@@ -147,8 +149,8 @@ pub(super) fn mounts(repo: &Repo, thread: &Thread) -> Result<(Vec<Mount>, Vec<To
 
 /// The thread's mounts of the repos it works in that are there: those whose own features its
 /// bottle has.
-pub(super) fn work_mounts(repo: &Repo, thread: &Thread) -> Vec<Mount> {
-    let mut all = checkouts(repo, thread);
+pub(super) fn work_mounts(zone: &Zone, thread: &Thread) -> Vec<Mount> {
+    let mut all = checkouts(zone, thread);
     all.retain(|c| c.is_there() && matches!(c.of, Of::Work { .. }));
     // A work checkout's mount is made of what's recorded: it can't fail.
     all.into_iter().filter_map(|c| c.mount().ok()).collect()
@@ -177,7 +179,7 @@ impl Working {
     }
 
     /// What to call the repo, a thread of `own`'s: by its name, which another's checkout has.
-    pub fn title(&self, own: &Repo) -> String {
+    pub fn title(&self, own: &Zone) -> String {
         match self.other {
             true => self.path.rsplit('/').next().unwrap_or_default().into(),
             false => own.name.clone(),
@@ -197,8 +199,8 @@ impl Working {
 
 /// The repos the thread works in, its own first; none for the broker. Not the stores of notes it
 /// shares, whose lanes notes.rs has.
-pub fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
-    checkouts(repo, thread)
+pub fn working(zone: &Zone, thread: &Thread) -> Vec<Working> {
+    checkouts(zone, thread)
         .into_iter()
         .filter_map(|c| match c.of {
             Of::Work {
@@ -225,8 +227,8 @@ pub fn working(repo: &Repo, thread: &Thread) -> Vec<Working> {
 }
 
 /// The thread's lanes, each with the repo it's in: one in each repo it works in that's there.
-pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
-    working(repo, thread)
+pub(super) fn lanes(zone: &Zone, thread: &Thread) -> Vec<(PathBuf, Lane)> {
+    working(zone, thread)
         .into_iter()
         .filter(Working::is_there)
         .map(|w| (w.repo, w.lane))
@@ -234,16 +236,16 @@ pub(super) fn lanes(repo: &Repo, thread: &Thread) -> Vec<(PathBuf, Lane)> {
 }
 
 /// Where the thread's branches are: its lanes, as places.
-pub fn places(repo: &Repo, thread: &Thread) -> Vec<Place> {
-    lanes(repo, thread)
+pub fn places(zone: &Zone, thread: &Thread) -> Vec<Place> {
+    lanes(zone, thread)
         .into_iter()
         .map(|(repo, lane)| Place { repo, lane })
         .collect()
 }
 
 /// The other repos the thread works in that aren't there.
-pub(super) fn gone(repo: &Repo, thread: &Thread) -> Vec<Working> {
-    let mut all = working(repo, thread);
+pub(super) fn gone(zone: &Zone, thread: &Thread) -> Vec<Working> {
+    let mut all = working(zone, thread);
     all.retain(|w| !w.is_there());
     all
 }
@@ -251,8 +253,8 @@ pub(super) fn gone(repo: &Repo, thread: &Thread) -> Vec<Working> {
 /// Say which other repos the thread works in aren't there, as its stopped bottle is started: what's
 /// mounted of each is empty then (bottle-vm's boot), so its checkout has only what's on the bottle's
 /// own disk.
-pub(super) fn say_gone(task: &Task, repo: &Repo, thread: &Thread) {
-    for one in gone(repo, thread) {
+pub(super) fn say_gone(task: &Task, zone: &Zone, thread: &Thread) {
+    for one in gone(zone, thread) {
         crate::task::say!(
             task,
             "threads",
@@ -267,8 +269,8 @@ pub(super) fn say_gone(task: &Task, repo: &Repo, thread: &Thread) {
 
 /// For what a command that changes the thread says once it has: what it couldn't change, in each other
 /// repo that isn't there. Empty if they all are.
-pub fn unchanged(repo: &Repo, thread: &Thread) -> String {
-    gone(repo, thread)
+pub fn unchanged(zone: &Zone, thread: &Thread) -> String {
+    gone(zone, thread)
         .iter()
         .map(|one| {
             format!(
@@ -281,8 +283,8 @@ pub fn unchanged(repo: &Repo, thread: &Thread) -> String {
 }
 
 /// Make (or repair) your remote for each of the thread's lanes.
-pub(super) fn register_lanes(repo: &Repo, thread: &Thread) -> Result<(), String> {
-    for (path, lane) in lanes(repo, thread) {
+pub(super) fn register_lanes(zone: &Zone, thread: &Thread) -> Result<(), String> {
+    for (path, lane) in lanes(zone, thread) {
         lane.register(&path)?;
     }
     Ok(())
@@ -400,8 +402,8 @@ mod tests {
 
     #[test]
     fn a_thread_checks_out_its_repo_first_then_its_notes_and_the_notes_it_shares() {
-        let repo = Repo::new("app", "/src/app");
-        let all = checkouts(&repo, &thread(false));
+        let zone = Zone::new("app", "/src/app");
+        let all = checkouts(&zone, &thread(false));
         assert_eq!(
             paths(&all),
             ["/workspace", "/notes", "/repo-notes", "/global-notes"]
@@ -421,8 +423,8 @@ mod tests {
 
     #[test]
     fn the_work_is_mounted_from_its_base_and_served_the_lane() {
-        let repo = Repo::new("app", "/src/app");
-        let work = checkouts(&repo, &thread(false)).remove(0).mount().unwrap();
+        let zone = Zone::new("app", "/src/app");
+        let work = checkouts(&zone, &thread(false)).remove(0).mount().unwrap();
         assert_eq!(work.repo, PathBuf::from("/src/app"));
         assert_eq!(work.checkout.as_deref(), Some("release"));
         assert_eq!(
@@ -440,9 +442,9 @@ mod tests {
 
     #[test]
     fn a_thread_checks_out_the_other_repos_it_has_after_its_own_each_with_a_lane_there() {
-        let repo = Repo::new("app", "/src/app");
+        let zone = Zone::new("app", "/src/app");
         let (at, thread) = with_tool("has");
-        let mut all = checkouts(&repo, &thread);
+        let mut all = checkouts(&zone, &thread);
         assert_eq!(
             paths(&all),
             [
@@ -458,19 +460,19 @@ mod tests {
             archive_at(&all, "/workspace2/tool"),
             Some("workspace2-tool.tar.gz")
         );
-        let lane = Lane::of_repos(&repo.key(), "fix-it");
+        let lane = Lane::of_repos(&zone.key(), "fix-it");
         let tool = all.remove(1).mount().unwrap();
         assert_eq!(tool.repo, at);
         assert_eq!(tool.checkout, None);
         assert_eq!(tool.remotes[2..], lane.bottle_remotes());
         assert_eq!(
-            lanes(&repo, &thread),
+            lanes(&zone, &thread),
             [
                 (PathBuf::from("/src/app"), Lane::of("fix-it")),
                 (at.clone(), lane)
             ]
         );
-        let [own, tool] = &working(&repo, &thread)[..] else {
+        let [own, tool] = &working(&zone, &thread)[..] else {
             panic!("it works in two repos")
         };
         assert_eq!((own.work.as_str(), &*own.name("x")), ("work.txt", "x"));
@@ -478,27 +480,27 @@ mod tests {
             (tool.work.as_str(), &*tool.name("x")),
             ("work-workspace2-tool.txt", "x in /workspace2/tool")
         );
-        assert_eq!(unchanged(&repo, &thread), "");
+        assert_eq!(unchanged(&zone, &thread), "");
         // Gone, it's still the thread's, but has no lane to do anything with.
         std::fs::remove_dir_all(&at).unwrap();
-        assert_eq!(working(&repo, &thread).len(), 2);
-        assert_eq!(lanes(&repo, &thread).len(), 1);
-        assert!(!checkouts(&repo, &thread)[1].is_there());
-        assert!(unchanged(&repo, &thread).contains("/workspace2/tool"));
+        assert_eq!(working(&zone, &thread).len(), 2);
+        assert_eq!(lanes(&zone, &thread).len(), 1);
+        assert!(!checkouts(&zone, &thread)[1].is_there());
+        assert!(unchanged(&zone, &thread).contains("/workspace2/tool"));
     }
 
     #[test]
     fn the_broker_checks_out_its_notes_alone() {
-        let repo = Repo::new("broker", "/home/broker");
-        assert_eq!(paths(&checkouts(&repo, &thread(true))), ["/notes"]);
-        assert!(lanes(&repo, &thread(true)).is_empty());
+        let zone = Zone::new("broker", "/home/broker");
+        assert_eq!(paths(&checkouts(&zone, &thread(true))), ["/notes"]);
+        assert!(lanes(&zone, &thread(true)).is_empty());
     }
 
     #[test]
     fn a_thread_has_its_lane_in_its_repo() {
-        let repo = Repo::new("app", "/src/app");
+        let zone = Zone::new("app", "/src/app");
         assert_eq!(
-            lanes(&repo, &thread(false)),
+            lanes(&zone, &thread(false)),
             [(PathBuf::from("/src/app"), Lane::of("fix-it"))]
         );
     }

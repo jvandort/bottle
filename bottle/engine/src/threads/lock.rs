@@ -8,28 +8,28 @@
 //! called while it's held doesn't take it.
 
 use crate::lock::Lock;
-use crate::repos::Repo;
 use crate::task::Task;
+use crate::zones::Zone;
 
 pub(super) use super::record::Held;
 use super::{Thread, directory, recorded};
 
 pub(super) const FILE: &str = "lock";
 
-fn lock(repo: &Repo, thread: &Thread) -> Lock {
-    Lock::at(directory(repo, &thread.name).join(FILE))
+fn lock(zone: &Zone, thread: &Thread) -> Lock {
+    Lock::at(directory(zone, &thread.name).join(FILE))
 }
 
 /// The thread's lock, waited for, and the thread as it is now. `doing` is what's being done to it, as
 /// "stopped". Whoever waits is told what for, and Ctrl-C ends the wait.
 pub(super) fn take(
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     doing: &str,
 ) -> Result<(Held, Thread), String> {
-    present(repo, thread)?;
-    let held = lock(repo, thread).take(task, doing, |holder| {
+    present(zone, thread)?;
+    let held = lock(zone, thread).take(task, doing, |holder| {
         crate::task::say!(
             task,
             "threads",
@@ -41,16 +41,16 @@ pub(super) fn take(
             }
         );
     });
-    let held = held.or_else(|e| present(repo, thread).and(Err(e)))?;
+    let held = held.or_else(|e| present(zone, thread).and(Err(e)))?;
     let held = Held::new(held, thread.name.clone());
-    Ok((held, now(repo, thread)?))
+    Ok((held, now(zone, thread)?))
 }
 
 /// The lock of a thread that's not there yet, `name`, for whoever makes it: held from asking
 /// whether the name's free until its record's written, so two makers of one name don't both find it
 /// free. Whoever waits is told why, and Ctrl-C ends the wait.
-pub(super) fn claim(task: &Task, repo: &Repo, name: &str) -> Result<Held, String> {
-    let dir = directory(repo, name);
+pub(super) fn claim(task: &Task, zone: &Zone, name: &str) -> Result<Held, String> {
+    let dir = directory(zone, name);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let held = Lock::at(dir.join(FILE)).take(task, "made", |_| {
         crate::task::say!(
@@ -64,30 +64,30 @@ pub(super) fn claim(task: &Task, repo: &Repo, name: &str) -> Result<Held, String
 
 /// As take, but None if something else holds it.
 pub(super) fn try_take(
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     doing: &str,
 ) -> Result<Option<(Held, Thread)>, String> {
-    present(repo, thread)?;
-    let taken = lock(repo, thread).try_take(doing);
-    let Some(held) = taken.or_else(|e| present(repo, thread).and(Err(e)))? else {
+    present(zone, thread)?;
+    let taken = lock(zone, thread).try_take(doing);
+    let Some(held) = taken.or_else(|e| present(zone, thread).and(Err(e)))? else {
         return Ok(None);
     };
     let held = Held::new(held, thread.name.clone());
-    Ok(Some((held, now(repo, thread)?)))
+    Ok(Some((held, now(zone, thread)?)))
 }
 
 /// Refused if the thread's gone: its lock went with it.
-fn present(repo: &Repo, thread: &Thread) -> Result<(), String> {
-    recorded(repo, &thread.name)
+fn present(zone: &Zone, thread: &Thread) -> Result<(), String> {
+    recorded(zone, &thread.name)
         .map(|_| ())
         .ok_or_else(|| format!("there's no thread {} any more", thread.name))
 }
 
 /// The thread as it's recorded, read with its lock held: deleted or renamed meanwhile, there's
 /// none. Archived meanwhile, only what was for an archived one goes on.
-fn now(repo: &Repo, thread: &Thread) -> Result<Thread, String> {
-    let now = recorded(repo, &thread.name)
+fn now(zone: &Zone, thread: &Thread) -> Result<Thread, String> {
+    let now = recorded(zone, &thread.name)
         .ok_or_else(|| format!("there's no thread {} any more", thread.name))?;
     if now.archived.is_some() && thread.archived.is_none() {
         return Err(format!(

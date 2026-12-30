@@ -8,7 +8,7 @@ use super::checkouts::{register_lanes, say_gone};
 use crate::bottles::State;
 use crate::engine::Engine;
 use crate::notes;
-use crate::repos::{Repo, Which};
+use crate::zones::{Which, Zone};
 
 use super::CLAUDE;
 use super::lifecycle::{bottle_for, bottle_mounts};
@@ -118,13 +118,13 @@ attach \"$1\"
 /// terminal if `tty`.
 pub fn exec_command(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     argv: &[String],
     sidecar: bool,
     tty: bool,
 ) -> Result<Command, String> {
-    engine.command(&bottle_for(engine, repo, thread, sidecar)?, argv, tty)
+    engine.command(&bottle_for(engine, zone, thread, sidecar)?, argv, tty)
 }
 
 /// Copy as `cp -r` would, between here and threads' bottles (or their sidecars): each side a thread,
@@ -132,13 +132,13 @@ pub fn exec_command(
 /// went.
 pub fn copy(
     engine: &Engine,
-    src: (Option<(&Repo, &Thread)>, &str),
-    dst: (Option<(&Repo, &Thread)>, &str),
+    src: (Option<(&Zone, &Thread)>, &str),
+    dst: (Option<(&Zone, &Thread)>, &str),
     sidecar: bool,
 ) -> Result<String, String> {
-    let bottle = |thread: Option<(&Repo, &Thread)>| {
+    let bottle = |thread: Option<(&Zone, &Thread)>| {
         thread
-            .map(|(repo, t)| bottle_for(engine, repo, t, sidecar))
+            .map(|(zone, t)| bottle_for(engine, zone, t, sidecar))
             .transpose()
     };
     let (src_bottle, dst_bottle) = (bottle(src.0)?, bottle(dst.0)?);
@@ -150,10 +150,10 @@ pub fn copy(
 
 /// Bring the thread to running, and nothing more: no session is started in it until something
 /// attaches, as in a new one. False if it was running already.
-pub fn start(engine: &Engine, repo: &Repo, thread: &Thread, force: bool) -> Result<bool, String> {
-    let was = state_of(engine, repo, thread)?;
-    register_lanes(repo, thread)?;
-    ensure_running(engine, repo, thread, force)?;
+pub fn start(engine: &Engine, zone: &Zone, thread: &Thread, force: bool) -> Result<bool, String> {
+    let was = state_of(engine, zone, thread)?;
+    register_lanes(zone, thread)?;
+    ensure_running(engine, zone, thread, force)?;
     engine.touch(&thread.bottle)?;
     Ok(was != State::Running)
 }
@@ -162,10 +162,10 @@ pub fn start(engine: &Engine, repo: &Repo, thread: &Thread, force: bool) -> Resu
 /// sessions are hung up first, so Claude has written its conversation out. Its agent isn't asked to
 /// get ready, as for a pause: it carries on with that conversation. Nothing starts it but a command
 /// for it. False if it was stopped already.
-pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, String> {
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "stopped")?;
+pub fn stop(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<bool, String> {
+    let (_held, thread) = &lock::take(engine.task(), zone, thread, "stopped")?;
     let name = &thread.name;
-    let state = state_of(engine, repo, thread)?;
+    let state = state_of(engine, zone, thread)?;
     match state {
         State::Running => stop_sessions(engine, thread)?,
         State::Stopped | State::Created => {}
@@ -189,25 +189,25 @@ pub fn stop(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, Strin
 /// with a terminal there if `tty`.
 pub fn attach_command(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     session: &str,
     force: bool,
     tty: bool,
 ) -> Result<Command, String> {
-    register_lanes(repo, thread)?; // brings its remotes up to this bottle's
-    ensure_running(engine, repo, thread, force)?;
-    ensure_session(engine, repo, thread, session)?;
+    register_lanes(zone, thread)?; // brings its remotes up to this bottle's
+    ensure_running(engine, zone, thread, force)?;
+    ensure_session(engine, zone, thread, session)?;
     engine.touch(&thread.bottle)?;
     // -f detaches anything else on it: closing a terminal doesn't hang up its attach inside the VM.
-    let mounts = bottle_mounts(engine, repo, thread)?; // it starts in the first
+    let mounts = bottle_mounts(engine, zone, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
         "sh".into(),
         "-c".into(),
         attach_script(),
         "attach".into(),
         session.into(),
-        session_command(session, &mounts, &shared_notes(repo, thread)),
+        session_command(session, &mounts, &shared_notes(zone, thread)),
         mounts[0].clone(),
     ];
     engine.command(&thread.bottle, &argv, tty)
@@ -216,20 +216,20 @@ pub fn attach_command(
 /// Bring the thread to running: resumed, if it's paused (`force` is resume's), or its bottle started.
 pub(super) fn ensure_running(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     force: bool,
 ) -> Result<(), String> {
-    if state_of(engine, repo, thread)? == State::Running {
-        return start_sidecar(engine, repo, thread, None);
+    if state_of(engine, zone, thread)? == State::Running {
+        return start_sidecar(engine, zone, thread, None);
     }
-    let (held, thread) = &lock::take(engine.task(), repo, thread, "started")?;
+    let (held, thread) = &lock::take(engine.task(), zone, thread, "started")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
-    let was = state_of(engine, repo, thread)?;
+    let was = state_of(engine, zone, thread)?;
     match was {
         State::Paused => {
             crate::task::say!(engine.task(), "threads", "Resuming thread {}...", thread.name);
-            resume(held, engine, repo, thread, force)?;
+            resume(held, engine, zone, thread, force)?;
         }
         State::Missing => {
             return Err(format!(
@@ -242,7 +242,7 @@ pub(super) fn ensure_running(
         }
         State::Running => {}
         // Its runner's off: its snapshot, if it has one, is where it can go on from.
-        s if s.runner_off() && super::snapshot_taken(repo, thread).is_some() => {
+        s if s.runner_off() && super::snapshot_taken(zone, thread).is_some() => {
             engine.start(&thread.bottle).map_err(|e| {
                 format!(
                     "{e}; or take it over from its snapshot, throwing away what its bottle did since: \
@@ -252,9 +252,9 @@ pub(super) fn ensure_running(
             })?
         }
         _ => {
-            say_gone(engine.task(), repo, thread);
+            say_gone(engine.task(), zone, thread);
             if !thread.broker {
-                refit(engine, &thread.bottle, thread.settings.spec(repo, Which::Own));
+                refit(engine, &thread.bottle, thread.settings.spec(zone, Which::Own));
             }
             engine.start(&thread.bottle)?
         }
@@ -262,7 +262,7 @@ pub(super) fn ensure_running(
     // What it was given while it was stopped, before a sidecar is made with its repos.
     let given;
     let thread = if was != State::Paused && !thread.coming.is_empty() {
-        match bring_repos(held, engine, repo, thread) {
+        match bring_repos(held, engine, zone, thread) {
             Ok((now, _)) => given = now,
             Err(e) => {
                 engine.task().check()?;
@@ -281,7 +281,7 @@ pub(super) fn ensure_running(
     };
     // A resume has made it already, or said why not.
     let bring = matches!(was, State::Stopped | State::Created);
-    start_sidecar(engine, repo, thread, bring.then_some(held))
+    start_sidecar(engine, zone, thread, bring.then_some(held))
 }
 
 pub(super) fn sh(script: impl Into<String>) -> Vec<String> {
@@ -344,7 +344,7 @@ pub(super) fn sessions(engine: &Engine, thread: &Thread) -> Result<Vec<Session>,
 
 pub(super) fn ensure_session(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     session: &str,
 ) -> Result<(), String> {
@@ -370,7 +370,7 @@ pub(super) fn ensure_session(
             false,
         )?;
     }
-    let mounts = bottle_mounts(engine, repo, thread)?; // it starts in the first
+    let mounts = bottle_mounts(engine, zone, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
         "env".into(),
         format!("TERM={TERM}"),
@@ -380,7 +380,7 @@ pub(super) fn ensure_session(
         "--dir".into(),
         mounts[0].clone(),
         "--cmd".into(),
-        session_command(session, &mounts, &shared_notes(repo, thread)),
+        session_command(session, &mounts, &shared_notes(zone, thread)),
         session.into(),
     ];
     let starting = match session {
@@ -394,11 +394,11 @@ pub(super) fn ensure_session(
 }
 
 /// The notes the thread shares, as session_script takes them. The broker's thread shares none.
-fn shared_notes(repo: &Repo, thread: &Thread) -> Vec<(String, String)> {
+fn shared_notes(zone: &Zone, thread: &Thread) -> Vec<(String, String)> {
     if thread.broker {
         return Vec::new();
     }
-    notes::shared(repo, thread)
+    notes::shared(zone, thread)
         .into_iter()
         .map(|s| (s.mount, s.rules))
         .collect()

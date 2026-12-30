@@ -55,6 +55,7 @@ pub mod threads;
 pub mod timing;
 pub mod units;
 mod updates;
+pub mod zones;
 
 use std::path::PathBuf;
 

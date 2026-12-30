@@ -10,7 +10,7 @@ use crate::bottles::State;
 use crate::engine::{self, Engine, Order};
 use crate::git::git;
 use crate::lanes::Place;
-use crate::repos::{Repo, Which, check_repo_spec};
+use crate::zones::{Which, Zone, check_zone_spec};
 use crate::{broker, lanes, notes, runners};
 
 use super::checkouts::{checkouts, lanes, mounts, paths, register_lanes};
@@ -28,7 +28,7 @@ use super::{
 /// bottle may have fewer, or have them elsewhere -- else the thread's.
 pub(super) fn bottle_mounts(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<Vec<String>, String> {
     let row = &engine.status(std::slice::from_ref(&thread.bottle))?[&thread.bottle];
@@ -39,22 +39,22 @@ pub(super) fn bottle_mounts(
         .map(|m| m.path.clone())
         .collect();
     Ok(if had.is_empty() {
-        paths(&checkouts(repo, thread))
+        paths(&checkouts(zone, thread))
     } else {
         had
     })
 }
 
 /// Where the thread's sessions start: its bottle's first mount.
-pub(super) fn workdir(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<String, String> {
-    Ok(bottle_mounts(engine, repo, thread)?.remove(0))
+pub(super) fn workdir(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<String, String> {
+    Ok(bottle_mounts(engine, zone, thread)?.remove(0))
 }
 
 /// A new thread: its bottle (on `runner`, else the repo's) and its lane. Nothing runs in it until
 /// something attaches.
 pub fn create(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     name: &str,
     base: Option<&str>,
     is_broker: bool,
@@ -72,9 +72,9 @@ pub fn create(
             notes::REPO_STORE
         ));
     }
-    let held = &lock::claim(engine.task(), repo, name)?;
-    if let Some(taken) = taken(repo, name) {
-        return Err(if exists(repo, name) {
+    let held = &lock::claim(engine.task(), zone, name)?;
+    if let Some(taken) = taken(zone, name) {
+        return Err(if exists(zone, name) {
             format!("{taken}; attach with `bottle claude {name}`")
         } else {
             taken
@@ -85,7 +85,7 @@ pub fn create(
         bottle: if is_broker {
             broker::NAME.into()
         } else {
-            format!("{}-{name}", repo.key())
+            format!("{}-{name}", zone.key())
         },
         created: now(),
         base: base.map(String::from),
@@ -95,22 +95,22 @@ pub fn create(
             ..Settings::default()
         },
         sidecar: None,
-        workspace: place(WORKSPACE, &repo.name, &[]),
-        repo_notes: place(notes::REPO_MOUNT, &repo.name, &[]),
+        workspace: place(WORKSPACE, &zone.name, &[]),
+        repo_notes: place(notes::REPO_MOUNT, &zone.name, &[]),
         repos: Vec::new(),
         coming: Vec::new(),
         archived: None,
     };
-    let thread = with_others(engine.task(), repo, &thread, true)?;
+    let thread = with_others(engine.task(), zone, &thread, true)?;
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
-    make_bottle(held, engine, repo, &thread, &[])?;
+    make_bottle(held, engine, zone, &thread, &[])?;
     let registered = (|| {
-        register_lanes(repo, &thread)?;
-        save(held, repo, &thread, Vec::new())
+        register_lanes(zone, &thread)?;
+        save(held, zone, &thread, Vec::new())
     })();
     if let Err(e) = registered {
-        undo(&engine.undoing(), repo, &thread);
+        undo(&engine.undoing(), zone, &thread);
         return Err(e);
     }
     Ok(thread)
@@ -121,7 +121,7 @@ pub fn create(
 pub(super) fn make_bottle(
     held: &lock::Held,
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     restored: &[String],
 ) -> Result<(), String> {
@@ -129,13 +129,13 @@ pub(super) fn make_bottle(
     crate::builds::ask_for_updates(&if thread.broker {
         broker::spec().features
     } else {
-        repo.spec_for(Which::Own)?.features
+        zone.spec_for(Which::Own)?.features
     });
     if thread.broker {
-        repo.remember()?;
-        let (mounts_, checkouts) = mounts(repo, thread)?;
+        zone.remember()?;
+        let (mounts_, checkouts) = mounts(zone, thread)?;
         return engine.create(&Order {
-            owner: &directory(repo, &thread.name),
+            owner: &directory(zone, &thread.name),
             name: &thread.bottle,
             spec: &engine::validate_spec(&broker::spec())?,
             mounts: &mounts_,
@@ -148,18 +148,18 @@ pub(super) fn make_bottle(
     }
     // Checked again each time: a feature can have changed since the spec was saved. The repo's is
     // saved as checked: validating drops what bottle doesn't know.
-    let repos_spec = repo.update_spec_for(Which::Own, |spec| {
-        engine::validate_spec(&check_repo_spec(spec.clone(), Which::Own)?)
+    let repos_spec = zone.update_spec_for(Which::Own, |spec| {
+        engine::validate_spec(&check_zone_spec(spec.clone(), Which::Own)?)
     })?;
     let spec = if thread.settings.changes_spec() {
-        engine::validate_spec(&check_repo_spec(
+        engine::validate_spec(&check_zone_spec(
             thread.settings.over(&repos_spec),
             Which::Own,
         )?)?
     } else {
         repos_spec
     };
-    let (repos_, checkouts) = mounts(repo, thread)?;
+    let (repos_, checkouts) = mounts(zone, thread)?;
     let mut told = String::new();
     let mut sidecar_bottle = None;
     match &thread.sidecar {
@@ -174,7 +174,7 @@ pub(super) fn make_bottle(
                 ));
             }
         }
-        Some(_) => match make_sidecar(held, engine, repo, thread, &repos_) {
+        Some(_) => match make_sidecar(held, engine, zone, thread, &repos_) {
             // The thread is what's wanted: it goes on without, as when its sidecar doesn't start.
             Err(e) => crate::task::say!(
                 engine.task(),
@@ -183,7 +183,7 @@ pub(super) fn make_bottle(
                 name = thread.name
             ),
             Ok(()) => {
-                told = sidecar_told(repo, thread)?;
+                told = sidecar_told(zone, thread)?;
                 sidecar_bottle = Some(thread.sidecar_bottle());
             }
         },
@@ -192,11 +192,11 @@ pub(super) fn make_bottle(
     // each is.
     let mut labelled = spec.clone();
     labelled.labels = BTreeMap::from([("thread".into(), thread.name.clone())]);
-    let runner = runner_of(repo, thread)?;
+    let runner = runner_of(zone, thread)?;
     let placed = disks::place(
         held,
         engine.task(),
-        repo,
+        zone,
         thread,
         &spec,
         false,
@@ -213,12 +213,12 @@ pub(super) fn make_bottle(
     };
     let made = engine
         .create(&Order {
-            owner: &directory(repo, &thread.name),
+            owner: &directory(zone, &thread.name),
             name: &thread.bottle,
             spec: &labelled,
             mounts: &repos_,
             restored,
-            context: &(advice(&thread.name, &repo.name, &checkouts, &told)
+            context: &(advice(&thread.name, &zone.name, &checkouts, &told)
                 + &crate::advice::disks(&spec)),
             runner: runner.as_deref(),
             sidecar: sidecar_bottle.as_deref(),
@@ -257,15 +257,15 @@ pub(super) fn elsewhere(thread: &Thread, runner: Option<&str>, e: String) -> Str
 /// runs.
 pub(super) fn bottle_for(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     sidecar: bool,
 ) -> Result<String, String> {
     if sidecar {
-        return running_sidecar(engine, repo, thread);
+        return running_sidecar(engine, zone, thread);
     }
-    register_lanes(repo, thread)?;
-    ensure_running(engine, repo, thread, false)?;
+    register_lanes(zone, thread)?;
+    ensure_running(engine, zone, thread, false)?;
     Ok(thread.bottle.clone())
 }
 
@@ -279,7 +279,7 @@ pub(super) fn bottle_for(
 /// work is in that bottle, and pausing it is what brings it back here, to go on.
 pub fn set_settings(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     change: impl FnOnce(&Settings) -> Result<Settings, String>,
     add: &[String],
@@ -289,17 +289,17 @@ pub fn set_settings(
             "the broker's bottle is bottle's: it runs on this machine, from bottle's spec".into(),
         );
     }
-    let (held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
+    let (held, thread) = &lock::take(engine.task(), zone, thread, "configured")?;
     let settings = change(&thread.settings)?;
     if settings.changes_spec() {
-        check_repo_spec(
-            engine::validate_spec(&settings.spec(repo, Which::Own)?)?,
+        check_zone_spec(
+            engine::validate_spec(&settings.spec(zone, Which::Own)?)?,
             Which::Own,
         )?;
     }
-    let runner = settings.runner(repo, Which::Own)?;
+    let runner = settings.runner(zone, Which::Own)?;
     let runner = runner.as_deref().unwrap_or(runners::LOCAL);
-    let row = states(engine, repo, std::slice::from_ref(thread))?
+    let row = states(engine, zone, std::slice::from_ref(thread))?
         .remove(&thread.name)
         .unwrap();
     let place = row
@@ -316,20 +316,20 @@ pub fn set_settings(
     }
     let changed = Thread {
         settings,
-        ..with_added(repo, thread, add)?
+        ..with_added(zone, thread, add)?
     };
     if changed != *thread {
         remember(&own(&changed))?;
-        save(held, repo, &changed, Vec::new())?;
+        save(held, zone, &changed, Vec::new())?;
     }
     if add.is_empty() || changed.coming.is_empty() {
         return Ok((changed, Vec::new()));
     }
     engine.forget(&[changed.bottle.clone(), changed.sidecar_bottle()]);
-    if state_of(engine, repo, &changed)? != State::Running {
+    if state_of(engine, zone, &changed)? != State::Running {
         return Ok((changed, Vec::new()));
     }
-    bring_repos(held, engine, repo, &changed).map_err(|e| {
+    bring_repos(held, engine, zone, &changed).map_err(|e| {
         format!(
             "thread {name} goes on without {}: {e}. It comes with the thread's next bottle, and giving it again \
              tries again",
@@ -345,12 +345,12 @@ pub fn set_settings(
 }
 
 /// What create did, undone, as far as it got.
-pub(super) fn undo(engine: &Engine, repo: &Repo, thread: &Thread) {
+pub(super) fn undo(engine: &Engine, zone: &Zone, thread: &Thread) {
     let _ = engine.delete(&thread.bottle);
-    for (path, lane) in lanes(repo, thread) {
+    for (path, lane) in lanes(zone, thread) {
         let _ = lane.forget(engine.task(), &path);
     }
-    let _ = fs::remove_dir_all(directory(repo, &thread.name));
+    let _ = fs::remove_dir_all(directory(zone, &thread.name));
 }
 
 /// Call the thread `new`: its record, its lane and its remote, and the bottle it gets next.
@@ -358,7 +358,7 @@ pub(super) fn undo(engine: &Engine, repo: &Repo, thread: &Thread) {
 /// Only without a bottle: a bottle's name is its thread's, and can't change, so a running or
 /// stopped thread is paused first. Its branches keep their names; the addresses other bottles had
 /// for it stop working, as its bottle's name changes.
-pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Result<Thread, String> {
+pub fn rename(engine: &Engine, zone: &Zone, thread: &Thread, new: &str) -> Result<Thread, String> {
     if !is_name(new) {
         return Err(format!(
             "invalid thread name {}: use lowercase letters and digits, in words joined by '-'",
@@ -371,35 +371,35 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
             notes::REPO_STORE
         ));
     }
-    if let Some(taken) = taken(repo, new) {
+    if let Some(taken) = taken(zone, new) {
         return Err(taken);
     }
     if thread.broker {
         return Err("the broker is called the broker".into());
     }
-    let state = state_of(engine, repo, thread)?;
+    let state = state_of(engine, zone, thread)?;
     if !matches!(state, State::Paused | State::Missing) {
         return Err(format!(
             "thread {name} has a bottle, whose name can't change: pause it first (`bottle pause {name}`), then rename it",
             name = thread.name
         ));
     }
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "renamed")?;
+    let (_held, thread) = &lock::take(engine.task(), zone, thread, "renamed")?;
     // Its lock is the new name's from here: no thread of that name is made meanwhile.
-    let held = &lock::claim(engine.task(), repo, new)?;
-    if let Some(taken) = taken(repo, new) {
+    let held = &lock::claim(engine.task(), zone, new)?;
+    if let Some(taken) = taken(zone, new) {
         return Err(taken);
     }
     let to = Thread {
         name: new.into(),
         ..thread.clone()
     };
-    for ((path, from), (_, to)) in lanes(repo, thread).into_iter().zip(lanes(repo, &to)) {
+    for ((path, from), (_, to)) in lanes(zone, thread).into_iter().zip(lanes(zone, &to)) {
         from.rename(&path, &to)?;
     }
-    notes::rename_shared(repo, thread, &to)?;
+    notes::rename_shared(zone, thread, &to)?;
     // All but the old name's lock, which goes with its directory once they're moved.
-    let (from, into) = (directory(repo, &thread.name), directory(repo, new));
+    let (from, into) = (directory(zone, &thread.name), directory(zone, new));
     for entry in fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))? {
         let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
         if entry.file_name() != lock::FILE {
@@ -411,10 +411,10 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
     let _ = fs::remove_dir(&from);
     let renamed = Thread {
         name: new.into(),
-        bottle: format!("{}-{new}", repo.key()),
+        bottle: format!("{}-{new}", zone.key()),
         ..thread.clone()
     };
-    save(held, repo, &renamed, Vec::new())?;
+    save(held, zone, &renamed, Vec::new())?;
     crate::activity::rename(&thread.bottle, &renamed.bottle)
         .map_err(|e| format!("{}: {e}", renamed.bottle))?;
     crate::log::log!("threads", "{}: renamed {new}", thread.name);
@@ -423,33 +423,33 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 
 /// Delete the thread: its bottle, its lane and remote, its record and snapshot, and its notes. Not
 /// the broker's notes, unless there's nothing in them: a new broker finds them.
-pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
-    let (held, thread) = &lock::take(engine.task(), repo, thread, "deleted")?;
+pub fn delete(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
+    let (held, thread) = &lock::take(engine.task(), zone, thread, "deleted")?;
     // Where its images were. Deleting its bottle sweeps there while it's still a thread that wants
     // them: they go once it's gone.
     let mut swept: Vec<String> = [
-        runner_of(repo, thread).ok().flatten(),
-        (thread.sidecar.as_ref()).and_then(|s| s.runner(repo, Which::Sidecar).ok().flatten()),
+        runner_of(zone, thread).ok().flatten(),
+        (thread.sidecar.as_ref()).and_then(|s| s.runner(zone, Which::Sidecar).ok().flatten()),
     ]
     .into_iter()
     .map(|r| r.unwrap_or_else(|| runners::LOCAL.into()))
     .collect();
     swept.dedup();
     if !matches!(
-        state_of(engine, repo, thread)?,
+        state_of(engine, zone, thread)?,
         State::Missing | State::Paused
     ) {
         engine.delete(&thread.bottle)?;
     }
     if !thread.broker {
         delete_sidecar(engine, thread)?;
-        disks::delete_all(held, engine.task(), repo, thread)?;
-        for (path, lane) in lanes(repo, thread) {
+        disks::delete_all(held, engine.task(), zone, thread)?;
+        for (path, lane) in lanes(zone, thread) {
             lane.forget(engine.task(), &path)?;
         }
     }
-    let dir = directory(repo, &thread.name);
-    let kept = notes_dir(repo, &thread.name);
+    let dir = directory(zone, &thread.name);
+    let kept = notes_dir(zone, &thread.name);
     for entry in fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .flatten()
@@ -752,7 +752,7 @@ pub fn delete_branch(place: &Place, plan: &Plan, your_lane: bool) -> Result<Dele
 
 /// The broker's thread, if it's been started.
 pub fn broker() -> Result<Option<Thread>, String> {
-    let identity = broker::repo();
+    let identity = broker::zone();
     if !super::exists(&identity, broker::NAME) {
         return Ok(None);
     }
@@ -761,7 +761,7 @@ pub fn broker() -> Result<Option<Thread>, String> {
 
 /// Start the broker, which there's none of yet.
 pub fn start_broker(engine: &Engine) -> Result<Thread, String> {
-    create(engine, &broker::repo(), broker::NAME, None, true, None)
+    create(engine, &broker::zone(), broker::NAME, None, true, None)
 }
 
 /// Drop curate's `review` (`curate drop --id`), and its clean line, which curate keeps when it has

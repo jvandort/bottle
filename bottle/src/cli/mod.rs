@@ -16,9 +16,9 @@ use std::sync::Arc;
 use clap::ArgMatches;
 
 use bottle_engine::Engine;
-use bottle_engine::repos::{self, Repo, Which};
 use bottle_engine::task::Task;
 use bottle_engine::threads::{self};
+use bottle_engine::zones::{self, Which, Zone};
 
 mod admin;
 mod commands;
@@ -164,14 +164,14 @@ fn flag(matches: &ArgMatches, name: &str) -> bool {
     matches.get_flag(name)
 }
 
-fn current() -> Result<Repo, String> {
-    repos::current(None)
+fn current() -> Result<Zone, String> {
+    zones::current(None)
 }
 
 /// The thread a command is given, and its repo: THREAD, of the repo the working directory is in, or
 /// REPO/THREAD, of any repo bottle knows, wherever it's run.
 struct Named {
-    repo: Repo,
+    zone: Zone,
     /// None if none was given.
     name: Option<String>,
     /// REPO, as it was given.
@@ -183,7 +183,7 @@ impl Named {
         match arg(matches, "thread") {
             Some(thread) => Named::parse(thread),
             None => Ok(Named {
-                repo: current()?,
+                zone: current()?,
                 name: None,
                 given: None,
             }),
@@ -191,12 +191,12 @@ impl Named {
     }
 
     fn parse(thread: &str) -> Result<Named, String> {
-        let (repo, name, given) = match thread.split_once('/') {
-            Some((given, name)) => (threads::repo_of(given, name)?, name, Some(given.into())),
+        let (zone, name, given) = match thread.split_once('/') {
+            Some((given, name)) => (threads::zone_of(given, name)?, name, Some(given.into())),
             None => (current()?, thread, None),
         };
         Ok(Named {
-            repo,
+            zone,
             name: Some(name.into()),
             given,
         })
@@ -215,7 +215,7 @@ impl Named {
         let there = match &self.given {
             Some(_) => format!(
                 "-C {} ",
-                bottle_engine::shell::quote(&self.repo.path.to_string_lossy())
+                bottle_engine::shell::quote(&self.zone.path.to_string_lossy())
             ),
             None => String::new(),
         };

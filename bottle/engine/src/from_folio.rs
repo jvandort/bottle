@@ -59,7 +59,7 @@ pub fn ensure(task: &Task) -> Result<(), String> {
     move_home(&old, &new)?;
     rekey_owned(&old, &new)?;
     rewrite_hooks(&new.join("hooks"))?;
-    let mut repos: Vec<PathBuf> = crate::repos::known().into_iter().map(|r| r.path).collect();
+    let mut repos: Vec<PathBuf> = crate::zones::known().into_iter().map(|r| r.path).collect();
     repos.extend(repos_in(&new, 4));
     for repo in &repos {
         if repo.exists() {
@@ -208,7 +208,7 @@ fn rekey_owned(old: &Path, new: &Path) -> Result<(), String> {
             continue;
         };
         let path = new.join(rest);
-        let to = new.join(crate::repos::Repo::new(name, &path).key());
+        let to = new.join(crate::zones::Zone::new(name, &path).key());
         if to != dir {
             if fs::symlink_metadata(&to).is_ok() {
                 return Err(format!(
@@ -377,15 +377,15 @@ mod tests {
 
     #[test]
     fn a_repo_named_in_the_old_home_is_named_in_the_new_one_and_its_directory_renamed() {
-        use crate::repos::Repo;
+        use crate::zones::Zone;
         let tmp = tempdir::Dir::new();
         let (old, new) = (tmp.path().join(".folio"), tmp.path().join(".bottle"));
-        let folios = Repo::new("broker", old.join("repos/broker"));
-        let bottles = Repo::new("broker", new.join("repos/broker"));
-        let yours = Repo::new("stax", "/somewhere/stax");
-        let record = |repo: &Repo, dir: &Path| {
+        let folios = Zone::new("broker", old.join("repos/broker"));
+        let bottles = Zone::new("broker", new.join("repos/broker"));
+        let yours = Zone::new("stax", "/somewhere/stax");
+        let record = |zone: &Zone, dir: &Path| {
             fs::create_dir_all(dir.join("broker/notes")).unwrap();
-            let data = serde_json::json!({"name": repo.name, "path": repo.path, "runner": "local"});
+            let data = serde_json::json!({"name": zone.name, "path": zone.path, "runner": "local"});
             crate::store::write_json(&dir.join("repo.json"), &data).unwrap();
         };
         record(&folios, &new.join(folios.key()));

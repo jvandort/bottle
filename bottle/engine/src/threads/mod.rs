@@ -32,7 +32,7 @@
 //! started keeps running. shpool passes the session's output straight through, so it's the
 //! terminal's own scrollback that has it.
 
-use crate::repos::{Repo, Which};
+use crate::zones::{Which, Zone};
 
 mod archive;
 mod busy;
@@ -51,7 +51,7 @@ mod state;
 mod takeover;
 mod wanted;
 
-pub use crate::repos::Settings;
+pub use crate::zones::Settings;
 pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchive};
 pub use checkouts::{places, unchanged, working};
 pub use detach::{Clearing, Did, attach_runner, detaching};
@@ -63,8 +63,8 @@ pub use listing::listed;
 pub use others::{Given, of_other_repos, others_changed, save_others};
 pub use pause::{losses, pause, snapshot_idle};
 pub use record::{
-    Thread, all, archived, exists, is_name, load, load_any, notes_dir, repo_of, snapshot_size,
-    snapshot_taken,
+    Thread, all, archived, exists, is_name, load, load_any, notes_dir, snapshot_size,
+    snapshot_taken, zone_of,
 };
 use record::{directory, recorded, save, snapshot, taken};
 pub use sessions::{attach_command, copy, exec_command, start, stop};
@@ -86,11 +86,11 @@ const TERM: &str = "xterm-256color";
 
 /// Where the thread's next bottle is made: its own runner, else the repo's; None for bottle's
 /// default. The broker's is always here.
-pub fn runner_of(repo: &Repo, thread: &Thread) -> Result<Option<String>, String> {
+pub fn runner_of(zone: &Zone, thread: &Thread) -> Result<Option<String>, String> {
     if thread.broker {
         return Ok(None);
     }
-    thread.settings.runner(repo, Which::Own)
+    thread.settings.runner(zone, Which::Own)
 }
 
 #[cfg(test)]

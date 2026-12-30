@@ -19,8 +19,8 @@ use serde_json::json;
 
 use crate::bottles::{State, USER};
 use crate::engine::Engine;
-use crate::repos::{self, Repo};
 use crate::task::Task;
+use crate::zones::{self, Zone};
 use crate::{runner, runners};
 
 use super::checkouts::working;
@@ -45,14 +45,14 @@ pub struct Takeover {
 /// a runner that's off (or it's on `to`), or it has no snapshot to go on from.
 pub fn takeover_plan(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     to: &str,
 ) -> Result<Option<Takeover>, String> {
     if thread.broker {
         return Ok(None);
     }
-    let row = states(engine, repo, std::slice::from_ref(thread))?
+    let row = states(engine, zone, std::slice::from_ref(thread))?
         .remove(&thread.name)
         .unwrap();
     let state = row.status.state;
@@ -62,10 +62,10 @@ pub fn takeover_plan(
     if !state.runner_off() || place == to {
         return Ok(None);
     }
-    let Some(taken) = snapshot_taken(repo, thread) else {
+    let Some(taken) = snapshot_taken(zone, thread) else {
         return Ok(None);
     };
-    let disks = super::disks::load(repo, thread)?
+    let disks = super::disks::load(zone, thread)?
         .into_iter()
         .filter(|v| !v.sidecar && v.runner == place)
         .collect();
@@ -73,7 +73,7 @@ pub fn takeover_plan(
         runner: place,
         state,
         taken,
-        unpushed: unpushed_in_snapshot(repo, thread, &[])?,
+        unpushed: unpushed_in_snapshot(zone, thread, &[])?,
         disks,
     }))
 }
@@ -83,16 +83,16 @@ pub fn takeover_plan(
 /// any failure, it's as it was: its bottle its own again, on its runner. `force` is resume's.
 pub fn takeover(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     plan: &Takeover,
     to: &str,
     force: bool,
 ) -> Result<Thread, String> {
-    let (held, thread) = &super::lock::take(engine.task(), repo, thread, "taken over")?;
+    let (held, thread) = &super::lock::take(engine.task(), zone, thread, "taken over")?;
     let old = engine.abandon(&thread.bottle)?;
     let about = json!({
-        "repo": repo.path,
+        "repo": zone.path,
         "thread": thread.name,
         "workdir": old.workdir(),
         "at": now(),
@@ -106,14 +106,14 @@ pub fn takeover(
     };
     let done = runner::leave(&plan.runner, old.machine(), about)
         .map_err(|e| e.to_string())
-        .and_then(|()| super::disks::abandon_held(held, engine.task(), repo, thread, &plan.disks))
-        .and_then(|()| save(held, repo, &moved, Vec::new()))
-        .and_then(|()| resume(held, engine, repo, &moved, force));
+        .and_then(|()| super::disks::abandon_held(held, engine.task(), zone, thread, &plan.disks))
+        .and_then(|()| save(held, zone, &moved, Vec::new()))
+        .and_then(|()| resume(held, engine, zone, &moved, force));
     if let Err(e) = done {
         let engine = engine.undoing();
-        let _ = save(held, repo, thread, Vec::new());
-        let _ = super::disks::restore(held, engine.task(), repo, thread, &plan.disks);
-        let _ = engine.readopt(&old, &directory(repo, &thread.name));
+        let _ = save(held, zone, thread, Vec::new());
+        let _ = super::disks::restore(held, engine.task(), zone, thread, &plan.disks);
+        let _ = engine.readopt(&old, &directory(zone, &thread.name));
         let _ = runner::unleave(&plan.runner, old.machine());
         return Err(e);
     }
@@ -170,11 +170,11 @@ impl Left {
     pub fn loses(&self, task: &Task) -> Result<Option<Vec<String>>, String> {
         let on = runners::get(task, &self.runner)?;
         let place = format!("{}, left on {}", self.machine, self.runner);
-        let found = repos::known()
+        let found = zones::known()
             .into_iter()
             .find(|r| r.path.to_str() == Some(&self.repo))
             .and_then(|r| load(&r, &self.thread).ok().map(|t| (r, t)));
-        let Some((repo, thread)) = &found else {
+        let Some((zone, thread)) = &found else {
             return Ok(Some(vec![format!(
                 "what it has can't be told: there's no thread {} in a repo at {} (moved, or deleted)",
                 self.thread, self.repo
@@ -182,12 +182,12 @@ impl Left {
         };
         let engine = Engine::new(task.clone());
         let bottle = engine.status(std::slice::from_ref(&thread.bottle))?[&thread.bottle].state;
-        if bottle == State::Missing && !snapshot_taken(repo, thread).is_some_and(|t| t > self.at) {
+        if bottle == State::Missing && !snapshot_taken(zone, thread).is_some_and(|t| t > self.at) {
             return Ok(None);
         }
         // The thread still has every repo it had then, as its record keeps them. One it's
         // had since isn't in the machine, which then says nothing of it.
-        let mut all = working(repo, thread);
+        let mut all = working(zone, thread);
         if let (Some(own), Some(workdir)) = (all.first_mut(), &self.workdir) {
             own.path = workdir.into();
         }

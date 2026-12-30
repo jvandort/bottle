@@ -8,10 +8,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::addresses;
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::repos::Repo;
 use crate::snapshots;
 use crate::store::{self, Content};
 use crate::task::Task;
+use crate::zones::Zone;
 
 use super::checkouts::{
     Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, say_gone, working,
@@ -43,9 +43,9 @@ changed=$(git status --porcelain) && [ -z \"$changed\" ] || printf '(uncommitted
 /// was ready, and is still. The sessions are stopped then, and waited for, so Claude has written its
 /// conversation out. Nothing is deleted until both archives are in the thread's slot and read back
 /// whole; if anything fails before that, the bottle is left as it is.
-pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result<(), String> {
-    ready(engine, repo, thread)?;
-    let quiet = super::snapshot_taken(repo, thread).is_some_and(|t| {
+pub fn pause(engine: &Engine, zone: &Zone, thread: &Thread, ask: bool) -> Result<(), String> {
+    ready(engine, zone, thread)?;
+    let quiet = super::snapshot_taken(zone, thread).is_some_and(|t| {
         crate::activity::quiet_since(&thread.bottle, UNIX_EPOCH + Duration::from_secs_f64(t))
     });
     if ask && quiet {
@@ -55,14 +55,14 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
             thread.name
         );
     } else if ask {
-        interrupt(engine, repo, thread)?;
+        interrupt(engine, zone, thread)?;
     }
     // Not held while its agent gets ready, which can take a while: so it's as it is now from here.
-    let (held, thread) = &lock::take(engine.task(), repo, thread, "paused")?;
+    let (held, thread) = &lock::take(engine.task(), zone, thread, "paused")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
-    ready(engine, repo, thread)?;
+    ready(engine, zone, thread)?;
     stop_sessions(engine, thread)?;
-    take(held, engine, repo, thread, Take::Whole)?;
+    take(held, engine, zone, thread, Take::Whole)?;
     // Snapshotted: the pause is made, and what's left of it is done, interrupted or not.
     let undoing = engine.undoing();
     undoing.delete(&thread.bottle)?;
@@ -72,8 +72,8 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
 }
 
 /// The thread's bottle running, for a pause to snapshot; refused if it has none.
-fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
-    let state = state_of(engine, repo, thread)?;
+fn ready(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
+    let state = state_of(engine, zone, thread)?;
     if state == State::Paused {
         return Err(format!(
             "thread {name} is already paused; `bottle claude {name}` resumes it",
@@ -87,7 +87,7 @@ fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
         ));
     }
     if state != State::Running {
-        say_gone(engine.task(), repo, thread);
+        say_gone(engine.task(), zone, thread);
         engine.start(&thread.bottle)?;
     }
     Ok(())
@@ -99,29 +99,29 @@ fn ready(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
 pub fn pause_on(task: &Task, name: &str) -> Result<Vec<String>, String> {
     let there = crate::bottles::on(name)?;
     let mut running = Vec::new();
-    for repo in crate::repos::known()
+    for zone in crate::zones::known()
         .into_iter()
-        .chain([crate::broker::repo()])
+        .chain([crate::broker::zone()])
     {
-        let on: Vec<Thread> = super::all(&repo)?
+        let on: Vec<Thread> = super::all(&zone)?
             .into_iter()
             .filter(|t| there.contains(&t.bottle))
             .collect();
-        let states = super::states(&Engine::new(task.clone()), &repo, &on)?;
+        let states = super::states(&Engine::new(task.clone()), &zone, &on)?;
         running.extend(
             on.into_iter()
                 .filter(|t| states[&t.name].status.state == State::Running)
-                .map(|t| (repo.clone(), t)),
+                .map(|t| (zone.clone(), t)),
         );
     }
     let paused: Vec<Result<String, String>> = std::thread::scope(|scope| {
         let pausing: Vec<_> = running
             .iter()
-            .map(|(repo, thread)| {
+            .map(|(zone, thread)| {
                 scope.spawn(move || {
                     // An engine of its own: one keeps what it learns in cells, for one thread.
                     let engine = Engine::new(task.clone());
-                    pause(&engine, repo, thread, true)
+                    pause(&engine, zone, thread, true)
                         .map(|()| thread.name.clone())
                         .map_err(|e| format!("couldn't pause thread {}: {e}", thread.name))
                 })
@@ -149,7 +149,7 @@ pub fn pause_on(task: &Task, name: &str) -> Result<Vec<String>, String> {
 /// and only for each look at whether the bottle's busy, not between them.
 pub fn snapshot_idle(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     check: bool,
 ) -> Result<bool, String> {
@@ -158,19 +158,19 @@ pub fn snapshot_idle(
         Ok(false)
     };
     if check {
-        match is_busy(engine, repo, thread) {
+        match is_busy(engine, zone, thread) {
             Ok(false) => {}
             Ok(true) => return put_off("busy"),
             Err(Look::NotNow(why)) => return put_off(why),
             Err(Look::Failed(e)) => return Err(e),
         }
     }
-    let (held, thread) = &match hold_running(engine, repo, thread) {
+    let (held, thread) = &match hold_running(engine, zone, thread) {
         Ok(held) => held,
         Err(Look::NotNow(why)) => return put_off(why),
         Err(Look::Failed(e)) => return Err(e),
     };
-    take(held, engine, repo, thread, Take::Light)?;
+    take(held, engine, zone, thread, Take::Light)?;
     crate::log::log!("threads", "{}: snapshotted, idle", thread.name);
     Ok(true)
 }
@@ -190,23 +190,23 @@ impl From<String> for Look {
 /// The thread's lock and the thread as it is, its bottle running, for an idle snapshot.
 fn hold_running(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<(lock::Held, Thread), Look> {
-    let Some((held, thread)) = lock::try_take(repo, thread, "snapshotted")? else {
+    let Some((held, thread)) = lock::try_take(zone, thread, "snapshotted")? else {
         return Err(Look::NotNow("something else is being done to it"));
     };
     engine.forget(std::slice::from_ref(&thread.bottle));
-    if state_of(engine, repo, &thread)? != State::Running {
+    if state_of(engine, zone, &thread)? != State::Running {
         return Err(Look::NotNow("not running"));
     }
     Ok((held, thread))
 }
 
 /// Whether the thread's bottle is busy (busy.rs), its /proc/stat read through exec.
-fn is_busy(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<bool, Look> {
+fn is_busy(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<bool, Look> {
     let read = || -> Result<String, Look> {
-        let _held = hold_running(engine, repo, thread)?;
+        let _held = hold_running(engine, zone, thread)?;
         let argv = ["cat".to_string(), "/proc/stat".to_string()];
         Ok(engine.run(&thread.bottle, &argv, None, true)?.stdout)
     };
@@ -252,15 +252,15 @@ impl Take {
 fn take(
     held: &lock::Held,
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     how: Take,
 ) -> Result<(), String> {
-    let staging = store::staging(&directory(repo, &thread.name))?;
+    let staging = store::staging(&directory(zone, &thread.name))?;
     let saved = (|| -> Result<(), String> {
         // What the snapshot before had for each checkout: replaced, or else gone, so nothing is left
         // from an older snapshot.
-        let older: Vec<String> = store::current_slot(&directory(repo, &thread.name))
+        let older: Vec<String> = store::current_slot(&directory(zone, &thread.name))
             .and_then(|slot| fs::read_dir(slot).ok())
             .into_iter()
             .flatten()
@@ -269,11 +269,11 @@ fn take(
             .filter(|name| snapshots::is_a_checkouts(name))
             .collect();
         let mut taken: Vec<(String, PathBuf)> = Vec::new();
-        let ours = checkouts(repo, thread);
-        let mounted = bottle_mounts(engine, repo, thread)?;
+        let ours = checkouts(zone, thread);
+        let mounted = bottle_mounts(engine, zone, thread)?;
         // Another repo its bottle was made without, as it wasn't there: what the snapshot before has
         // of it is still all there is of what was only in the bottle, so it's kept.
-        let kept: Vec<String> = working(repo, thread)
+        let kept: Vec<String> = working(zone, thread)
             .into_iter()
             .filter(|one| one.other && !mounted.contains(&one.path))
             .flat_map(|one| [one.archive, one.work])
@@ -296,7 +296,7 @@ fn take(
             snapshots::check(&archive)?;
             taken.push((name.to_string(), archive));
         }
-        for one in working_in(engine, repo, thread)? {
+        for one in working_in(engine, zone, thread)? {
             let found = staging.join(&one.work);
             engine.run_to_file(&thread.bottle, &how.sh(work_script(&one.path)), &found)?;
             taken.push((one.work, found));
@@ -315,7 +315,7 @@ fn take(
         archive_claude(engine, thread, &claude, how)?;
         snapshots::check(&claude)?;
         archived.push((snapshots::CLAUDE_ARCHIVE, Content::Move(claude)));
-        save(held, repo, thread, archived)
+        save(held, zone, thread, archived)
     })();
     let _ = fs::remove_dir_all(&staging);
     saved
@@ -323,12 +323,12 @@ fn take(
 
 /// The repos the thread works in, as its bottle has them: its own is the bottle's first mount, which
 /// a bottle made before may have elsewhere. Not another its bottle was made without.
-fn working_in(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Working>, String> {
-    let mounted = bottle_mounts(engine, repo, thread)?;
-    let mut all = working(repo, thread);
+fn working_in(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<Vec<Working>, String> {
+    let mounted = bottle_mounts(engine, zone, thread)?;
+    let mut all = working(zone, thread);
     all.retain(|one| !one.other || mounted.contains(&one.path));
     if let Some(own) = all.first_mut() {
-        own.path = workdir(engine, repo, thread)?;
+        own.path = workdir(engine, zone, thread)?;
     }
     Ok(all)
 }
@@ -361,11 +361,11 @@ fn archive_claude(engine: &Engine, thread: &Thread, path: &Path, how: Take) -> R
 
 /// What the agent is told when a pause asks it to get ready for a snapshot (BOTTLE.md says what one
 /// is, and what to do).
-fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
-    let mut there = checkouts(repo, thread);
+fn interrupt_text(zone: &Zone, thread: &Thread) -> String {
+    let mut there = checkouts(zone, thread);
     there.retain(Checkout::is_there);
     let kept: Vec<String> = paths(&there).iter().map(|p| format!("`{p}`")).collect();
-    let last = match super::snapshot_size(repo, thread) {
+    let last = match super::snapshot_size(zone, thread) {
         Some(size) => format!(
             "The last snapshot of this thread took {}.",
             crate::units::human_size(size)
@@ -389,7 +389,7 @@ fn interrupt_text(repo: &Repo, thread: &Thread) -> String {
 ///
 /// It waits as long as it takes. Ctrl-C stops waiting, and the pause. The agent's other answers
 /// are shown, and waited past.
-fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+fn interrupt(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
     // Listening before it's asked: an answer can't come too soon.
     let mut listening = engine.listen(&thread.bottle)?;
     let from = addresses::address(addresses::SNAPSHOT, &thread.bottle)
@@ -397,7 +397,7 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
     let sent = engine.run(
         &thread.bottle,
         &addresses::send(&from, 10),
-        Some(&interrupt_text(repo, thread)),
+        Some(&interrupt_text(zone, thread)),
         false,
     )?;
     if sent.code != 0 {
@@ -456,11 +456,11 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
 pub(super) fn resume(
     held: &lock::Held,
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     force: bool,
 ) -> Result<(), String> {
-    for one in gone(repo, thread) {
+    for one in gone(zone, thread) {
         if force {
             crate::task::say!(
                 engine.task(),
@@ -480,32 +480,32 @@ pub(super) fn resume(
             path = one.path,
             repo = one.repo.display(),
             moved = moved_command(
-                repo,
+                zone,
                 thread,
                 one.path.rsplit('/').next().unwrap_or_default()
             )?
         ));
     }
     // Saved before the bottle's made: having a repo that no snapshot has yet is nothing to undo.
-    let has = with_others(engine.task(), repo, thread, false)?;
+    let has = with_others(engine.task(), zone, thread, false)?;
     if has != *thread {
-        save(held, repo, &has, Vec::new())?;
+        save(held, zone, &has, Vec::new())?;
     }
     let thread = &has;
-    let slot = snapshot(repo, thread).unwrap();
+    let slot = snapshot(zone, thread).unwrap();
     if !thread.broker {
-        register_lanes(repo, thread)?; // repairs them, if they were edited meanwhile
+        register_lanes(zone, thread)?; // repairs them, if they were edited meanwhile
     }
     // A snapshot of a bottle that hadn't the mount (one from before notes) has nothing of it to
     // restore: it's checked out afresh.
-    let restored: Vec<String> = checkouts(repo, thread)
+    let restored: Vec<String> = checkouts(zone, thread)
         .into_iter()
         .filter(|c| c.is_there() && slot.join(&c.archive).exists())
         .map(|c| c.path)
         .collect();
-    make_bottle(held, engine, repo, thread, &restored)?;
+    make_bottle(held, engine, zone, thread, &restored)?;
     let done = (|| -> Result<(), String> {
-        for checkout in checkouts(repo, thread)
+        for checkout in checkouts(zone, thread)
             .into_iter()
             .filter(Checkout::is_there)
         {
@@ -589,18 +589,18 @@ pub(super) fn resume(
 /// work that never reached the lane, read from the bottle, which is started if it's stopped, or from a paused thread's
 /// snapshot. And its notes, if there's anything in them, and its disks, and its sidecar's, each with
 /// everything on it.
-pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<String>, String> {
+pub fn losses(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<Vec<String>, String> {
     if thread.broker {
         return Ok(Vec::new()); // no lane in a repo of yours, and its notes stay where they are
     }
     // Its disks, whatever its bottle's state.
-    let mut lost = super::disks::losses(engine.task(), repo, thread)?;
-    let notes = super::notes_dir(repo, &thread.name);
+    let mut lost = super::disks::losses(engine.task(), zone, thread)?;
+    let notes = super::notes_dir(zone, &thread.name);
     if notes.exists() && !crate::notes::is_empty(&notes) {
         lost.push(format!("its notes, in {}", notes.display()));
     }
     // One that isn't there keeps what was pushed to it: its lane can't be deleted either.
-    for one in working(repo, thread).into_iter().filter(Working::is_there) {
+    for one in working(zone, thread).into_iter().filter(Working::is_there) {
         lost.extend(one.lane.unintegrated(&one.repo)?.into_iter().map(|branch| {
             format!(
                 "{}: pushed, but not on your branches or origin's",
@@ -608,22 +608,22 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
             )
         }));
     }
-    let state = state_of(engine, repo, thread)?;
+    let state = state_of(engine, zone, thread)?;
     if state == State::Missing {
         return Ok(lost);
     }
     if state == State::Paused {
-        lost.extend(unpushed_in_snapshot(repo, thread, &[])?);
+        lost.extend(unpushed_in_snapshot(zone, thread, &[])?);
         return Ok(lost);
     }
     // Another repo its bottle was made without is still in its snapshot.
-    let mounted = bottle_mounts(engine, repo, thread)?;
-    if working(repo, thread)
+    let mounted = bottle_mounts(engine, zone, thread)?;
+    if working(zone, thread)
         .iter()
         .any(|one| one.other && !mounted.contains(&one.path))
-        && snapshot(repo, thread).is_some()
+        && snapshot(zone, thread).is_some()
     {
-        lost.extend(unpushed_in_snapshot(repo, thread, &mounted)?);
+        lost.extend(unpushed_in_snapshot(zone, thread, &mounted)?);
     }
     // A bottle that can't say what's in it (one broken from inside, say) is no reason to keep it:
     // that it couldn't is what's said to lose.
@@ -631,7 +631,7 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
         if state != State::Running {
             engine.start(&thread.bottle)?;
         }
-        working_in(engine, repo, thread)?
+        working_in(engine, zone, thread)?
             .into_iter()
             .map(|one| {
                 let script = sh(work_script(&one.path));
@@ -660,13 +660,13 @@ pub fn losses(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Vec<Strin
 /// bottle saw it at pause, since the snapshot itself is never opened here (see snapshots.rs). Not in
 /// those checked out at `but`, which its bottle has.
 pub(super) fn unpushed_in_snapshot(
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     but: &[String],
 ) -> Result<Vec<String>, String> {
-    let slot = snapshot(repo, thread).unwrap();
+    let slot = snapshot(zone, thread).unwrap();
     let mut lost = Vec::new();
-    for (n, one) in working(repo, thread).into_iter().enumerate() {
+    for (n, one) in working(zone, thread).into_iter().enumerate() {
         // The first is its own, which any bottle has, one made before maybe elsewhere.
         if !but.is_empty() && (n == 0 || but.contains(&one.path)) {
             continue;

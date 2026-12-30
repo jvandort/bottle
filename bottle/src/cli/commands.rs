@@ -2,7 +2,7 @@
 
 use clap::{Arg, ArgAction, Command};
 
-use bottle_engine::repos;
+use bottle_engine::zones;
 
 const PICK: &str = "choose one from a list";
 const RUNNER_HELP: &str = "the runner to make its bottle on (default: the repo's, from `bottle configure`, else this machine)";
@@ -74,7 +74,7 @@ pub(super) fn configure_arguments(command: Command, runner_help: &'static str) -
         )
         .arg(Arg::new("memory").long("memory").value_name("MEMORY").conflicts_with("no-memory").help(format!(
             "memory for each bottle, in M or G, e.g. 8G (default: {})",
-            repos::DEFAULT_MEMORY
+            zones::DEFAULT_MEMORY
         )))
         .arg(Arg::new("no-memory").long("no-memory").action(ArgAction::SetTrue).help(
             "the memory it'd have without: the default, for the repo; the repo's, for a thread",

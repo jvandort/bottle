@@ -39,12 +39,12 @@ use bottle_formats::listing::short_size;
 use bottle_engine::Engine;
 use bottle_engine::bottles::State;
 use bottle_engine::lanes::{Lane, Place, Refs};
-use bottle_engine::repos::{self, Repo};
 use bottle_engine::review::{self, Proposal};
 use bottle_engine::sizes::{Size, Walk};
 use bottle_engine::threads::disks::Usage;
 use bottle_engine::threads::listing::Listed;
 use bottle_engine::units::{ago, human_size};
+use bottle_engine::zones::{self, Zone};
 use bottle_engine::{git, obsidian, threads};
 
 use super::thread_commands::{archive_asking, claude, delete_asking, interactive};
@@ -53,7 +53,7 @@ use super::{Outcome, prompt};
 /// `bottle` alone: the TUI, in the repo's view in a repo, else the global. Without a terminal, that
 /// view listed.
 pub(super) fn main(engine: &Engine) -> Outcome {
-    let repo = repos::current(None).ok();
+    let repo = zones::current(None).ok();
     if interactive() {
         run(engine, repo.as_ref())?;
     } else {
@@ -184,7 +184,7 @@ pub enum Item {
     /// A thread's row in its repo's view, in a table with `columns` (thread_columns),
     /// to go into. Its notes, if it has any, are at `path`.
     Thread {
-        repo: Repo,
+        zone: Zone,
         name: String,
         path: Option<PathBuf>,
         columns: Vec<Cell>,
@@ -342,7 +342,7 @@ impl Branch {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theirs {
     pub label: String,
-    pub thread: Option<(Repo, String)>,
+    pub thread: Option<(Zone, String)>,
 }
 
 /// A branch by its lane and its name.
@@ -396,22 +396,22 @@ impl Branch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
     Global,
-    Repo(Repo),
-    Thread(Repo, String),
+    Zone(Zone),
+    Thread(Zone, String),
 }
 
 impl View {
     /// Where `bottle` starts: in the repo it's run in, else the global view.
-    pub fn starting(current: Option<&Repo>) -> View {
-        current.map_or(View::Global, |repo| View::Repo(repo.clone()))
+    pub fn starting(current: Option<&Zone>) -> View {
+        current.map_or(View::Global, |zone| View::Zone(zone.clone()))
     }
 
     /// The view above it, if there's one.
     pub fn up(&self) -> Option<View> {
         match self {
             View::Global => None,
-            View::Repo(_) => Some(View::Global),
-            View::Thread(repo, _) => Some(View::Repo(repo.clone())),
+            View::Zone(_) => Some(View::Global),
+            View::Thread(zone, _) => Some(View::Zone(zone.clone())),
         }
     }
 
@@ -419,8 +419,8 @@ impl View {
     pub fn title(&self) -> String {
         match self {
             View::Global => "global".into(),
-            View::Repo(repo) => repo.name.clone(),
-            View::Thread(repo, thread) => format!("{} · {thread}", repo.name),
+            View::Zone(zone) => zone.name.clone(),
+            View::Thread(zone, thread) => format!("{} · {thread}", zone.name),
         }
     }
 }
@@ -437,7 +437,7 @@ pub enum Action {
     Cd(PathBuf),
     Go(View),
     /// A thread renamed, as `bottle rename`: the repo, and the thread.
-    Rename(Repo, String),
+    Rename(Zone, String),
     /// A branch deleted from the thread's lane, the thread being the view's.
     DeleteBranch(Place, Box<threads::Plan>),
     /// Something of a thread's beside its lanes deleted, in the view's repo.
@@ -445,28 +445,28 @@ pub enum Action {
     /// A branch of the view's thread reviewed in curate, in its repo.
     ReviewBranch(Place, String),
     /// Claude attached to, in a thread, as `bottle claude`: the repo, and the thread.
-    Claude(Repo, String),
+    Claude(Zone, String),
     /// A proposal deleted from its thread's lane, unaccepted.
     DeleteProposal(Proposal),
     /// A thread deleted, archived or not, as `bottle delete`: the repo, and the thread.
-    DeleteThread(Repo, String),
+    DeleteThread(Zone, String),
     /// A thread archived, as `bottle archive`, paused first if you agree.
-    Archive(Repo, String),
+    Archive(Zone, String),
     /// An archived thread brought back, as `bottle unarchive`.
-    Unarchive(Repo, String),
+    Unarchive(Zone, String),
     /// A thread paused, as `bottle pause`; one that's paused or stopped resumed instead, Claude
     /// started in it, not attached to.
-    Pause(Repo, String),
+    Pause(Zone, String),
     /// A running thread stopped, as `bottle stop`.
-    Stop(Repo, String),
+    Stop(Zone, String),
 }
 
 /// What's in `view`. `current` is the repo `bottle` was run in, if any.
-pub fn items(engine: &Engine, view: &View, current: Option<&Repo>) -> Result<Vec<Item>, String> {
+pub fn items(engine: &Engine, view: &View, current: Option<&Zone>) -> Result<Vec<Item>, String> {
     match view {
         View::Global => global_items(current),
-        View::Repo(repo) => repo_items(engine, repo),
-        View::Thread(repo, thread) => thread_items(repo, thread),
+        View::Zone(zone) => zone_items(engine, zone),
+        View::Thread(zone, thread) => thread_items(zone, thread),
     }
 }
 
@@ -487,10 +487,10 @@ enum Source {
 }
 
 /// What a repo has for threads to leave things in, in the order its view shows them.
-fn sources(repo: &Repo) -> Vec<Source> {
+fn sources(zone: &Zone) -> Vec<Source> {
     vec![
-        Source::Notes("shared notes", review::repo_store(repo)),
-        Source::Work(repo.path.clone()),
+        Source::Notes("shared notes", review::repo_store(zone)),
+        Source::Work(zone.path.clone()),
     ]
 }
 
@@ -558,28 +558,28 @@ fn way_up(view: &View, label: String, note: String) -> Item {
 
 /// The global view: the global notes and what threads propose to them, then every repo to go
 /// into.
-fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
+fn global_items(current: Option<&Zone>) -> Result<Vec<Item>, String> {
     let mut items = Source::Notes("global notes", review::global_store()).items()?;
-    let mut repos: Vec<Repo> = current.into_iter().cloned().collect();
-    repos.extend(repos::known().into_iter().filter(|r| Some(r) != current));
+    let mut all: Vec<Zone> = current.into_iter().cloned().collect();
+    all.extend(zones::known().into_iter().filter(|r| Some(r) != current));
     // What waits in each, a few processes a repo, so all at once.
     let waiting: Vec<_> = std::thread::scope(|scope| {
-        let running: Vec<_> = repos
+        let running: Vec<_> = all
             .iter()
-            .map(|repo| scope.spawn(|| notes_of(&sources(repo))))
+            .map(|zone| scope.spawn(|| notes_of(&sources(zone))))
             .collect();
         running.into_iter().map(|r| r.join().unwrap()).collect()
     });
     let mut rows = Vec::new();
-    for (repo, waiting) in repos.into_iter().zip(waiting) {
+    for (zone, waiting) in all.into_iter().zip(waiting) {
         let mut note = Vec::new();
-        if Some(&repo) == current {
+        if Some(&zone) == current {
             note.push("[current directory]".to_string());
         }
         note.extend(waiting?);
         rows.push(Item::Go {
-            label: repo.name.clone(),
-            view: View::Repo(repo),
+            label: zone.name.clone(),
+            view: View::Zone(zone),
             note: note.join(", "),
         });
     }
@@ -592,8 +592,8 @@ fn global_items(current: Option<&Repo>) -> Result<Vec<Item>, String> {
 
 /// A repo's view: up to the global, its shared notes and what its threads propose to them, what
 /// other repos' threads have for it, its threads to go into, and its archived threads.
-fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
-    let view = View::Repo(repo.clone());
+fn zone_items(engine: &Engine, zone: &Zone) -> Result<Vec<Item>, String> {
+    let view = View::Zone(zone.clone());
     use bottle_engine::timing::span;
     // What it reads, all at once: none of it waits on the rest. The threads' table here, as it
     // asks the engine, which stays on this thread.
@@ -603,18 +603,18 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
                 Source::Notes("global notes", review::global_store()).note()
             })
         });
-        let shown: Vec<_> = sources(repo)
+        let shown: Vec<_> = sources(zone)
             .into_iter()
             .map(|source| scope.spawn(move || span("what waits here", || source.items())))
             .collect();
-        let refs = scope.spawn(|| span("refs", || Refs::read(&repo.path)));
-        let archived = scope.spawn(|| span("archived threads", || threads::archived(repo)));
+        let refs = scope.spawn(|| span("refs", || Refs::read(&zone.path)));
+        let archived = scope.spawn(|| span("archived threads", || threads::archived(zone)));
         let remnants = scope.spawn(|| {
             span("branches and reviews", || {
-                bottle_engine::remnants::Remnants::read(&repo.path)
+                bottle_engine::remnants::Remnants::read(&zone.path)
             })
         });
-        let listed = span("threads' table", || threads::listed(engine, repo));
+        let listed = span("threads' table", || threads::listed(engine, zone));
         (
             waiting.join().unwrap(),
             shown
@@ -635,9 +635,9 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     let lanes = refs.as_ref().map(|r| r.lanes()).unwrap_or_default();
     let remnants = remnants?;
     // Other repos' threads that work in this one keep theirs too.
-    names.extend(threads::of_other_repos(repo, remnants.threads()));
+    names.extend(threads::of_other_repos(zone, remnants.threads()));
     let remnants = remnants.left_over(&names, &lanes);
-    let held = Held::read(repo, refs, threads::all(repo)?.iter().chain(&archived));
+    let held = Held::read(zone, refs, threads::all(zone)?.iter().chain(&archived));
     // Each thread's notes' size, to come: a few milliseconds each, which add up.
     let notes_size = |path: &Path| Size::Pending(Walk::Dir(path.to_path_buf()));
     let mut items = vec![way_up(
@@ -654,9 +654,9 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
             header: thread_header(disks),
         });
         items.extend(listed.into_iter().map(|thread| {
-            let notes = threads::notes_dir(repo, &thread.name);
+            let notes = threads::notes_dir(zone, &thread.name);
             Item::Thread {
-                repo: repo.clone(),
+                zone: zone.clone(),
                 columns: thread_columns(
                     &thread,
                     held.size(&thread.name),
@@ -674,7 +674,7 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
     }
     if !remnants.is_empty() {
         items.push(Item::Part("Left over".into()));
-        items.extend(remnant_items(&repo.path, &remnants, true));
+        items.extend(remnant_items(&zone.path, &remnants, true));
     }
     // Last, out of the way.
     if !archived.is_empty() {
@@ -688,17 +688,17 @@ fn repo_items(engine: &Engine, repo: &Repo) -> Result<Vec<Item>, String> {
         });
         for thread in archived {
             let when = thread.archived.as_ref().map_or(0.0, |a| a.when);
-            let path = threads::notes_dir(repo, &thread.name);
+            let path = threads::notes_dir(zone, &thread.name);
             let git = held.size(&thread.name);
             let columns = vec![
-                Cell::Size(Size::Known(threads::snapshot_size(repo, &thread))),
+                Cell::Size(Size::Known(threads::snapshot_size(zone, &thread))),
                 Cell::Size(git),
                 Cell::Size(notes_size(&path)),
                 Cell::Text(ago(when)),
             ];
             items.push(Item::Thread {
                 state: ThreadIs::Archived,
-                repo: repo.clone(),
+                zone: zone.clone(),
                 name: thread.name,
                 path: path.join(".git").exists().then_some(path),
                 columns,
@@ -770,15 +770,15 @@ struct Held {
 impl Held {
     /// For `threads` of `repo`, whose own refs are `refs` if they could be read.
     fn read<'a>(
-        repo: &Repo,
+        zone: &Zone,
         refs: Option<Refs>,
         threads: impl Iterator<Item = &'a threads::Thread>,
     ) -> Held {
         let places: BTreeMap<String, Vec<Place>> = threads
-            .map(|t| (t.name.clone(), threads::places(repo, t)))
+            .map(|t| (t.name.clone(), threads::places(zone, t)))
             .collect();
         let mut others: Vec<&PathBuf> = places.values().flatten().map(|p| &p.repo).collect();
-        others.retain(|path| **path != repo.path);
+        others.retain(|path| **path != zone.path);
         others.sort();
         others.dedup();
         let mut all: BTreeMap<PathBuf, Refs> = std::thread::scope(|scope| {
@@ -792,7 +792,7 @@ impl Held {
                 .filter_map(|(path, r)| Some(((*path).clone(), r.join().unwrap().ok()?)))
                 .collect()
         });
-        all.extend(refs.map(|r| (repo.path.clone(), r)));
+        all.extend(refs.map(|r| (zone.path.clone(), r)));
         Held { places, refs: all }
     }
 
@@ -932,7 +932,7 @@ fn others_waiting(repo: &Path) -> Result<Vec<Waiting>, String> {
     if threads.is_empty() {
         return Ok(Vec::new());
     }
-    let known = repos::known();
+    let known = zones::known();
     let mut all = Vec::new();
     for (key, thread) in threads {
         let place = Place {
@@ -997,16 +997,16 @@ fn others_items(repo: &Path) -> Result<Vec<Item>, String> {
 /// A thread's view: up to its repo, then the branches in its lanes, the agent's and yours, and
 /// those the agent deleted that it kept versions of, newest first, each with its versions to
 /// unfold. If it works in other repos too, each repo's are under its name, its own first.
-fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
-    let view = View::Thread(repo.clone(), thread.to_string());
-    let mut items = vec![way_up(&view, repo.name.clone(), String::new())];
+fn thread_items(zone: &Zone, thread: &str) -> Result<Vec<Item>, String> {
+    let view = View::Thread(zone.clone(), thread.to_string());
+    let mut items = vec![way_up(&view, zone.name.clone(), String::new())];
     // One whose record can't be read still has its lane.
-    let working = threads::load_any(repo, thread).map(|t| threads::working(repo, &t));
+    let working = threads::load_any(zone, thread).map(|t| threads::working(zone, &t));
     let working = working.unwrap_or_default();
     if working.len() < 2 {
         items.extend(lane_items(
             &Place {
-                repo: repo.path.clone(),
+                repo: zone.path.clone(),
                 lane: Lane::of(thread),
             },
             None,
@@ -1026,14 +1026,14 @@ fn thread_items(repo: &Repo, thread: &str) -> Result<Vec<Item>, String> {
                         repo: one.repo.clone(),
                         lane: one.lane.clone(),
                     };
-                    lane_items(&place, Some(&one.title(repo)))
+                    lane_items(&place, Some(&one.title(zone)))
                 })
             })
             .collect();
         running.into_iter().map(|r| r.join().unwrap()).collect()
     });
     for (one, found) in working.iter().zip(found) {
-        items.push(Item::Part(one.title(repo)));
+        items.push(Item::Part(one.title(zone)));
         // What's wrong with one doesn't keep you from the rest.
         items.extend(found.unwrap_or_else(|e| vec![Item::Note(e)]));
     }
@@ -1343,7 +1343,7 @@ pub struct Tui {
     pub curate: bool,
     /// The thread whose view this is, if it's one's: `a` attaches to it from any row. None in an
     /// archived one's.
-    pub thread: Option<(Repo, String)>,
+    pub thread: Option<(Zone, String)>,
     /// Whether it's the view of an archived thread, whose branches are looked at and deleted, not
     /// reviewed.
     pub archived: bool,
@@ -1565,12 +1565,12 @@ impl Tui {
         self.title = view.title();
         self.thread = None;
         self.archived = false;
-        if let View::Thread(repo, thread) = view {
-            self.archived = threads::load_any(repo, thread).is_ok_and(|t| t.archived.is_some());
+        if let View::Thread(zone, thread) = view {
+            self.archived = threads::load_any(zone, thread).is_ok_and(|t| t.archived.is_some());
             if self.archived {
                 self.title.push_str(" (archived)");
             } else {
-                self.thread = Some((repo.clone(), thread.clone()));
+                self.thread = Some((zone.clone(), thread.clone()));
             }
         }
     }
@@ -1579,8 +1579,8 @@ impl Tui {
     pub fn select_way_to(&mut self, view: &View) {
         if let Some(at) = self.items.iter().position(|item| match (item, view) {
             (Item::Go { view: to, .. }, _) => to == view,
-            (Item::Thread { repo, name, .. }, View::Thread(of, thread)) => {
-                (repo, name) == (of, thread)
+            (Item::Thread { zone, name, .. }, View::Thread(of, thread)) => {
+                (zone, name) == (of, thread)
             }
             _ => false,
         }) {
@@ -1736,10 +1736,10 @@ impl Tui {
         let mut keys: Vec<RowKey> = Vec::new();
         let mut add = |key, what, action| keys.push(RowKey { key, what, action });
         let claude =
-            |(repo, thread): (&Repo, &String)| Action::Claude(repo.clone(), thread.clone());
+            |(zone, thread): (&Zone, &String)| Action::Claude(zone.clone(), thread.clone());
         // Claude anywhere in a thread's view, unless the row is of another. Vim's a appends, which
         // a list has no use for.
-        let here = self.thread.as_ref().map(|(repo, thread)| (repo, thread));
+        let here = self.thread.as_ref().map(|(zone, thread)| (zone, thread));
         let Some(item) = self.selected() else {
             here.into_iter().for_each(|t| add("a", "claude", claude(t)));
             return keys;
@@ -1765,29 +1765,29 @@ impl Tui {
                 add("D", "delete", delete);
             }
             Item::Thread {
-                repo, name, state, ..
+                zone, name, state, ..
             } => {
-                let (repo, name) = (|| repo.clone(), || name.clone());
+                let (of, name) = (|| zone.clone(), || name.clone());
                 let archived = *state == ThreadIs::Archived;
-                add("enter", "go in", Action::Go(View::Thread(repo(), name())));
+                add("enter", "go in", Action::Go(View::Thread(of(), name())));
                 if !archived {
-                    add("a", "claude", Action::Claude(repo(), name()));
+                    add("a", "claude", Action::Claude(of(), name()));
                 }
                 notes(&mut add, "Obsidian");
                 if !archived {
-                    add("R", "rename", Action::Rename(repo(), name()));
+                    add("R", "rename", Action::Rename(of(), name()));
                 }
-                add("D", "delete", Action::DeleteThread(repo(), name()));
+                add("D", "delete", Action::DeleteThread(of(), name()));
                 match state {
-                    ThreadIs::Archived => add("A", "unarchive", Action::Unarchive(repo(), name())),
-                    _ => add("A", "archive", Action::Archive(repo(), name())),
+                    ThreadIs::Archived => add("A", "unarchive", Action::Unarchive(of(), name())),
+                    _ => add("A", "archive", Action::Archive(of(), name())),
                 }
                 match state {
                     ThreadIs::Running => {
-                        add("P", "pause", Action::Pause(repo(), name()));
-                        add("S", "stop", Action::Stop(repo(), name()));
+                        add("P", "pause", Action::Pause(of(), name()));
+                        add("S", "stop", Action::Stop(of(), name()));
                     }
-                    ThreadIs::Down => add("P", "resume", Action::Pause(repo(), name())),
+                    ThreadIs::Down => add("P", "resume", Action::Pause(of(), name())),
                     ThreadIs::Archived => {}
                 }
             }
@@ -1799,7 +1799,7 @@ impl Tui {
             Item::Branch(b) => {
                 // Another repo's thread's says whose it is. No enter: there's nothing in it to go into.
                 let theirs = b.from.as_ref().and_then(|f| f.thread.as_ref());
-                if let Some(thread) = theirs.map(|(repo, thread)| (repo, thread)).or(here) {
+                if let Some(thread) = theirs.map(|(zone, thread)| (zone, thread)).or(here) {
                     add("a", "claude", claude(thread));
                 }
                 // An archived thread's lane has no remote for curate to have it by.
@@ -2394,7 +2394,7 @@ fn delete_remnant(repo: &Path, what: &Leftover) -> String {
 }
 
 /// Rename the thread, to a name typed, as `bottle rename` would: a paused one only.
-fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
+fn rename(engine: &Engine, zone: &Zone, thread: &str) -> String {
     let typed = prompt::input(&format!("\nRename {thread} to (nothing to keep it): "))
         .map(|t| t.trim().to_string())
         .unwrap_or_default();
@@ -2402,20 +2402,20 @@ fn rename(engine: &Engine, repo: &Repo, thread: &str) -> String {
         return format!("Kept {thread}'s name");
     }
     let renamed =
-        threads::load(repo, thread).and_then(|t| threads::rename(engine, repo, &t, &typed));
+        threads::load(zone, thread).and_then(|t| threads::rename(engine, zone, &t, &typed));
     match renamed {
         Ok(t) => format!(
             "Renamed {thread} to {typed}{}",
-            threads::unchanged(repo, &t)
+            threads::unchanged(zone, &t)
         ),
         Err(e) => shown(e),
     }
 }
 
 /// Delete the thread, archived or not, once you, told what that loses, type its name.
-fn delete_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
+fn delete_thread(engine: &Engine, zone: &Zone, thread: &str) -> String {
     println!();
-    let deleted = threads::load_any(repo, thread).and_then(|t| delete_asking(engine, repo, &t));
+    let deleted = threads::load_any(zone, thread).and_then(|t| delete_asking(engine, zone, &t));
     match deleted {
         Ok(true) => format!("Deleted {thread}"),
         Ok(false) => format!("Kept {thread}"),
@@ -2424,9 +2424,9 @@ fn delete_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
 }
 
 /// Archive the thread, pausing it first if it has a bottle and you agree.
-fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
+fn archive_thread(engine: &Engine, zone: &Zone, thread: &str) -> String {
     println!();
-    let archived = threads::load(repo, thread).and_then(|t| archive_asking(engine, repo, &t));
+    let archived = threads::load(zone, thread).and_then(|t| archive_asking(engine, zone, &t));
     match archived {
         Ok(true) => format!("Archived {thread}"),
         Ok(false) => format!("Kept {thread} as it was"),
@@ -2437,37 +2437,37 @@ fn archive_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
 /// Archive the thread if it's paused, as there's nothing to ask then: false if there is. The TUI
 /// stays up meanwhile, or what the terminal had before it would flash by. False too if something else
 /// is being done to it, as waiting for that is said.
-fn archive_paused(engine: &Engine, repo: &Repo, thread: &str) -> Result<bool, String> {
-    let thread = threads::load(repo, thread)?;
-    if threads::state_of(engine, repo, &thread)? != bottle_engine::bottles::State::Paused {
+fn archive_paused(engine: &Engine, zone: &Zone, thread: &str) -> Result<bool, String> {
+    let thread = threads::load(zone, thread)?;
+    if threads::state_of(engine, zone, &thread)? != bottle_engine::bottles::State::Paused {
         return Ok(false);
     }
-    Ok(threads::archive_now(engine, repo, &thread)?.is_some())
+    Ok(threads::archive_now(engine, zone, &thread)?.is_some())
 }
 
 /// Pause the thread, asking its agent to get ready, as `bottle pause` does; resume one that's
 /// paused or stopped, as `bottle start` does: Claude starts once it's attached to (`a`).
-fn pause_or_resume(engine: &Engine, repo: &Repo, thread: &str) -> String {
+fn pause_or_resume(engine: &Engine, zone: &Zone, thread: &str) -> String {
     println!();
-    let done = threads::load(repo, thread).and_then(|t| {
-        let state = threads::state_of(engine, repo, &t)?;
+    let done = threads::load(zone, thread).and_then(|t| {
+        let state = threads::state_of(engine, zone, &t)?;
         if state == bottle_engine::bottles::State::Running {
             bottle_engine::task::say!(engine.task(), "threads", "Pausing thread {thread}...");
-            threads::pause(engine, repo, &t, true).map(|()| format!("Paused {thread}"))
+            threads::pause(engine, zone, &t, true).map(|()| format!("Paused {thread}"))
         } else {
             bottle_engine::task::say!(engine.task(), "threads", "Resuming thread {thread}...");
-            threads::start(engine, repo, &t, false).map(|_| format!("Resumed {thread}"))
+            threads::start(engine, zone, &t, false).map(|_| format!("Resumed {thread}"))
         }
     });
     done.unwrap_or_else(shown)
 }
 
 /// Stop the thread, its disk kept, as `bottle stop` does: `P` resumes it.
-fn stop_thread(engine: &Engine, repo: &Repo, thread: &str) -> String {
+fn stop_thread(engine: &Engine, zone: &Zone, thread: &str) -> String {
     println!();
     bottle_engine::task::say!(engine.task(), "threads", "Stopping thread {thread}...");
-    threads::load(repo, thread)
-        .and_then(|t| threads::stop(engine, repo, &t))
+    threads::load(zone, thread)
+        .and_then(|t| threads::stop(engine, zone, &t))
         .map_or_else(shown, |_| format!("Stopped {thread}"))
 }
 
@@ -2556,7 +2556,7 @@ impl Walking {
 /// `c` and `!` leave it too, for what they hand you to be carried on in your own shell, not one
 /// under a TUI you can't see: moved there, if shell.sh's function is there to (else `!` isn't
 /// offered).
-pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
+pub fn run(engine: &Engine, current: Option<&Zone>) -> Result<(), String> {
     let mut view = View::starting(current);
     let viewing = |view: &View| -> Result<Tui, String> {
         let mut tui = Tui::new(items(engine, view, current)?);
@@ -2581,7 +2581,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
     enum Then {
         Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
         Cd(PathBuf),
-        Claude(Repo, String),
+        Claude(Zone, String),
     }
     let shown = (|| -> Result<Option<Then>, String> {
         loop {
@@ -2621,37 +2621,37 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                 })
                 .map_err(failed)?,
                 Action::Cd(path) => return Ok(Some(Then::Cd(path))),
-                Action::Claude(repo, thread) => return Ok(Some(Then::Claude(repo, thread))),
+                Action::Claude(zone, thread) => return Ok(Some(Then::Claude(zone, thread))),
                 Action::DeleteProposal(p) => {
                     outside(&mut screen, || delete_proposal(&p)).map_err(failed)?
                 }
-                Action::Rename(repo, thread) => {
-                    outside(&mut screen, || rename(engine, &repo, &thread)).map_err(failed)?
+                Action::Rename(zone, thread) => {
+                    outside(&mut screen, || rename(engine, &zone, &thread)).map_err(failed)?
                 }
-                Action::DeleteThread(repo, thread) => {
-                    outside(&mut screen, || delete_thread(engine, &repo, &thread))
+                Action::DeleteThread(zone, thread) => {
+                    outside(&mut screen, || delete_thread(engine, &zone, &thread))
                         .map_err(failed)?
                 }
-                Action::Archive(repo, thread) => match archive_paused(engine, &repo, &thread) {
+                Action::Archive(zone, thread) => match archive_paused(engine, &zone, &thread) {
                     Ok(true) => format!("Archived {thread}"),
-                    Ok(false) => outside(&mut screen, || archive_thread(engine, &repo, &thread))
+                    Ok(false) => outside(&mut screen, || archive_thread(engine, &zone, &thread))
                         .map_err(failed)?,
                     Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
                 },
-                Action::Unarchive(repo, thread) => {
-                    match threads::unarchive(engine.task(), &repo, &thread) {
+                Action::Unarchive(zone, thread) => {
+                    match threads::unarchive(engine.task(), &zone, &thread) {
                         Ok(t) => {
-                            format!("Unarchived {thread}{}", threads::unchanged(&repo, &t))
+                            format!("Unarchived {thread}{}", threads::unchanged(&zone, &t))
                         }
                         Err(e) => outside(&mut screen, || shown(e)).map_err(failed)?,
                     }
                 }
-                Action::Pause(repo, thread) => {
-                    outside(&mut screen, || pause_or_resume(engine, &repo, &thread))
+                Action::Pause(zone, thread) => {
+                    outside(&mut screen, || pause_or_resume(engine, &zone, &thread))
                         .map_err(failed)?
                 }
-                Action::Stop(repo, thread) => {
-                    outside(&mut screen, || stop_thread(engine, &repo, &thread)).map_err(failed)?
+                Action::Stop(zone, thread) => {
+                    outside(&mut screen, || stop_thread(engine, &zone, &thread)).map_err(failed)?
                 }
                 Action::ReviewBranch(place, branch) => {
                     return Ok(Some(Then::Review(Box::new(move || {
@@ -2703,7 +2703,7 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
             made(&path)?;
             cd_to(&path)
         }
-        Some(Then::Claude(repo, thread)) => claude(engine, &repo, &thread),
+        Some(Then::Claude(zone, thread)) => claude(engine, &zone, &thread),
     }
 }
 
@@ -2898,7 +2898,7 @@ mod tests {
 
     #[test]
     fn a_repos_view_goes_up_to_the_global_and_the_global_into_a_repo() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let mut m = Tui::new(vec![
             Item::Go {
                 view: View::Global,
@@ -2932,7 +2932,7 @@ mod tests {
             open("global notes"),
             Item::Heading("Repos".into()),
             Item::Go {
-                view: View::Repo(repo.clone()),
+                view: View::Zone(zone.clone()),
                 label: "bottle".into(),
                 note: "[current directory], 1 proposal to review".into(),
             },
@@ -2941,13 +2941,13 @@ mod tests {
         m.press(key(KeyCode::Char('j')));
         assert_eq!(
             m.press(key(KeyCode::Enter)),
-            Action::Go(View::Repo(repo.clone()))
+            Action::Go(View::Zone(zone.clone()))
         );
         // Come up from a repo, and it's the one chosen.
         m.press(key(KeyCode::Char('g')));
         m.press(key(KeyCode::Char('g')));
-        m.select_way_to(&View::Repo(repo.clone()));
-        assert_eq!(m.press(key(KeyCode::Enter)), Action::Go(View::Repo(repo)));
+        m.select_way_to(&View::Zone(zone.clone()));
+        assert_eq!(m.press(key(KeyCode::Enter)), Action::Go(View::Zone(zone)));
     }
 
     #[test]
@@ -3034,12 +3034,12 @@ mod tests {
 
     #[test]
     fn a_thread_goes_into_its_view_and_its_notes_open() {
-        let repo = Repo::new("bottle", "/repos/bottle");
-        let thread = View::Thread(repo.clone(), "memory".into());
+        let zone = Zone::new("bottle", "/repos/bottle");
+        let thread = View::Thread(zone.clone(), "memory".into());
         let mut m = Tui::new(vec![
             Item::Heading("Threads".into()),
             Item::Thread {
-                repo: repo.clone(),
+                zone: zone.clone(),
                 name: "memory".into(),
                 path: Some("/notes/memory".into()),
                 columns: Vec::new(),
@@ -3060,7 +3060,7 @@ mod tests {
         // In it, up is its repo.
         let mut m = Tui::new(vec![
             Item::Go {
-                view: View::Repo(repo.clone()),
+                view: View::Zone(zone.clone()),
                 label: "bottle".into(),
                 note: String::new(),
             },
@@ -3082,7 +3082,7 @@ mod tests {
         );
         assert_eq!(
             m.press(key(KeyCode::Char('-'))),
-            Action::Go(View::Repo(repo))
+            Action::Go(View::Zone(zone))
         );
         let rows = drawn(&mut m, 50, 10);
         assert_eq!(
@@ -3101,9 +3101,9 @@ mod tests {
 
     #[test]
     fn the_threads_are_a_table_with_bottle_list_s_columns() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let thread = |name: &str, state: &str, active: &str| Item::Thread {
-            repo: repo.clone(),
+            zone: zone.clone(),
             name: name.into(),
             path: Some(format!("/notes/{name}").into()),
             columns: vec![state.into(), active.into()],
@@ -3159,14 +3159,14 @@ mod tests {
     /// A size is drawn as "…" until it's walked, then filled in, and `/` never finds one.
     #[test]
     fn sizes_come_later_and_arent_searched() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let walk = |n: &str| Walk::Git {
             repo: "/repos/bottle".into(),
             revs: vec![n.into()],
             excluded: Vec::new(),
         };
         let thread = |name: &str, git: Size| Item::Thread {
-            repo: repo.clone(),
+            zone: zone.clone(),
             name: name.into(),
             path: None,
             columns: vec![
@@ -3222,7 +3222,7 @@ mod tests {
     /// the shared notes.
     #[test]
     fn a_repos_view_starts_on_its_first_thread() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let m = Tui::new(vec![
             Item::Go {
                 view: View::Global,
@@ -3237,14 +3237,14 @@ mod tests {
                 header: vec!["THREAD".into()],
             },
             Item::Thread {
-                repo: repo.clone(),
+                zone: zone.clone(),
                 name: "memory".into(),
                 path: None,
                 columns: Vec::new(),
                 state: ThreadIs::Down,
             },
             Item::Thread {
-                repo,
+                zone,
                 name: "gpu".into(),
                 path: None,
                 columns: Vec::new(),
@@ -3261,7 +3261,7 @@ mod tests {
         let _env = tempdir::isolated();
         let tmp = tempdir::Dir::new();
         let path = tempdir::repo(&tmp.path().join("project"));
-        let repo = Repo::new("project", &path);
+        let zone = Zone::new("project", &path);
         let p = path.to_str().unwrap();
         let git = |args: &[&str]| g(&[&["-C", p], args].concat());
         let commit = |message: &str, file: &str, size: usize| {
@@ -3299,7 +3299,7 @@ mod tests {
         // As fetched: your copy of it keeps nothing of its own.
         git(&["update-ref", "refs/remotes/bottle/t/far-1", &other]);
         // Drawn without its sizes, each still to come.
-        let mut items = thread_items(&repo, "t").unwrap();
+        let mut items = thread_items(&zone, "t").unwrap();
         assert!(items.iter().all(|i| match i {
             Item::Branch(b) => matches!(b.size, Size::Pending(_)),
             _ => true,
@@ -3355,7 +3355,7 @@ mod tests {
         git(&["config", "branch.tracking.remote", "bottle/t"]);
         git(&["config", "branch.tracking.merge", "refs/heads/far-1"]);
         let far_size = |p: &Path| {
-            let mut items = thread_items(&Repo::new("project", p), "t").unwrap();
+            let mut items = thread_items(&Zone::new("project", p), "t").unwrap();
             walk_all(&mut items);
             items.into_iter().find_map(|i| match i {
                 Item::Branch(b) if b.name == "far-1" => Some((b.local, known(&b.size))),
@@ -3381,7 +3381,7 @@ mod tests {
         git(&["branch", "-D", "-q", "keep"]);
         // Checked out, it goes with it all the same: HEAD's no ref of its own.
         git(&["switch", "-q", "far-1"]);
-        let mut checked_out = thread_items(&repo, "t").unwrap();
+        let mut checked_out = thread_items(&zone, "t").unwrap();
         walk_all(&mut checked_out);
         let far_1 = checked_out.iter().find_map(|i| match i {
             Item::Branch(b) if b.name == "far-1" => Some(known(&b.size)),
@@ -3485,8 +3485,8 @@ mod tests {
             tempdir::repo(&tmp.path().join("app")),
             tempdir::repo(&tmp.path().join("tool")),
         );
-        let repo = Repo::new("app", &app);
-        let far = Lane::of_repos(&repo.key(), "t");
+        let zone = Zone::new("app", &app);
+        let far = Lane::of_repos(&zone.key(), "t");
         for (path, lane, branch) in [(&app, Lane::of("t"), "genie/a"), (&tool, far, "genie/b")] {
             let p = path.to_str().unwrap();
             g(&["-C", p, "update-ref", &lane.head("out", branch), "HEAD"]);
@@ -3501,7 +3501,7 @@ mod tests {
                 "refs/heads/genie/gone",
             ]);
         }
-        let slot = repo.directory().join("t").join("1");
+        let slot = zone.directory().join("t").join("1");
         std::fs::create_dir_all(&slot).unwrap();
         std::os::unix::fs::symlink("1", slot.with_file_name("current")).unwrap();
         let gone = tmp.path().join("gone");
@@ -3514,7 +3514,7 @@ mod tests {
             ],
         });
         std::fs::write(slot.join("thread.json"), record.to_string()).unwrap();
-        let said: Vec<String> = thread_items(&repo, "t")
+        let said: Vec<String> = thread_items(&zone, "t")
             .unwrap()
             .iter()
             .skip(1)
@@ -3552,7 +3552,7 @@ mod tests {
 
     #[test]
     fn another_repos_threads_branch_isnt_gone_into_and_has_its_claude() {
-        let app = (Repo::new("app", "/app"), "fix-it".to_string());
+        let app = (Zone::new("app", "/app"), "fix-it".to_string());
         let mut m = Tui::new(vec![Item::Branch(Branch {
             from: Some(Theirs {
                 label: "app/fix-it".into(),
@@ -3574,7 +3574,7 @@ mod tests {
         let _env = tempdir::isolated();
         let tmp = tempdir::Dir::new();
         let path = tempdir::repo(&tmp.path().join("project"));
-        let repo = Repo::new("project", &path);
+        let zone = Zone::new("project", &path);
         let p = path.to_str().unwrap();
         let git = |args: &[&str]| g(&[&["-C", p], args].concat());
         let commit = |on: &str, message: &str| {
@@ -3616,7 +3616,7 @@ mod tests {
         git(&["branch", "was", "main~1"]);
         tracks("was", "genie/t-0");
         git(&["switch", "-q", "main"]);
-        let items = thread_items(&repo, "t").unwrap();
+        let items = thread_items(&zone, "t").unwrap();
         let branch = |name: &str| {
             items
                 .iter()
@@ -3629,7 +3629,7 @@ mod tests {
         assert_eq!(branch("genie/t-1").local, ["genie/t-1", "mine moved on 1"]);
         assert!(!branch("genie/t-1").review);
         let place = Place {
-            repo: repo.path.clone(),
+            repo: zone.path.clone(),
             lane: Lane::of("t"),
         };
         let plan = threads::Plan::read(&place, "genie/t-2").unwrap();
@@ -3749,11 +3749,11 @@ mod tests {
 
     #[test]
     fn r_renames_a_thread() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let mut m = Tui::new(vec![
             Item::Heading("Threads".into()),
             Item::Thread {
-                repo: repo.clone(),
+                zone: zone.clone(),
                 name: "memory".into(),
                 path: Some("/notes/memory".into()),
                 columns: Vec::new(),
@@ -3762,15 +3762,15 @@ mod tests {
         ]);
         assert_eq!(
             m.press(key(KeyCode::Char('R'))),
-            Action::Rename(repo, "memory".into())
+            Action::Rename(zone, "memory".into())
         );
     }
 
     #[test]
     fn a_attaches_to_claude_in_a_thread() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let thread = |name: &str| Item::Thread {
-            repo: repo.clone(),
+            zone: zone.clone(),
             name: name.into(),
             path: Some(format!("/notes/{name}").into()),
             columns: Vec::new(),
@@ -3790,7 +3790,7 @@ mod tests {
         ]);
         assert_eq!(
             m.press(key(KeyCode::Char('a'))),
-            Action::Claude(repo.clone(), "memory".into())
+            Action::Claude(zone.clone(), "memory".into())
         );
         // Said on the row, in an 80-column terminal, with every other key it has, on two lines.
         m.moves = true;
@@ -3806,24 +3806,24 @@ mod tests {
         // Anywhere in a thread's view, its thread, the way up included.
         let mut m = Tui::new(vec![
             Item::Go {
-                view: View::Repo(repo.clone()),
+                view: View::Zone(zone.clone()),
                 label: "bottle".into(),
                 note: String::new(),
             },
             Item::Note("No branches".into()),
         ]);
-        m.thread = Some((repo.clone(), "fix-it".into()));
+        m.thread = Some((zone.clone(), "fix-it".into()));
         assert_eq!(
             m.press(key(KeyCode::Char('a'))),
-            Action::Claude(repo, "fix-it".into())
+            Action::Claude(zone, "fix-it".into())
         );
     }
 
     #[test]
     fn a_threads_row_is_deleted_archived_and_paused_and_an_archived_one_deleted_or_brought_back() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let thread = |name: &str, state: &str| Item::Thread {
-            repo: repo.clone(),
+            zone: zone.clone(),
             name: name.into(),
             path: Some(format!("/notes/{name}").into()),
             columns: vec![Cell::Text("just now".into()), Cell::Text(state.into())],
@@ -3835,7 +3835,7 @@ mod tests {
         };
         let archived = |name: &str, notes: bool| Item::Thread {
             state: ThreadIs::Archived,
-            repo: repo.clone(),
+            zone: zone.clone(),
             name: name.into(),
             path: notes.then(|| format!("/notes/{name}").into()),
             columns: vec![Cell::Text("3d ago".into())],
@@ -3853,7 +3853,7 @@ mod tests {
         ]);
         // Chosen first: the first thread, past the way up.
         let on = |m: &mut Tui, k: char| m.press(key(KeyCode::Char(k)));
-        let (bottle, name) = (|| repo.clone(), |n: &str| n.to_string());
+        let (bottle, name) = (|| zone.clone(), |n: &str| n.to_string());
         assert_eq!(
             on(&mut m, 'D'),
             Action::DeleteThread(bottle(), name("memory"))
@@ -3899,9 +3899,9 @@ mod tests {
 
     #[test]
     fn a_row_does_what_its_keys_say_and_nothing_else() {
-        let repo = Repo::new("bottle", "/repos/bottle");
+        let zone = Zone::new("bottle", "/repos/bottle");
         let thread = |state: ThreadIs, notes: bool| Item::Thread {
-            repo: repo.clone(),
+            zone: zone.clone(),
             name: "memory".into(),
             path: notes.then(|| "/notes/memory".into()),
             columns: Vec::new(),
@@ -3924,7 +3924,7 @@ mod tests {
             thread(ThreadIs::Archived, false),
         ]);
         m.up = Some(View::Global);
-        for (moves, of) in [(false, None), (true, Some((repo, "gpu".to_string())))] {
+        for (moves, of) in [(false, None), (true, Some((zone, "gpu".to_string())))] {
             (m.moves, m.thread) = (moves, of);
             for row in m.choosable().collect::<Vec<_>>() {
                 m.state.select(Some(row));

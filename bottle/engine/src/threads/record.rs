@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::repos::{self, OtherRepo, Repo, Settings};
+use crate::repos;
 use crate::snapshots;
 use crate::store::{self, Content};
+use crate::zones::{self, OtherRepo, Settings, Zone};
 
 const RECORD: &str = "thread.json";
 
@@ -51,7 +52,7 @@ pub struct Thread {
     pub broker: bool,
     /// What it has that the repo's settings don't, as a sidecar's are kept.
     pub settings: Settings,
-    /// Its sidecar, if it has one: what that has that the repo's for them (Repo::spec_for) doesn't.
+    /// Its sidecar, if it has one: what that has that the repo's for them (Zone::spec_for) doesn't.
     pub sidecar: Option<Settings>,
     /// Where its bottles have its repo checked out: chosen as it's made, and kept (others::place), as
     /// Claude's conversation, its snapshot, and what its agent knows are all of that path. Unsaid,
@@ -144,31 +145,31 @@ pub fn is_name(name: &str) -> bool {
         })
 }
 
-pub(super) fn directory(repo: &Repo, name: &str) -> PathBuf {
-    repo.directory().join(name)
+pub(super) fn directory(zone: &Zone, name: &str) -> PathBuf {
+    zone.directory().join(name)
 }
 
 /// Whether there's a thread of the name: not an archived one, which nothing reaches by name.
-pub fn exists(repo: &Repo, name: &str) -> bool {
-    recorded(repo, name).is_some_and(|t| t.archived.is_none())
+pub fn exists(zone: &Zone, name: &str) -> bool {
+    recorded(zone, name).is_some_and(|t| t.archived.is_none())
 }
 
 /// The thread of the name, archived or not; None if there's none.
-pub(super) fn recorded(repo: &Repo, name: &str) -> Option<Thread> {
-    let slot = store::current_slot(&directory(repo, name)).filter(|_| is_name(name))?;
+pub(super) fn recorded(zone: &Zone, name: &str) -> Option<Thread> {
+    let slot = store::current_slot(&directory(zone, name)).filter(|_| is_name(name))?;
     read(&slot).ok()
 }
 
-/// The repo of the thread REPO/`name`, `given` its REPO (see repos::named). Of several with the
+/// The repo of the thread REPO/`name`, `given` its REPO (see zones::named). Of several with the
 /// name, it's the one that has such a thread, if only one does.
-pub fn repo_of(given: &str, name: &str) -> Result<Repo, String> {
-    let mut found = repos::named(given);
-    let has = |r: &Repo| store::current_slot(&directory(r, name)).is_some();
+pub fn zone_of(given: &str, name: &str) -> Result<Zone, String> {
+    let mut found = zones::named(given);
+    let has = |r: &Zone| store::current_slot(&directory(r, name)).is_some();
     if is_name(name) && found.iter().filter(|r| has(r)).count() == 1 {
         found.retain(has);
     }
     match found.as_slice() {
-        [repo] => Ok(repo.clone()),
+        [zone] => Ok(zone.clone()),
         [] => Err(format!(
             "bottle knows no repo named {}; `bottle repo ls` lists those it does",
             crate::quoted(given)
@@ -186,9 +187,9 @@ pub fn repo_of(given: &str, name: &str) -> Result<Repo, String> {
 }
 
 /// Why `name` can't be a new thread's, if there's a thread of it already: archived or not.
-pub(super) fn taken(repo: &Repo, name: &str) -> Option<String> {
-    store::current_slot(&directory(repo, name))?;
-    Some(match recorded(repo, name) {
+pub(super) fn taken(zone: &Zone, name: &str) -> Option<String> {
+    store::current_slot(&directory(zone, name))?;
+    Some(match recorded(zone, name) {
         Some(Thread {
             archived: Some(_), ..
         }) => {
@@ -204,8 +205,8 @@ pub(super) fn read(slot: &Path) -> Result<Thread, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn load(repo: &Repo, name: &str) -> Result<Thread, String> {
-    let thread = load_any(repo, name)?;
+pub fn load(zone: &Zone, name: &str) -> Result<Thread, String> {
+    let thread = load_any(zone, name)?;
     if thread.archived.is_some() {
         return Err(format!(
             "thread {name} is archived; `bottle unarchive {name}` brings it back"
@@ -216,17 +217,17 @@ pub fn load(repo: &Repo, name: &str) -> Result<Thread, String> {
 
 /// The thread of the name, archived or not, for what's done to an archived thread too (deleting
 /// it); an error naming the repo's threads, and its archived ones, if there's none.
-pub fn load_any(repo: &Repo, name: &str) -> Result<Thread, String> {
+pub fn load_any(zone: &Zone, name: &str) -> Result<Thread, String> {
     let slot = if is_name(name) {
-        store::current_slot(&directory(repo, name))
+        store::current_slot(&directory(zone, name))
     } else {
         None
     };
     let Some(slot) = slot else {
         let names =
             |threads: Vec<Thread>| -> Vec<String> { threads.into_iter().map(|t| t.name).collect() };
-        let known = names(all(repo)?);
-        let archived = names(archived(repo)?);
+        let known = names(all(zone)?);
+        let archived = names(archived(zone)?);
         let mut listed = if known.is_empty() {
             "none".to_string()
         } else {
@@ -238,32 +239,32 @@ pub fn load_any(repo: &Repo, name: &str) -> Result<Thread, String> {
         return Err(format!(
             "no thread named {} in {} (threads: {listed})",
             crate::quoted(name),
-            repo.path.display(),
+            zone.path.display(),
         ));
     };
     read(&slot)
 }
 
 /// The repo's threads, by name: not the archived ones.
-pub fn all(repo: &Repo) -> Result<Vec<Thread>, String> {
-    Ok(every(repo)?
+pub fn all(zone: &Zone) -> Result<Vec<Thread>, String> {
+    Ok(every(zone)?
         .into_iter()
         .filter(|t| t.archived.is_none())
         .collect())
 }
 
 /// The repo's archived threads, by name.
-pub fn archived(repo: &Repo) -> Result<Vec<Thread>, String> {
-    Ok(every(repo)?
+pub fn archived(zone: &Zone) -> Result<Vec<Thread>, String> {
+    Ok(every(zone)?
         .into_iter()
         .filter(|t| t.archived.is_some())
         .collect())
 }
 
 /// Every thread of the repo's, archived or not, by name.
-pub(super) fn every(repo: &Repo) -> Result<Vec<Thread>, String> {
+pub(super) fn every(zone: &Zone) -> Result<Vec<Thread>, String> {
     let mut threads = Vec::new();
-    for entry in fs::read_dir(repo.directory())
+    for entry in fs::read_dir(zone.directory())
         .into_iter()
         .flatten()
         .flatten()
@@ -284,7 +285,7 @@ pub(super) fn every(repo: &Repo) -> Result<Vec<Thread>, String> {
 /// The thread's record written, with the `files` beside it, its lock held.
 pub(super) fn save(
     held: &Held,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     files: Vec<(&str, Content)>,
 ) -> Result<(), String> {
@@ -292,14 +293,14 @@ pub(super) fn save(
     let record = store::json(thread).into_bytes();
     let mut all = vec![(RECORD, Content::Bytes(record))];
     all.extend(files);
-    store::write_slot(&directory(repo, &thread.name), all).map(|_| ())
+    store::write_slot(&directory(zone, &thread.name), all).map(|_| ())
 }
 
 /// The bytes the thread's snapshot takes up; None if it has none.
-pub fn snapshot_size(repo: &Repo, thread: &Thread) -> Option<u64> {
+pub fn snapshot_size(zone: &Zone, thread: &Thread) -> Option<u64> {
     // A slot is the record and the snapshot: each checkout's archive, Claude's, and the work found
     // as it was paused.
-    let slot = snapshot(repo, thread)?;
+    let slot = snapshot(zone, thread)?;
     Some(
         fs::read_dir(&slot)
             .into_iter()
@@ -315,8 +316,8 @@ pub fn snapshot_size(repo: &Repo, thread: &Thread) -> Option<u64> {
 
 /// When the thread's snapshot was taken (its Claude archive written, the last of it); None if it
 /// has none.
-pub fn snapshot_taken(repo: &Repo, thread: &Thread) -> Option<f64> {
-    let written = fs::metadata(snapshot(repo, thread)?.join(snapshots::CLAUDE_ARCHIVE))
+pub fn snapshot_taken(zone: &Zone, thread: &Thread) -> Option<f64> {
+    let written = fs::metadata(snapshot(zone, thread)?.join(snapshots::CLAUDE_ARCHIVE))
         .and_then(|m| m.modified())
         .ok()?;
     Some(
@@ -328,14 +329,14 @@ pub fn snapshot_taken(repo: &Repo, thread: &Thread) -> Option<f64> {
 }
 
 /// The slot holding the thread's snapshot, if it has one: every snapshot has Claude's archive.
-pub(super) fn snapshot(repo: &Repo, thread: &Thread) -> Option<PathBuf> {
-    store::current_slot(&directory(repo, &thread.name))
+pub(super) fn snapshot(zone: &Zone, thread: &Thread) -> Option<PathBuf> {
+    store::current_slot(&directory(zone, &thread.name))
         .filter(|slot| slot.join(snapshots::CLAUDE_ARCHIVE).exists())
 }
 
 /// Where the thread's notes are kept: in its directory, so a rename takes them along.
-pub fn notes_dir(repo: &Repo, name: &str) -> PathBuf {
-    directory(repo, name).join("notes")
+pub fn notes_dir(zone: &Zone, name: &str) -> PathBuf {
+    directory(zone, name).join("notes")
 }
 
 #[cfg(test)]

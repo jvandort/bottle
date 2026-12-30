@@ -7,14 +7,14 @@ use std::time::UNIX_EPOCH;
 
 use crate::bottles::{State, Status};
 use crate::engine::Engine;
-use crate::repos::Repo;
 use crate::snapshots;
+use crate::zones::Zone;
 
 use super::{Thread, snapshot};
 
 /// When the thread was last used, its state row (states) saying: its bottle's last use; a paused
 /// thread's, when it was paused; else when it was made.
-pub fn last_active(repo: &Repo, thread: &Thread, row: &Row) -> f64 {
+pub fn last_active(zone: &Zone, thread: &Thread, row: &Row) -> f64 {
     if let Some(when) = row
         .status
         .bottle
@@ -24,7 +24,7 @@ pub fn last_active(repo: &Repo, thread: &Thread, row: &Row) -> f64 {
     {
         return when;
     }
-    match snapshot(repo, thread) {
+    match snapshot(zone, thread) {
         Some(slot) => mtime(&slot.join(snapshots::CLAUDE_ARCHIVE)),
         None => thread.created,
     }
@@ -32,11 +32,11 @@ pub fn last_active(repo: &Repo, thread: &Thread, row: &Row) -> f64 {
 
 /// `threads`, most recently active first.
 pub fn recent(
-    repo: &Repo,
+    zone: &Zone,
     mut threads: Vec<Thread>,
     states: &BTreeMap<String, Row>,
 ) -> Vec<Thread> {
-    let when = |t: &Thread| last_active(repo, t, &states[&t.name]);
+    let when = |t: &Thread| last_active(zone, t, &states[&t.name]);
     threads.sort_by(|a, b| when(b).total_cmp(&when(a)));
     threads
 }
@@ -54,7 +54,7 @@ pub struct Row {
 /// Each thread's state, by thread name.
 pub fn states(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     threads: &[Thread],
 ) -> Result<BTreeMap<String, Row>, String> {
     let mut names: Vec<String> = threads.iter().map(|t| t.bottle.clone()).collect();
@@ -72,7 +72,7 @@ pub fn states(
             state: State::Missing,
             bottle: None,
         });
-        if status.state == State::Missing && snapshot(repo, t).is_some() {
+        if status.state == State::Missing && snapshot(zone, t).is_some() {
             status.state = State::Paused;
         }
         let of_sidecar = t
@@ -97,9 +97,9 @@ pub fn states(
     Ok(result)
 }
 
-pub fn state_of(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<State, String> {
+pub fn state_of(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<State, String> {
     Ok(
-        states(engine, repo, std::slice::from_ref(thread))?[&thread.name]
+        states(engine, zone, std::slice::from_ref(thread))?[&thread.name]
             .status
             .state,
     )

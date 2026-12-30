@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use crate::bottles::{MountRequest, Needed, features_with};
 use crate::builds::Wanted;
 use crate::features::repo::RepoFeature;
-use crate::repos::{self, Repo, Which};
 use crate::runners;
+use crate::zones::{self, Which, Zone};
 
 use super::checkouts::work_mounts;
 
@@ -59,48 +59,48 @@ impl Found {
 /// The images bottles made now would be on, each on the runner it'd be made on.
 pub fn wanted() -> Result<Vec<Wanted>, String> {
     let mut found = Found::default();
-    let broker = repos::owned_path(crate::broker::NAME);
-    for repo in repos::known() {
-        if !repo.path.exists() {
+    let broker = zones::owned_path(crate::broker::NAME);
+    for zone in zones::known() {
+        if !zone.path.exists() {
             continue;
         }
-        for thread in super::all(&repo)? {
+        for thread in super::all(&zone)? {
             if thread.broker {
                 found.want(None, crate::broker::spec().features, &[]);
                 continue;
             }
-            let mounts = work_mounts(&repo, &thread);
+            let mounts = work_mounts(&zone, &thread);
             if let (Ok(spec), Ok(runner)) = (
-                thread.settings.spec(&repo, Which::Own),
-                thread.settings.runner(&repo, Which::Own),
+                thread.settings.spec(&zone, Which::Own),
+                thread.settings.runner(&zone, Which::Own),
             ) {
                 found.want(runner, spec.features, &mounts);
             }
             // One without a runner can't be made.
             if let Some(sidecar) = &thread.sidecar
                 && let (Ok(spec), Ok(Some(runner))) = (
-                    sidecar.spec(&repo, Which::Sidecar),
-                    sidecar.runner(&repo, Which::Sidecar),
+                    sidecar.spec(&zone, Which::Sidecar),
+                    sidecar.runner(&zone, Which::Sidecar),
                 )
             {
                 found.want(Some(runner), spec.features, &mounts);
             }
         }
-        if repo.path != broker {
-            next_threads(&mut found, &repo);
+        if zone.path != broker {
+            next_threads(&mut found, &zone);
         }
     }
     Ok(found.wanted)
 }
 
 /// The repo's next thread's: its settings', its repo's own feature at the repo's default start.
-fn next_threads(found: &mut Found, repo: &Repo) {
-    let (Ok(spec), Ok(runner)) = (repo.spec_for(Which::Own), repo.runner_for(Which::Own)) else {
+fn next_threads(found: &mut Found, zone: &Zone) {
+    let (Ok(spec), Ok(runner)) = (zone.spec_for(Which::Own), zone.runner_for(Which::Own)) else {
         return;
     };
     let own = MountRequest {
         path: String::new(),
-        repo: repo.path.clone(),
+        repo: zone.path.clone(),
         checkout: None,
         remotes: Vec::new(),
         fetched: false,

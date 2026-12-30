@@ -67,7 +67,7 @@ pub fn context(bottle: &Bottle) -> Result<String, String> {
                 lines.push(format!("- {said}"));
             }
         }
-        if bottle.name != crate::repos::BROKER {
+        if bottle.name != crate::zones::BROKER {
             lines.push(
                 "
 In your reach are the bottles whose own repo, on the user's machine, is in the

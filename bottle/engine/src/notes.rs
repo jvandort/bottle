@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 
 use crate::git::git;
 use crate::lanes::{self, Lane};
-use crate::repos::Repo;
 use crate::threads::Thread;
+use crate::zones::Zone;
 
 /// Where a thread's bottle has them.
 pub const MOUNT: &str = crate::specs::NOTES;
@@ -154,9 +154,9 @@ pub struct Shared {
 /// The stores `thread` of `repo` shares: its repo's, where a lane is the thread's own, as in the
 /// repo (`bottle/<thread>`); each other repo's that it works in, and the global, where every repo's
 /// threads have theirs (`bottle/<repo key>/<thread>`).
-pub fn shared(repo: &Repo, thread: &Thread) -> Vec<Shared> {
-    let far = || Lane::of_repos(&repo.key(), &thread.name);
-    let repos = |of: &Repo, mount: &str, rules: String, lane: Lane| Shared {
+pub fn shared(zone: &Zone, thread: &Thread) -> Vec<Shared> {
+    let far = || Lane::of_repos(&zone.key(), &thread.name);
+    let repos = |of: &Zone, mount: &str, rules: String, lane: Lane| Shared {
         mount: mount.into(),
         path: of.directory().join(REPO_STORE),
         rules,
@@ -165,10 +165,10 @@ pub fn shared(repo: &Repo, thread: &Thread) -> Vec<Shared> {
         first: "The repo's notes",
     };
     let own = Lane::of(&thread.name);
-    let mut all = vec![repos(repo, &thread.repo_notes, "repo".into(), own)];
+    let mut all = vec![repos(zone, &thread.repo_notes, "repo".into(), own)];
     for other in &thread.repos {
         // By the name bottle knows it by, as its store is kept by its key.
-        let of = Repo::new(other.name(), &other.repo);
+        let of = Zone::new(other.name(), &other.repo);
         all.push(repos(&of, &other.notes, format!("repo-{}", of.name), far()));
     }
     all.push(Shared {
@@ -210,8 +210,8 @@ impl Shared {
 
 /// Move `old`'s lanes in the stores it shares to those of `new`, the same thread renamed, in those
 /// there are.
-pub fn rename_shared(repo: &Repo, old: &Thread, new: &Thread) -> Result<(), String> {
-    for (from, to) in shared(repo, old).iter().zip(shared(repo, new).iter()) {
+pub fn rename_shared(zone: &Zone, old: &Thread, new: &Thread) -> Result<(), String> {
+    for (from, to) in shared(zone, old).iter().zip(shared(zone, new).iter()) {
         if from.path.join(".git").exists() {
             from.lane.rename(&from.path, &to.lane)?;
         }

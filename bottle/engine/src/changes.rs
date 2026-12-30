@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::repos::{DEFAULT_MEMORY, Settings, merge_features, name_of};
 use crate::specs::{ROOT, Spec};
+use crate::zones::{DEFAULT_MEMORY, Settings, merge_features, name_of};
 
 /// What's asked of one setting.
 #[derive(Debug, Clone, Default, PartialEq)]

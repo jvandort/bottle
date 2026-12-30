@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 use crate::git::git;
-use crate::repos::{self, Repo};
+use crate::zones::{self, Zone};
 use crate::{lanes, notes};
 
 /// Whose commits a proposal's are: every bottle's agent.
@@ -32,11 +32,11 @@ pub struct Store {
 }
 
 /// A repo's store of the notes its threads share.
-pub fn repo_store(repo: &Repo) -> Store {
+pub fn repo_store(zone: &Zone) -> Store {
     Store {
-        label: repo.name.clone(),
-        title: format!("{}'s notes", repo.name),
-        path: repo.directory().join(notes::REPO_STORE),
+        label: zone.name.clone(),
+        title: format!("{}'s notes", zone.name),
+        path: zone.directory().join(notes::REPO_STORE),
     }
 }
 
@@ -150,7 +150,7 @@ pub fn thread_of(remote: &str) -> String {
     let rest = remote.strip_prefix("bottle/").unwrap_or(remote);
     match rest.split_once('/') {
         Some((key, thread)) => {
-            let repo = repos::known()
+            let repo = zones::known()
                 .into_iter()
                 .find(|r| r.key() == key)
                 .map_or(key.to_string(), |r| r.name);

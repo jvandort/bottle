@@ -3,8 +3,8 @@
 
 use crate::bottles::State;
 use crate::engine::Engine;
-use crate::repos::{Repo, Which};
 use crate::timing::span;
+use crate::zones::{Which, Zone};
 
 use super::disks::{self, Usage};
 use super::{all, last_active, recent, runner_of, snapshot_size, snapshot_taken, states};
@@ -41,16 +41,16 @@ pub struct Sidecar {
 }
 
 /// `repo`'s threads, most recently active first.
-pub fn listed(engine: &Engine, repo: &Repo) -> Result<Vec<Listed>, String> {
-    let threads = span("threads", || all(repo))?;
-    let states = span("states", || states(engine, repo, &threads))?;
-    let threads = span("most recent first", || recent(repo, threads, &states));
+pub fn listed(engine: &Engine, zone: &Zone) -> Result<Vec<Listed>, String> {
+    let threads = span("threads", || all(zone))?;
+    let states = span("states", || states(engine, zone, &threads))?;
+    let threads = span("most recent first", || recent(zone, threads, &states));
     // Each one's disks, and its sidecar's, and how much of each is used, asked of each runner
     // they're on once.
     let held = threads
         .iter()
         .map(|t| {
-            let (disks, row) = (disks::load(repo, t)?, &states[&t.name]);
+            let (disks, row) = (disks::load(zone, t)?, &states[&t.name]);
             Ok((
                 disks::held(&disks, false, row.status.bottle.as_ref()),
                 disks::held(&disks, true, row.sidecar_bottle.as_ref()),
@@ -68,12 +68,12 @@ pub fn listed(engine: &Engine, repo: &Repo) -> Result<Vec<Listed>, String> {
         let bottle = row.status.bottle.as_ref();
         let runner = match bottle.map(|b| &b.runner).filter(|r| !r.is_empty()) {
             Some(runner) => runner.clone(),
-            None => runner_of(repo, thread)?.unwrap_or_else(|| crate::runners::LOCAL.into()),
+            None => runner_of(zone, thread)?.unwrap_or_else(|| crate::runners::LOCAL.into()),
         };
         let sidecar = match &thread.sidecar {
             None => None,
             Some(settings) => Some(Sidecar {
-                runner: settings.runner(repo, Which::Sidecar)?,
+                runner: settings.runner(zone, Which::Sidecar)?,
                 state: row.sidecar.filter(|s| *s != State::Missing),
                 disks: disks::usage(sidecars, &there),
             }),
@@ -81,9 +81,9 @@ pub fn listed(engine: &Engine, repo: &Repo) -> Result<Vec<Listed>, String> {
         Ok(Listed {
             name: thread.name.clone(),
             state: row.status.state,
-            active: last_active(repo, thread, row),
-            snapshot: snapshot_size(repo, thread)
-                .zip(snapshot_taken(repo, thread))
+            active: last_active(zone, thread, row),
+            snapshot: snapshot_size(zone, thread)
+                .zip(snapshot_taken(zone, thread))
                 .map(|(size, taken)| Snapshot { taken, size }),
             disks: disks::usage(own, &there),
             runner,

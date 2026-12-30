@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use clap::ArgMatches;
 
 use bottle_engine::Engine;
-use bottle_engine::{auth, broker, daemon, features, repos, threads};
+use bottle_engine::{auth, broker, daemon, features, threads, zones};
 
 use super::output::table;
 use super::{Outcome, arg, flag, prompt};
@@ -122,18 +122,18 @@ pub(super) fn auth_remove(matches: &ArgMatches) -> Outcome {
 
 pub(super) fn repo_list() -> Outcome {
     let mut rows = vec![["REPO", "PATH", "THREADS"].map(String::from).to_vec()];
-    for repo in repos::known() {
-        let place = if repo.path == repos::owned_path(broker::NAME) {
+    for zone in zones::known() {
+        let place = if zone.path == zones::owned_path(broker::NAME) {
             "(the broker)".to_string()
-        } else if repo.path.is_dir() {
-            repo.path.display().to_string()
+        } else if zone.path.is_dir() {
+            zone.path.display().to_string()
         } else {
-            format!("{} (gone)", repo.path.display())
+            format!("{} (gone)", zone.path.display())
         };
         rows.push(vec![
-            repo.key(),
+            zone.key(),
             place,
-            threads::all(&repo)?.len().to_string(),
+            threads::all(&zone)?.len().to_string(),
         ]);
     }
     table(&rows);

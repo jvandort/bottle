@@ -20,9 +20,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::activity::idle;
 use crate::log::log;
-use crate::repos::Repo;
 use crate::task::Task;
 use crate::threads::{self, Thread};
+use crate::zones::Zone;
 
 /// How often each bottle is looked at: a minute at most.
 pub fn tick() -> Duration {
@@ -49,33 +49,33 @@ fn put_off() -> Duration {
 /// Someone typing at `bottle`'s Claude (activity::typing), its thread's last snapshot looked up:
 /// whether it counted. A bottle that's no thread's has none.
 pub fn typing(bottle: &str) -> std::io::Result<bool> {
-    let taken = thread_of(bottle).and_then(|(repo, thread)| taken(&repo, &thread));
+    let taken = thread_of(bottle).and_then(|(zone, thread)| taken(&zone, &thread));
     crate::activity::typing(bottle, taken)
 }
 
 /// When the thread's last snapshot was taken.
-fn taken(repo: &Repo, thread: &Thread) -> Option<SystemTime> {
-    threads::snapshot_taken(repo, thread)
+fn taken(zone: &Zone, thread: &Thread) -> Option<SystemTime> {
+    threads::snapshot_taken(zone, thread)
         .map(|t| SystemTime::UNIX_EPOCH + Duration::from_secs_f64(t))
 }
 
 /// The thread whose bottle is `bottle`, and its repo.
-fn thread_of(bottle: &str) -> Option<(Repo, Thread)> {
-    crate::repos::known()
+fn thread_of(bottle: &str) -> Option<(Zone, Thread)> {
+    crate::zones::known()
         .into_iter()
-        .chain([crate::broker::repo()])
-        .find_map(|repo| {
-            let thread = threads::all(&repo)
+        .chain([crate::broker::zone()])
+        .find_map(|zone| {
+            let thread = threads::all(&zone)
                 .ok()?
                 .into_iter()
                 .find(|t| t.bottle == bottle)?;
-            Some((repo, thread))
+            Some((zone, thread))
         })
 }
 
 /// A thread to snapshot, its agent at rest.
 pub struct Due {
-    repo: Repo,
+    zone: Zone,
     thread: Thread,
     /// Whether it's put off if its bottle is busy.
     check: bool,
@@ -98,8 +98,8 @@ impl Idle {
         {
             return None;
         }
-        let (repo, thread) = thread_of(bottle)?;
-        if taken(&repo, &thread).is_some_and(|taken| crate::activity::quiet_since(bottle, taken)) {
+        let (zone, thread) = thread_of(bottle)?;
+        if taken(&zone, &thread).is_some_and(|taken| crate::activity::quiet_since(bottle, taken)) {
             return None;
         }
         let check = self
@@ -108,7 +108,7 @@ impl Idle {
             .or_default()
             .start(last, now);
         Some(Due {
-            repo,
+            zone,
             thread,
             check,
         })
@@ -120,7 +120,7 @@ impl Idle {
         log!("bottle.daemon", "{bottle}: at rest, snapshotting it");
         // An engine of its own: one keeps what it learns in cells, for one thread.
         let engine = crate::engine::Engine::new(task.clone());
-        let taken = threads::snapshot_idle(&engine, &due.repo, &due.thread, due.check);
+        let taken = threads::snapshot_idle(&engine, &due.zone, &due.thread, due.check);
         if let Err(e) = &taken {
             log!("bottle.daemon", "{bottle}: its snapshot failed: {e}");
         }

@@ -14,8 +14,8 @@ use crate::bottles::State;
 use crate::engine::Engine;
 use crate::git::{git, succeeds};
 use crate::lanes::Lane;
-use crate::repos::Repo;
 use crate::task::Task;
+use crate::zones::Zone;
 
 use super::checkouts::lanes;
 use super::lifecycle::now;
@@ -24,9 +24,9 @@ use super::state::state_of;
 use super::{lock, recorded, save};
 
 /// Archive the thread, which must have no bottle.
-pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
-    let (held, thread) = &lock::take(engine.task(), repo, thread, "archived")?;
-    put_away(held, engine, repo, thread)
+pub fn archive(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<Thread, String> {
+    let (held, thread) = &lock::take(engine.task(), zone, thread, "archived")?;
+    put_away(held, engine, zone, thread)
 }
 
 /// Whether a thread in `state` is archived only once it's paused.
@@ -35,29 +35,29 @@ pub fn pauses_first(state: State) -> bool {
 }
 
 /// Pause the thread, its agent asked to get ready, then archive it.
-pub fn pause_and_archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
-    super::pause(engine, repo, thread, true)?;
+pub fn pause_and_archive(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<Thread, String> {
+    super::pause(engine, zone, thread, true)?;
     // As it is now it's paused.
-    archive(engine, repo, &super::load(repo, &thread.name)?)
+    archive(engine, zone, &super::load(zone, &thread.name)?)
 }
 
 /// As archive, but None if something else is being done to the thread, rather than wait for it.
 pub fn archive_now(
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<Option<Thread>, String> {
-    let Some((held, thread)) = &lock::try_take(repo, thread, "archived")? else {
+    let Some((held, thread)) = &lock::try_take(zone, thread, "archived")? else {
         return Ok(None);
     };
-    put_away(held, engine, repo, thread).map(Some)
+    put_away(held, engine, zone, thread).map(Some)
 }
 
 /// What archive does, the thread's lock held.
 fn put_away(
     held: &lock::Held,
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<Thread, String> {
     let name = &thread.name;
@@ -65,14 +65,14 @@ fn put_away(
         return Err("the broker can't be archived".into());
     }
     engine.forget(std::slice::from_ref(&thread.bottle));
-    let state = state_of(engine, repo, thread)?;
+    let state = state_of(engine, zone, thread)?;
     if pauses_first(state) {
         return Err(format!(
             "thread {name} is {state}: only a paused thread is archived (`bottle pause {name}` first)"
         ));
     }
     // Its own repo's lane is the first.
-    let lanes = lanes(repo, thread);
+    let lanes = lanes(zone, thread);
     let mut tracked = lanes
         .iter()
         .map(|(path, lane)| Ok((path.clone(), tracking(path, lane)?)))
@@ -89,7 +89,7 @@ fn put_away(
     };
     // Recorded first: if forgetting the remote fails, it's archived with the remote still there,
     // and unarchiving puts that right.
-    save(held, repo, &archived, Vec::new())?;
+    save(held, zone, &archived, Vec::new())?;
     for (path, lane) in &lanes {
         let remote = lane.remote();
         if succeeds(
@@ -105,20 +105,20 @@ fn put_away(
 
 /// Unarchive the thread of the name: its remote back, and the upstreams of your branches that
 /// tracked it, those still there.
-pub fn unarchive(task: &Task, repo: &Repo, name: &str) -> Result<Thread, String> {
+pub fn unarchive(task: &Task, zone: &Zone, name: &str) -> Result<Thread, String> {
     let none = || {
         format!(
             "no archived thread named {} in {}",
             crate::quoted(name),
-            repo.path.display()
+            zone.path.display()
         )
     };
-    let thread = recorded(repo, name)
+    let thread = recorded(zone, name)
         .filter(|t| t.archived.is_some())
         .ok_or_else(none)?;
-    let (held, thread) = lock::take(task, repo, &thread, "unarchived")?;
+    let (held, thread) = lock::take(task, zone, &thread, "unarchived")?;
     let archived = thread.archived.clone().ok_or_else(none)?;
-    for (n, (path, lane)) in lanes(repo, &thread).into_iter().enumerate() {
+    for (n, (path, lane)) in lanes(zone, &thread).into_iter().enumerate() {
         let tracked = match n {
             0 => Some(&archived.tracking),
             _ => archived
@@ -133,7 +133,7 @@ pub fn unarchive(task: &Task, repo: &Repo, name: &str) -> Result<Thread, String>
         archived: None,
         ..thread
     };
-    save(&held, repo, &back, Vec::new())?;
+    save(&held, zone, &back, Vec::new())?;
     crate::log::log!("threads", "{name}: unarchived");
     Ok(back)
 }

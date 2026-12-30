@@ -10,9 +10,10 @@ use crate::engine::Engine;
 use crate::git::succeeds;
 use crate::lanes::Lane;
 use crate::notes;
-use crate::repos::{self, OtherRepo, Repo};
+use crate::repos::{self, Repo};
 use crate::store;
 use crate::task::Task;
+use crate::zones::{self, OtherRepo, Zone};
 
 use super::checkouts::{lanes, mounts, register_lanes};
 use super::record::{WorkRepo, directory, every, is_name};
@@ -42,7 +43,7 @@ pub(super) fn place(root: &str, name: &str, taken: &[&str]) -> String {
 ///
 /// One of the name of one that's gone is that one, moved.
 pub fn others_changed(
-    repo: &Repo,
+    zone: &Zone,
     mut all: Vec<OtherRepo>,
     add: &[String],
     remove: &[String],
@@ -52,7 +53,7 @@ pub fn others_changed(
             let there: Vec<&str> = all.iter().map(|r| r.name.as_str()).collect();
             return Err(format!(
                 "{} has no other repo {name} to take away (it has: {})",
-                repo.name,
+                zone.name,
                 if there.is_empty() {
                     "none".into()
                 } else {
@@ -62,7 +63,7 @@ pub fn others_changed(
         };
         all.remove(at);
     }
-    added(repo, all, add, |name| {
+    added(zone, all, add, |name| {
         format!("take that away first (`bottle configure --no-git {name}`)")
     })
 }
@@ -71,23 +72,25 @@ pub fn others_changed(
 /// one that's gone is that one, moved. One of the name of another that's there is refused, with what
 /// `instead` says of the name.
 fn added(
-    repo: &Repo,
+    zone: &Zone,
     mut all: Vec<OtherRepo>,
     add: &[String],
     instead: impl Fn(&str) -> String,
 ) -> Result<Vec<OtherRepo>, String> {
     for given in add {
         let toplevel = repos::toplevel(&expanded(given))?;
-        let other = Repo::new(repos::name(&toplevel)?, toplevel);
+        let other = Repo::new(zones::name(&toplevel)?, toplevel);
         // A bottle couldn't check it out without a commit.
         repos::default_start(&other)?;
         repos::check_complete(&other)?;
         // By where their objects are, as a linked worktree is the same repo.
         let objects = repos::objects_dir(&other)?;
-        if objects == repos::objects_dir(repo)? {
+        if let Some(own) = zone.repo()
+            && objects == repos::objects_dir(&own)?
+        {
             return Err(format!(
                 "{given} is {} itself, which its threads work in already",
-                repo.name
+                zone.name
             ));
         }
         let new = OtherRepo {
@@ -132,23 +135,23 @@ pub(super) fn own(thread: &Thread) -> Vec<OtherRepo> {
 
 /// The thread with the repos at `add` too, from its next bottle on, checked but not saved. One it has
 /// that has moved is where it's now said to be.
-pub(super) fn with_added(repo: &Repo, thread: &Thread, add: &[String]) -> Result<Thread, String> {
+pub(super) fn with_added(zone: &Zone, thread: &Thread, add: &[String]) -> Result<Thread, String> {
     let own = own(thread);
     // Those its next bottle gets from the repo's settings can't share a name with one of these either.
     let mut all = own.clone();
-    for other in repo.repos()? {
+    for other in zone.repos()? {
         if !own.iter().any(|o| o.name == other.name) {
             all.push(other);
         }
     }
-    added(repo, all, add, |_| {
+    added(zone, all, add, |_| {
         format!(
             "thread {} can't have two of a name, and keeps the repos it has",
             thread.name
         )
     })?;
     let mut thread = thread.clone();
-    let after = added(repo, own, add, |_| String::new())?;
+    let after = added(zone, own, add, |_| String::new())?;
     moved_to(&mut thread, &after);
     thread.coming = after
         .into_iter()
@@ -178,8 +181,8 @@ fn moved_to(thread: &mut Thread, others: &[OtherRepo]) {
 
 /// The command that says where the thread's other repo `name` is now: the repo's own, if its settings
 /// have it, as other threads can have it too.
-pub(super) fn moved_command(repo: &Repo, thread: &Thread, name: &str) -> Result<String, String> {
-    Ok(if repo.repos()?.iter().any(|o| o.name == name) {
+pub(super) fn moved_command(zone: &Zone, thread: &Thread, name: &str) -> Result<String, String> {
+    Ok(if zone.repos()?.iter().any(|o| o.name == name) {
         "bottle configure --git PATH".into()
     } else {
         format!("bottle configure {} --git PATH", thread.name)
@@ -190,7 +193,7 @@ pub(super) fn moved_command(repo: &Repo, thread: &Thread, name: &str) -> Result<
 /// name it's known by.
 pub(super) fn remember(others: &[OtherRepo]) -> Result<(), String> {
     for other in others.iter().filter(|o| o.is_there()) {
-        Repo::new(&other.name, &other.repo).remember()?;
+        Zone::new(&other.name, &other.repo).remember()?;
     }
     Ok(())
 }
@@ -208,20 +211,20 @@ fn expanded(path: &str) -> PathBuf {
 /// has it where it's now said to be. The repos saved, and the names of those threads.
 pub fn save_others(
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     add: &[String],
     remove: &[String],
 ) -> Result<(Vec<OtherRepo>, Vec<String>), String> {
-    let others = &repo.update_repos(|all| others_changed(repo, all, add, remove))?;
+    let others = &zone.update_repos(|all| others_changed(zone, all, add, remove))?;
     remember(others)?;
     let mut moved = Vec::new();
-    for thread in every(repo)? {
+    for thread in every(zone)? {
         let mut changed = thread.clone();
         moved_to(&mut changed, others);
         if changed != thread {
-            let (held, mut changed) = lock::take(task, repo, &thread, "configured")?;
+            let (held, mut changed) = lock::take(task, zone, &thread, "configured")?;
             moved_to(&mut changed, others);
-            save(&held, repo, &changed, Vec::new())?;
+            save(&held, zone, &changed, Vec::new())?;
             moved.push(thread.name);
         }
     }
@@ -244,39 +247,39 @@ pub struct Given {
 pub(super) fn bring_repos(
     held: &lock::Held,
     engine: &Engine,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
 ) -> Result<(Thread, Vec<Given>), String> {
-    let has = with_these(engine.task(), repo, thread, Vec::new(), false)?;
+    let has = with_these(engine.task(), zone, thread, Vec::new(), false)?;
     let new = &has.repos[thread.repos.len()..];
     if new.is_empty() {
         return Ok((has, Vec::new()));
     }
     // Saved before the bottle has them: having one it lacks is nothing to undo, if this is killed.
-    save(held, repo, &has, Vec::new())?;
+    save(held, zone, &has, Vec::new())?;
     let brought = (|| {
-        register_lanes(repo, &has)?;
-        let (mut all, checkouts) = mounts(repo, &has)?;
+        register_lanes(zone, &has)?;
+        let (mut all, checkouts) = mounts(zone, &has)?;
         let work = |path: &str| new.iter().any(|r| r.path == path);
         all.retain(|m| work(&m.path) || new.iter().any(|r| r.notes == m.path));
         let told = if has_it(sidecar_state(engine, &has)?) {
-            sidecar_told(repo, &has)?
+            sidecar_told(zone, &has)?
         } else {
             String::new()
         };
-        let context = advice(&has.name, &repo.name, &checkouts, &told);
+        let context = advice(&has.name, &zone.name, &checkouts, &told);
         engine.add_mounts(&has.bottle, &all, work, &context)
     })();
     if let Err(e) = brought {
         let undoing = engine.task().undoing();
         let undo = || {
-            let had = lanes(repo, thread);
-            for (path, lane) in lanes(repo, &has) {
+            let had = lanes(zone, thread);
+            for (path, lane) in lanes(zone, &has) {
                 if !had.iter().any(|(had, _)| *had == path) {
                     let _ = lane.forget(&undoing, &path);
                 }
             }
-            save(held, repo, thread, Vec::new())
+            save(held, zone, thread, Vec::new())
         };
         undo().map_err(|undo| format!("{e}; putting {} back also failed: {undo}", thread.name))?;
         return Err(e);
@@ -304,20 +307,20 @@ fn size(engine: &Engine, thread: &Thread, path: &str) -> Option<u64> {
 /// and left out, saying so, for one that has work to go on with.
 pub(super) fn with_others(
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     new: bool,
 ) -> Result<Thread, String> {
     if thread.broker {
         return Ok(thread.clone());
     }
-    with_these(task, repo, thread, repo.repos()?, new)
+    with_these(task, zone, thread, zone.repos()?, new)
 }
 
 /// As with_others, `settings` those of its repo's settings.
 fn with_these(
     task: &Task,
-    repo: &Repo,
+    zone: &Zone,
     thread: &Thread,
     settings: Vec<OtherRepo>,
     new: bool,
@@ -338,7 +341,7 @@ fn with_these(
                  with `{}`, and it comes with the thread's next bottle",
                 other.name,
                 other.repo.display(),
-                moved_command(repo, &thread, &other.name)?,
+                moved_command(zone, &thread, &other.name)?,
                 name = thread.name,
             );
             thread.coming.push(other);
@@ -348,7 +351,7 @@ fn with_these(
             let gone = format!(
                 "{}'s other repo {} isn't at {} any more: say where it is with `bottle configure --git PATH`, \
                  or take it away with `bottle configure --no-git {}`",
-                repo.name,
+                zone.name,
                 other.name,
                 other.repo.display(),
                 other.name
@@ -377,7 +380,7 @@ fn with_these(
 /// Of `names`, those of other repos' threads (`<repo key>/<thread>`, lanes::Lane::of_repos) that
 /// there are, archived or not. One is there if its repo has it or `repo` still has the remote for
 /// its lane, which goes with the thread: either will do, since a repo that was moved can't be asked.
-pub fn of_other_repos<'a>(repo: &Repo, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub fn of_other_repos<'a>(zone: &Zone, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let there = |name: &str| {
         let Some((key, thread)) = name.split_once('/') else {
             return false;
@@ -386,9 +389,9 @@ pub fn of_other_repos<'a>(repo: &Repo, names: impl IntoIterator<Item = &'a str>)
         // Whether there's a record, not whether it can be read: one that can't is still there.
         succeeds(
             &["config", "--get", &format!("remote.{remote}.url")],
-            Some(&repo.path),
+            Some(&zone.path),
         ) || (is_name(thread)
-            && repos::known()
+            && zones::known()
                 .iter()
                 .any(|r| r.key() == key && store::current_slot(&directory(r, thread)).is_some()))
     };
