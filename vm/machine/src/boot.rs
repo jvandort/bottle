@@ -281,7 +281,7 @@ pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
     // Ours, as boot adds them: the vsock, the root, each mount, each disk under the machine's own, and that.
     let devices = KRUN_DEVICES + 1 + 1 + mounts + disks + 1;
     let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
-    if devices > lines {
+    if mounts + disks > room() {
         return Err(io::Error::other(format!(
             "{mounts} mount(s) and {disks} disk(s) make {devices} devices, and a VM here has room \
              for {lines}: {} fewer mounts or disks",
@@ -289,6 +289,13 @@ pub fn room_for(mounts: usize, disks: usize) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// How many mounts and disks a machine here has room for: those room_for counts, the disks under its
+/// own and its own among them (vm info says it, for bottle to plan by).
+pub fn room() -> usize {
+    let lines = (krun_arch::IRQ_MAX - krun_arch::IRQ_BASE + 1) as usize;
+    lines - (KRUN_DEVICES + 1 + 1 + 1)
 }
 
 /// The directory a read-only mount of `source` is of: it, or if it's gone since the machine was made,

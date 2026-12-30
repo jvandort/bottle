@@ -318,7 +318,7 @@ pub(super) fn plan_sidecar(
 /// on failure.
 pub(super) fn bring_up(
     known: &Known,
-    bottle: Bottle,
+    mut bottle: Bottle,
     mounted: &[Repo],
     restored: &[String],
     image: &builds::Image,
@@ -343,6 +343,18 @@ pub(super) fn bring_up(
             "a machine named {} already exists",
             bottle.machine()
         ));
+    }
+    // As many are mounted as the machine has room for, the first ones first: the rest are fetched.
+    let mounted_ = bottle.mounts.iter().filter(|m| m.objects.is_some()).count();
+    let wanted = mounted_ + image.chain + 1 + bottle.disks.len();
+    let fetched = fetch_last(&mut bottle.mounts, wanted.saturating_sub(runner.room()?));
+    if !fetched.is_empty() {
+        crate::log::log!(
+            "bottles",
+            "{}: no room to mount {}: fetched instead",
+            bottle.name,
+            fetched.join(", ")
+        );
     }
     make(&bottle, owner)?;
     let bottle = match run_machine(known, bottle.clone(), mounted, restored, image) {
@@ -396,13 +408,6 @@ pub(super) fn start_at(repo: &Repo, checkout: Option<&str>) -> Result<repos::Sta
     }
 }
 
-/// How many mounts too many a machine was asked for, if that's what `refusal`, bottle-vm's, says
-/// (room_for, in its boot.rs): how many it has room for depends on where it runs and its image.
-fn too_many(refusal: &str) -> Option<usize> {
-    let (before, _) = refusal.split_once(" fewer mounts or disks")?;
-    before.rsplit(' ').next()?.parse().ok()
-}
-
 /// Have the last `n` of the mounted ones fetched instead, as many as there are: their paths.
 fn fetch_last(mounts: &mut [Mount], n: usize) -> Vec<String> {
     mounts
@@ -438,58 +443,38 @@ pub(super) fn run_machine(
             refs.insert(mount.path.clone(), packed);
         }
     }
-    loop {
-        let mut mounts = Vec::new();
-        for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
-            if let Some(objects) = &mount.objects {
-                mounts.push(if runner.name == runners::LOCAL {
-                    runner.mount(repo, objects)?
-                } else {
-                    let copying = format!("Copying {} to runner {}", repo.name, runner.name);
-                    known
-                        .task()
-                        .step(&copying, || runner.mount(repo, objects))?
-                });
-            }
+    let mut mounts = Vec::new();
+    for (repo, mount) in mounted.iter().zip(&bottle.mounts) {
+        if let Some(objects) = &mount.objects {
+            mounts.push(if runner.name == runners::LOCAL {
+                runner.mount(repo, objects)?
+            } else {
+                let copying = format!("Copying {} to runner {}", repo.name, runner.name);
+                known
+                    .task()
+                    .step(&copying, || runner.mount(repo, objects))?
+            });
         }
-        let made = known.task().step("Creating its machine", || {
-            runner.create(
-                Create {
-                    name: bottle.machine(),
-                    image,
-                    mounts,
-                    env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
-                    memory_mib: Some(memory_mib(bottle.memory())?),
-                    root_gib: bottle.spec.root_gib(),
-                    nested: bottle.spec.nested,
-                    // What bottle-runner's exec uses unless told, and what its ls shows.
-                    user: Some(USER),
-                    workdir: Some(bottle.workdir()),
-                    labels: bottle.spec.labels.clone(),
-                    disks: bottle.disks.clone(),
-                },
-                &network(&bottle)?,
-            )
-        });
-        let Err(e) = made else { break };
-        // As many are mounted as the machine has room for, the first ones first.
-        let fetched = match too_many(&e) {
-            Some(n) => fetch_last(&mut bottle.mounts, n),
-            None => Vec::new(),
-        };
-        if fetched.is_empty() {
-            return Err(e);
-        }
-        crate::log::log!(
-            "bottles",
-            "{}: no room to mount {}: fetched instead",
-            bottle.name,
-            fetched.join(", ")
-        );
-        // Without the objects, it hasn't what its refs are of until it's fetched them.
-        refs.retain(|path, _| !fetched.contains(path));
-        update(&bottle.name, |b| b.mounts = bottle.mounts.clone())?;
     }
+    known.task().step("Creating its machine", || {
+        runner.create(
+            Create {
+                name: bottle.machine(),
+                image,
+                mounts,
+                env: machine_env(&bottle.features, &bottle.permissions(), bottle.workdir())?,
+                memory_mib: Some(memory_mib(bottle.memory())?),
+                root_gib: bottle.spec.root_gib(),
+                nested: bottle.spec.nested,
+                // What bottle-runner's exec uses unless told, and what its ls shows.
+                user: Some(USER),
+                workdir: Some(bottle.workdir()),
+                labels: bottle.spec.labels.clone(),
+                disks: bottle.disks.clone(),
+            },
+            &network(&bottle)?,
+        )
+    })?;
     bottle = update(&bottle.name, |b| b.network_version = NETWORK)?;
     start_machine(known, &bottle)?;
     known.task().step("Setting it up", || {

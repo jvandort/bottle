@@ -334,12 +334,13 @@ pub struct Mount {
     pub target: String,
 }
 
-/// An image, as a machine is made on it: its top disk, and the environment it gives (builds.rs
-/// finds and builds them).
+/// An image, as a machine is made on it: its top disk, the environment it gives, and how many disks
+/// it is, its top one and those under it (builds.rs finds and builds them).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     pub disk: String,
     pub env: BTreeMap<String, String>,
+    pub chain: usize,
 }
 
 /// Whether `failure` is that a disk wasn't there: found, then deleted by another bottle process's

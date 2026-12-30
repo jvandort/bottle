@@ -91,6 +91,9 @@ pub struct Info {
     pub arch: String,
     /// Its home, $BOTTLE_VM_HOME.
     pub home: PathBuf,
+    /// How many mounts and disks a machine here has room for, the disks its own is on and its own
+    /// among them.
+    pub room: usize,
 }
 
 /// A size as a person reads it in a column: whole units, but for a few of one, "1.5G".

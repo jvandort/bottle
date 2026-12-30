@@ -246,6 +246,7 @@ pub fn main(mut args: Vec<String>) -> ExitCode {
                 cpus: 8,
                 arch: "aarch64".into(),
                 home,
+                room: room(),
             };
             println!("{}", serde_json::to_string(&info).unwrap());
             ExitCode::SUCCESS
@@ -571,6 +572,15 @@ fn disk(args: &[&str]) -> ExitCode {
 }
 
 /// Disk `name`.
+/// How many mounts and disks a machine has room for, as bottle-vm's info says it: $FAKE_CLI_ROOM, else
+/// what an arm64 Mac's has.
+fn room() -> usize {
+    std::env::var("FAKE_CLI_ROOM")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(122)
+}
+
 fn built<'a>(state: &'a State, name: &str) -> Option<&'a Value> {
     let disks = state.value["disks"].as_array().unwrap();
     disks.iter().find(|d| d["name"] == name)
@@ -790,17 +800,18 @@ fn create(name: &str, options: &[String]) -> Result<(), String> {
     let root = volumes.iter().position(|v| v.ends_with(":/"));
     let root = root.ok_or("a machine needs a disk at /: --disk DISK:/")?;
     let root = volumes.remove(root).trim_end_matches(":/").to_string();
-    // As bottle-vm's room_for says it, for a machine with room for $FAKE_CLI_ROOM mounts and volumes.
-    let room = std::env::var("FAKE_CLI_ROOM").ok();
-    if let Some(room) = room.and_then(|n| n.parse::<usize>().ok())
-        && mounts.len() + volumes.len() > room
-    {
+    // As bottle-vm's room_for says it: its root, and the disks that's on, count with the rest.
+    let under = chain(&State::open(), &root).len();
+    let wanted = mounts.len() + volumes.len() + under;
+    if wanted > room() {
         return Err(format!(
-            "{} mount(s) and {} disk(s) make 20 devices, and a VM here has room for 19: {} \
-             fewer mounts or disks",
+            "{} mount(s) and {} disk(s) make {} devices, and a VM here has room for {}: {} fewer \
+             mounts or disks",
             mounts.len(),
-            3 + volumes.len(),
-            mounts.len() + volumes.len() - room
+            volumes.len() + under,
+            wanted + 6,
+            room() + 6,
+            wanted - room()
         ));
     }
     {

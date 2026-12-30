@@ -56,11 +56,18 @@ const LOCK: &str = "images.lock";
 
 pub use crate::machines::{Image, is_gone};
 
-/// The image a machine on `disk` is made on.
-fn image_of(disk: &Disk) -> Image {
+/// The image a machine on `disk`, one of the disks `there`, is made on.
+fn image_of(disk: &Disk, there: &[Disk]) -> Image {
+    let mut chain = 1;
+    let mut on = disk.parent.as_deref();
+    while let Some(parent) = on.and_then(|p| there.iter().find(|d| d.name == p)) {
+        chain += 1;
+        on = parent.parent.as_deref();
+    }
     Image {
         disk: disk.name.clone(),
         env: env_of(disk),
+        chain,
     }
 }
 
@@ -264,10 +271,10 @@ fn build_missing(
     let Some((packages_in, image_in)) = all.on_base else {
         // Up to date, if it was just built.
         if built {
-            return Ok((image_of(&base), true));
+            return Ok((image_of(&base, &there), true));
         }
         let (base, updated) = up_to_date(base, &tag, features, &mut there, runner)?;
-        return Ok((image_of(&base), updated));
+        return Ok((image_of(&base, &there), updated));
     };
 
     let (tag, inputs) = (images::packages_tag(features, &keys), packages_in);
@@ -287,12 +294,12 @@ fn build_missing(
 
     let (tag, inputs) = (images::image_tag(features, &keys), image_in);
     match current(&there, &inputs, Some(&packages.name)) {
-        Some(disk) => Ok((image_of(disk), built)),
+        Some(disk) => Ok((image_of(disk, &there), built)),
         None => {
             let disk = build_with(&tag, &inputs, repos, &mut there, runner, |repos| {
                 images::image_with(&packages.name, features, repos)
             })?;
-            Ok((image_of(&disk), true))
+            Ok((image_of(&disk, &there), true))
         }
     }
 }

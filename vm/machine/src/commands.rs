@@ -323,5 +323,6 @@ pub fn info_of() -> listing::Info {
         cpus: thread::available_parallelism().map_or(1, |n| n.get()) as u64,
         arch: std::env::consts::ARCH.into(),
         home: crate::home(),
+        room: crate::boot::room(),
     }
 }

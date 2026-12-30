@@ -498,8 +498,11 @@ fn as_many_are_mounted_as_the_machine_has_room_for_and_the_rest_fetched() {
     for name in ["one", "two"] {
         f.ok(&["configure", &git_arg(&repo(&f, "src", name))]);
     }
-    let out = f.with(&["new", "fix-it"], &[("FAKE_CLI_ROOM", "2")]);
+    // Room for two mounts, beside its root and the four disks of its image it's on.
+    let out = f.with(&["new", "fix-it"], &[("FAKE_CLI_ROOM", "7")]);
     assert_eq!(out.code, 0, "{}", out.stderr);
+    // Planned from what the runner says it has room for: asked once, never refused.
+    assert_eq!(f.calls("create").len(), 1);
     let mounted = |t: &str| -> Vec<String> {
         let record = f.record(t);
         let mounts = record["mounts"].as_array().unwrap();

@@ -76,6 +76,12 @@ impl Runner {
         Ok(self.host()?.memory_mib)
     }
 
+    /// How many mounts and disks a machine on it has room for, its image's disks and its own root
+    /// among them.
+    pub fn room(&self) -> Result<usize, String> {
+        Ok(self.host()?.room)
+    }
+
     /// Where a machine on it reaches bottle serve's services, by service: bottle serve's sockets,
     /// here; on a runner, sockets there that bottle serve forwards here (forwards).
     pub fn services_sockets(&self) -> Result<BTreeMap<String, String>, String> {
