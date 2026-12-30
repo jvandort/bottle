@@ -850,26 +850,7 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
         "-m",
         "more",
     ]);
-    // And another commit on it, so that once main has the first as another commit of its own,
-    // it has one of genie/fix-it-2's two.
-    fs::write(f.repo.join("extra.txt"), "extra\n").unwrap();
-    git_in(&f.repo, &["add", "extra.txt"]);
-    git_in(&f.repo, &["read-tree", "-m", &more_tree]);
-    git_in(&f.repo, &["add", "extra.txt"]);
-    let extra_tree = git_in(&f.repo, &["write-tree"]);
-    git_in(&f.repo, &["read-tree", "HEAD"]);
-    fs::remove_file(f.repo.join("extra.txt")).unwrap();
-    let extra = f.git(&[
-        "-C",
-        &repo,
-        "commit-tree",
-        &extra_tree,
-        "-p",
-        &more,
-        "-m",
-        "extra",
-    ]);
-    git_in(&f.repo, &["update-ref", &lane("genie/fix-it-2"), &extra]);
+    git_in(&f.repo, &["update-ref", &lane("genie/fix-it-2"), &more]);
     // Your lane: genie/fix-it-1 handed where the agent's is, which has it, and genie/fix-it-2
     // handed with a commit the agent's hasn't taken.
     let handed = |b: &str| format!("refs/namespaces/fix-it-in/refs/heads/{b}");
@@ -944,38 +925,21 @@ fn d_deletes_a_threads_branch_from_its_lane_not_the_agents_copy() {
     assert_eq!(yours.lines().collect::<Vec<_>>(), ["main", "moved-on"]);
     // The agent's copy is the agent's, as curate's integrate leaves it.
     assert!(git_in(&workspace, &["branch", "--list", "genie/fix-it-1"]).contains("fix-it-1"));
-    // Not in main: its name typed, or it stays. Told how much of it main has, as other commits.
-    let again = f.git(&[
-        "-C",
-        &repo,
-        "commit-tree",
-        &more_tree,
-        "-p",
-        "HEAD",
-        "-m",
-        "more, again",
-    ]);
-    git_in(&f.repo, &["update-ref", "refs/heads/main", &again]);
-    git_in(&f.repo, &["reset", "-q", "--hard"]);
+    // Not in main: y deletes it all the same, and no keeps it.
     let (code, out) = f.on_terminal(
         &[],
         &[
             (b"THREAD", b"G\r"),
             (b"genie/fix-it-2", b"D"),
-            (b"Type genie/fix-it-2 to delete it: ", b"no\r"),
+            (b"Delete genie/fix-it-2 from fix-it's lane? [y/N]", b"\r"),
             (b"Kept", b"D"),
-            (b"Type genie/fix-it-2 to delete it: ", b"genie/fix-it-2\r"),
+            (b"Delete genie/fix-it-2 from fix-it's lane? [y/N]", b"y\r"),
             // Yours has a commit nowhere else: asked apart, and no keeps it.
             (b"has 1 commit nowhere else. Delete it too? [y/N]", b"\r"),
             (b"Deleted", b"q"),
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("it would change"), "{out}");
-    assert!(
-        out.contains("though 1 of its 2 commits is in main already"),
-        "{out}"
-    );
     assert!(!has(&lane("genie/fix-it-2")));
     // What you handed it that it hasn't taken is yours still.
     assert!(has(&handed("genie/fix-it-2")));
@@ -1065,6 +1029,23 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
     let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"G\r"), (b"genie/fix-it-2", b"c")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
+    // D takes its name typed, as it has a review: y isn't enough.
+    git_in(&f.repo, &["switch", "-q", "main"]);
+    let (code, out) = f.on_terminal(
+        &[],
+        &[
+            (b"THREAD", b"G\r"),
+            (b"genie/fix-it-2", b"D"),
+            (b"Type genie/fix-it-2 to delete it: ", b"y\r"),
+            (b"Kept", b"D"),
+            (b"Type genie/fix-it-2 to delete it: ", b"genie/fix-it-2\r"),
+            (b"Deleted", b"q"),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("its review in curate"), "{out}");
+    let left = git_in(&f.repo, &["for-each-ref", "--format=%(refname)"]);
+    assert!(!left.contains("fix-it-2"), "{left}");
 }
 
 #[test]
@@ -1401,7 +1382,6 @@ fn d_deletes_a_branch_with_its_versions_and_one_the_agent_deleted() {
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("genie/gone has what main hasn't"), "{out}");
     assert_eq!(versions("genie/gone"), "", "{out}");
     assert_eq!(versions("genie/fix-it"), "", "{out}");
     assert_eq!(

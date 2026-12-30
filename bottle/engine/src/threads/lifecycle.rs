@@ -504,10 +504,10 @@ fn main_of(repo: &Path) -> String {
     })
 }
 
-/// What merging the branch `branch` of the lane at `place` into its repo's main would change, in a
-/// few words; None if nothing would: all of it is there already, however it got there (squashed,
-/// say). Its content, not its commits.
-pub fn unmerged(place: &Place, branch: &str) -> Result<Option<String>, String> {
+/// Whether merging the branch `branch` of the lane at `place` into its repo's main would change
+/// anything, or conflicts: if not, all of it is there already, however it got there (squashed, say).
+/// Its content, not its commits.
+pub fn unmerged(place: &Place, branch: &str) -> Result<bool, String> {
     let repo = place.repo.as_path();
     let mut lane = place.lane.head(lanes::OUT, branch);
     // One the agent deleted: what it was last.
@@ -531,43 +531,10 @@ pub fn unmerged(place: &Place, branch: &str) -> Result<Option<String>, String> {
         .next()
         .unwrap_or_default()
         .to_string();
-    let (main_short, already) = (short(&main), in_main_already(repo, &main, &lane)?);
     if !merged.status.success() {
-        return Ok(Some(format!("it conflicts with {main_short}{already}")));
+        return Ok(true);
     }
-    if tree == git(&["rev-parse", &format!("{main}^{{tree}}")], Some(repo))? {
-        return Ok(None);
-    }
-    let stat = git(&["diff", "--shortstat", &main, &tree], Some(repo))?;
-    Ok(Some(format!(
-        "into {main_short}, it would change {}{already}",
-        stat.trim()
-    )))
-}
-
-/// How many of `branch`'s commits `main` has already, as the same change (git cherry's, so a
-/// rebased copy counts, as one integrated from a later branch of its feature is): ", though 16 of
-/// its 17 commits are in main already", or nothing if none are.
-fn in_main_already(repo: &Path, main: &str, branch: &str) -> Result<String, String> {
-    let cherry = git(&["cherry", main, branch], Some(repo))?;
-    let all = cherry.lines().count();
-    let there = cherry.lines().filter(|l| l.starts_with('-')).count();
-    Ok(match there {
-        0 => String::new(),
-        _ => format!(
-            ", though {there} of its {all} commit{} {} in {} already",
-            if all == 1 { "" } else { "s" },
-            if there == 1 { "is" } else { "are" },
-            short(main)
-        ),
-    })
-}
-
-/// A ref's short name: `origin/main` for refs/remotes/origin/main.
-fn short(name: &str) -> &str {
-    name.strip_prefix("refs/remotes/")
-        .or_else(|| name.strip_prefix("refs/heads/"))
-        .unwrap_or(name)
+    Ok(tree != git(&["rev-parse", &format!("{main}^{{tree}}")], Some(repo))?)
 }
 
 /// Your lane's branch, beside the agent's being deleted.

@@ -323,6 +323,8 @@ pub struct Branch {
     pub local: Vec<String>,
     /// Whether curate has a review of it, which D drops.
     pub review: bool,
+    /// What D deletes.
+    pub plan: threads::Plan,
     /// What only it holds, on disk: what deleting it would free.
     pub size: Size,
     /// What the agent's was before each push that rewrote or deleted it, oldest first.
@@ -380,6 +382,15 @@ impl Branch {
             lanes: "agent".into(),
             local: Vec::new(),
             review: false,
+            plan: threads::Plan {
+                branch: name.into(),
+                lanes: Vec::new(),
+                your_lane: threads::YourLane::None,
+                yours: None,
+                locals: Vec::new(),
+                review: None,
+                versions: Vec::new(),
+            },
             size: Size::Known(None),
             versions: Vec::new(),
         }
@@ -480,7 +491,7 @@ pub enum Action {
     /// A thread renamed, as `bottle rename`: the repo, and the thread.
     Rename(Repo, String),
     /// A branch deleted from the thread's lane, the thread being the view's.
-    DeleteBranch(Place, String),
+    DeleteBranch(Place, threads::Plan),
     /// Something of a thread's beside its lanes deleted, in the view's repo.
     DeleteRemnant(PathBuf, Leftover),
     /// A branch of the view's thread reviewed in curate, in its repo.
@@ -967,6 +978,7 @@ fn lane_branch(
         local: at,
         review: plan.review.is_some(),
         size: Size::Pending(plan.walk(place)),
+        plan,
         versions,
     }
 }
@@ -1000,7 +1012,7 @@ fn others_waiting(repo: &Path) -> Result<Vec<Waiting>, String> {
         let branches: Vec<String> = std::thread::scope(|scope| {
             let running: Vec<_> = pushed
                 .keys()
-                .map(|b| scope.spawn(|| !matches!(threads::unmerged(&place, b), Ok(None))))
+                .map(|b| scope.spawn(|| threads::unmerged(&place, b).unwrap_or(true)))
                 .collect();
             pushed
                 .keys()
@@ -1873,7 +1885,7 @@ impl Tui {
                 }
                 // Only the agent's: yours are yours to review and delete.
                 if b.agents() {
-                    let delete = Action::DeleteBranch(b.place.clone(), b.name.clone());
+                    let delete = Action::DeleteBranch(b.place.clone(), b.plan.clone());
                     add("D", "delete", delete);
                 }
             }
@@ -2313,8 +2325,8 @@ fn diff_then_accept(p: &Proposal) -> String {
     review::accept(&on_terminal, p, &read).unwrap_or_else(shown)
 }
 
-/// Delete a proposal from its thread's lane, once you've typed its branch's name, as for any
-/// branch with what main hasn't. What's deleted is the commit you were asked about.
+/// Delete a proposal from its thread's lane, once you've typed its branch's name. What's deleted is
+/// the commit you were asked about.
 fn delete_proposal(p: &Proposal) -> String {
     let asked = match review::tip(p) {
         Ok(asked) => asked,
@@ -2362,23 +2374,12 @@ fn made(path: &Path) -> Result<(), String> {
     bottle_engine::notes::ensure_store(path)
 }
 
-/// Delete a thread's branch, at `place`, once you've said so: y if all of it is in main already, or
-/// the agent has deleted it, which was done with it; its name typed if not.
-fn delete_branch(place: &Place, branch: &str) -> String {
+/// Delete a thread's branch, at `place`, as `plan` says, once you've said y, or typed its name if
+/// curate has a review of it. You're asked at once, from what its row was listed with: no git runs
+/// first, and whether main has it isn't checked.
+fn delete_branch(place: &Place, plan: &threads::Plan) -> String {
+    let branch = &plan.branch;
     let thread = review::thread_of(place.lane.name());
-    let unmerged = match threads::unmerged(place, branch) {
-        Ok(unmerged) => unmerged,
-        Err(e) => return shown(e),
-    };
-    let plan = match threads::Plan::read(place, branch) {
-        Ok(plan) => plan,
-        Err(e) => return shown(e),
-    };
-    // Its review's clean line, if it has commits nothing else does: lost with it.
-    let review_loses = match &plan.review {
-        Some(r) => r.loses(&place.repo).unwrap_or(0),
-        None => 0,
-    };
     let mut with = Vec::new();
     if plan.your_lane == threads::YourLane::Goes {
         with.push("your lane's".to_string());
@@ -2398,34 +2399,26 @@ fn delete_branch(place: &Place, branch: &str) -> String {
             with[n - 1]
         ),
     };
-    if review_loses > 0 {
-        println!(
-            "\nIts review has {} approved that nothing else has, which goes with it.",
-            count(review_loses, "commit")
-        );
-    }
-    let sure = match (&unmerged, review_loses) {
-        (None, 0) => yes(&format!(
-            "\n{branch}: everything in it is in main already. Delete it from {thread}'s lane{with}?"
-        )),
-        (what, _) => {
-            if let Some(what) = what {
-                println!("\n{branch} has what main hasn't: {what}. Deleting it can't be undone.");
-            }
-            if !with.is_empty() {
-                println!("It goes{with}.");
-            }
-            if plan.agent_deleted(place) {
-                yes(&format!("The agent deleted {branch}. Delete it for good?"))
-            } else {
-                prompt::input(&format!("Type {branch} to delete it: "))
-                    .map(|t| t.trim().to_string())
-                    == Some(branch.to_string())
-            }
-        }
+    let asked = if plan.agent_deleted(place) {
+        format!("\nThe agent deleted {branch}. Delete it for good{with}?")
+    } else {
+        format!("\nDelete {branch} from {thread}'s lane{with}?")
+    };
+    let sure = if plan.review.is_some() {
+        println!("{asked}");
+        prompt::input(&format!("Type {branch} to delete it: ")).map(|t| t.trim().to_string())
+            == Some(branch.clone())
+    } else {
+        yes(&asked)
     };
     if !sure {
         return format!("Kept {branch}");
+    }
+    // What you agreed to is what was listed, which may have been a while ago.
+    match threads::Plan::read(place, branch) {
+        Ok(now) if now == *plan => {}
+        Ok(_) => return format!("Kept {branch}: it changed since it was listed"),
+        Err(e) => return shown(e),
     }
     // Yours with commits nowhere else stays, unless you say.
     let your_lane = match plan.your_lane {
@@ -2435,7 +2428,7 @@ fn delete_branch(place: &Place, branch: &str) -> String {
         )),
         _ => false,
     };
-    match threads::delete_branch(place, &plan, your_lane) {
+    match threads::delete_branch(place, plan, your_lane) {
         Ok(deleted) => {
             let mut also = Vec::new();
             if deleted.your_lane {
@@ -2784,8 +2777,8 @@ pub fn run(engine: &Engine, current: Option<&Repo>) -> Result<(), String> {
                         review_branch(&place, &branch)
                     }))));
                 }
-                Action::DeleteBranch(place, branch) => {
-                    outside(&mut screen, || delete_branch(&place, &branch)).map_err(failed)?
+                Action::DeleteBranch(place, plan) => {
+                    outside(&mut screen, || delete_branch(&place, &plan)).map_err(failed)?
                 }
                 Action::DeleteRemnant(repo, what) => {
                     outside(&mut screen, || delete_remnant(&repo, &what)).map_err(failed)?
@@ -3255,7 +3248,7 @@ mod tests {
                     repo: "/r".into(),
                     lane: Lane::of("t")
                 },
-                "genie/memory-1".into()
+                Branch::named("genie/memory-1", "a commit").plan
             )
         );
         assert_eq!(
@@ -3631,11 +3624,12 @@ mod tests {
             tui.items[..],
             [Item::Branch(_), Item::Branch(_), Item::Version(_)]
         ));
-        let Action::DeleteBranch(place, name) = tui.press(key(KeyCode::Char('D'))) else {
+        let Action::DeleteBranch(place, plan) = tui.press(key(KeyCode::Char('D'))) else {
             panic!("D deletes it")
         };
-        assert_eq!((&place, &name[..]), (&other, "genie/x"));
-        let plan = threads::Plan::read(&place, &name).unwrap();
+        assert_eq!((&place, &plan.branch[..]), (&other, "genie/x"));
+        // What it was listed with is what's read again once you've said y.
+        assert_eq!(threads::Plan::read(&place, "genie/x").unwrap(), plan);
         assert_eq!(plan.locals, ["theirs"]);
         threads::delete_branch(&place, &plan, false).unwrap();
         assert!(

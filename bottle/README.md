@@ -245,11 +245,10 @@ agent's has all of it, or another branch of yours does (the one you pushed it
 from, say); if it has commits nowhere else, you're asked about it apart, and no
 keeps it. So do your own branches of it, tracking it or of its name, no further
 on than a head deleted, so nothing's lost that wasn't in it: not one that's
-moved on, or that's checked out. You're asked y/N if all of it is in main
-already, and its review has nothing approved that nothing else has, or if the
-agent has deleted it, else to type its name,
-told how many of its commits main has as other commits (a rebased copy
-integrated, say), so a branch superseded by its feature's next is clear.
+moved on, or that's checked out. You're asked y/N at once,
+whether or not main has what's in it, which isn't checked, or to type its name
+if curate has a review of it. A branch that has changed since it was listed is
+kept.
 `c` and `D` are for the agent's branches only, not one only you handed it. On what a deleted thread left, `D`
 deletes it, once you've typed its thread's name. Without a terminal, `bottle` prints the view it would start in for a program to read, a line per row, its fields split by tabs, each table's header line before its rows with a PATH column last.
 

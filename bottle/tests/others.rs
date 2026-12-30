@@ -706,13 +706,13 @@ fn a_threads_branches_in_another_repo_are_in_its_view_and_that_repos() {
         assert!(out.contains(said), "{said}: {out}");
     }
 
-    // D deletes it from its lane there, by its name, as nothing else has it.
+    // D deletes it from its lane there, once you've said y.
     let (code, out) = f.on_terminal_in(
         Some(&tool),
         &[],
         &[
             (b"From other", b"/genie/x\rD"),
-            (b"to delete it", b"genie/x\r"),
+            (b"lane? [y/N]", b"y\r"),
             (b"Deleted", b"q"),
         ],
         &[],
