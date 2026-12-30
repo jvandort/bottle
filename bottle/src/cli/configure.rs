@@ -25,7 +25,8 @@ fn command_of(which: Which) -> &'static str {
 
 /// What a configure command is given to change. Refused as a usage error if it can't be read, or both
 /// gives a feature or a disk and takes it away.
-fn changes(matches: &ArgMatches, command: &str) -> Changes {
+fn changes(matches: &ArgMatches, which: Which) -> Changes {
+    let command = command_of(which);
     let refused = |why: String| -> ! { usage_error(command, &why) };
     let mut disks = BTreeMap::new();
     for disk in args(matches, "disk") {
@@ -66,6 +67,14 @@ fn changes(matches: &ArgMatches, command: &str) -> Changes {
             both.join(", ")
         ));
     }
+    // A sidecar's command has no such options.
+    let (permissions, no_permissions) = match which {
+        Which::Own => (args(matches, "permission"), args(matches, "no-permission")),
+        Which::Sidecar => (Vec::new(), Vec::new()),
+    };
+    if let Some(both) = no_permissions.iter().find(|p| permissions.contains(p)) {
+        refused(format!("--permission and --no-permission both name {both}"));
+    }
     let text = |value: &str, none: &str| match arg(matches, value) {
         Some(v) => Set::To(v.to_string()),
         None if flag(matches, none) => Set::Unset,
@@ -76,6 +85,8 @@ fn changes(matches: &ArgMatches, command: &str) -> Changes {
         no_features,
         disks,
         no_disks,
+        permissions,
+        no_permissions,
         memory: text("memory", "no-memory"),
         runner: text("runner", "no-runner"),
         nested: match matches.get_one::<bool>("nested-virtualization") {
@@ -103,9 +114,12 @@ fn thread_first(matches: &ArgMatches, command: &str) {
         "no-runner",
         "nested-virtualization",
         "no-nested-virtualization",
+        "permission",
+        "no-permission",
     ];
     let first = options
         .iter()
+        .filter(|id| matches.try_contains_id(id).is_ok())
         .filter(|id| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine))
         .filter_map(|id| matches.index_of(id))
         .min();
@@ -136,7 +150,7 @@ pub(super) fn configure(engine: &Engine, matches: &ArgMatches, which: Which) -> 
             "--no-git is for the repo's settings alone: a thread keeps every other repo it's been given",
         );
     }
-    let changes = changes(matches, command);
+    let changes = changes(matches, which);
     let named = Named::of(matches)?;
     let repo = &named.repo;
     if let Some(name) = &named.name {
@@ -274,8 +288,11 @@ fn settings_text(repo: &Repo, settings: &Settings, which: Which) -> Result<Strin
         (false, Some(_)) => ", no nested virtualization (overridden)".into(),
         (false, None) => String::new(),
     };
+    let permissions = permissions_text(&spec, &|p| {
+        own(settings.permissions.iter().any(|mine| mine == p))
+    });
     Ok(format!(
-        "features [{}], memory {}{}{disks}{nested}, runner {}{}",
+        "features [{}], memory {}{}{disks}{nested}{permissions}, runner {}{}",
         features.join(", "),
         spec.memory,
         own(settings.memory.is_some()),
@@ -538,7 +555,7 @@ fn runner_text(repo: &Repo, which: Which) -> Result<String, String> {
 
 fn spec_text(spec: &Spec) -> String {
     format!(
-        "features [{}], memory {}{}{}",
+        "features [{}], memory {}{}{}{}",
         spec.features.join(", "),
         spec.memory,
         disks_text(spec, &|_| ""),
@@ -547,7 +564,20 @@ fn spec_text(spec: &Spec) -> String {
         } else {
             ""
         },
+        permissions_text(spec, &|_| ""),
     )
+}
+
+/// A spec's permissions, as configure says them, each with what `note` says of it; nothing if it
+/// gives none.
+fn permissions_text(spec: &Spec, note: &dyn Fn(&str) -> &'static str) -> String {
+    let each: Vec<String> = (spec.permissions.iter())
+        .map(|p| format!("{p}{}", note(p)))
+        .collect();
+    match each.as_slice() {
+        [] => String::new(),
+        _ => format!(", permissions [{}]", each.join(", ")),
+    }
 }
 
 /// A spec's disks, as configure says them: each `PATH:SIZE` and what `note` says of its path, its

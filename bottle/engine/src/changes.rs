@@ -2,7 +2,7 @@
 //! (Changes::to_spec), or to a thread's settings or its sidecar's (Changes::to_settings), and what it
 //! takes for a bottle to have them (Takes).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::repos::{DEFAULT_MEMORY, Settings, merge_features, name_of};
 use crate::specs::{ROOT, Spec};
@@ -39,6 +39,10 @@ pub struct Changes {
     pub disks: BTreeMap<String, String>,
     /// Disks to take away, by path. The root is always there, so it's its size that is.
     pub no_disks: Vec<String>,
+    /// Permissions to give.
+    pub permissions: Vec<String>,
+    /// Permissions to take away.
+    pub no_permissions: Vec<String>,
     pub memory: Set<String>,
     pub nested: Set<bool>,
     pub runner: Set<String>,
@@ -68,9 +72,13 @@ impl Changes {
         let disks = self.disks_over(&spec.disks, |path, had| {
             format!("there's no disk at {path} to take away (disks: {had})")
         })?;
+        let permissions = self.permissions_over(&spec.permissions, |name, had| {
+            format!("there's no permission {name} to take away (permissions: {had})")
+        })?;
         Ok(Spec {
             features,
             disks,
+            permissions,
             memory: (self.memory.over(&Some(spec.memory.clone())))
                 .unwrap_or_else(|| DEFAULT_MEMORY.into()),
             nested: self.nested.over(&Some(spec.nested)).unwrap_or(false),
@@ -96,6 +104,11 @@ impl Changes {
             memory: self.memory.over(&settings.memory),
             nested: self.nested.over(&settings.nested),
             runner: self.runner.over(&settings.runner),
+            permissions: self.permissions_over(&settings.permissions, |name, own| {
+                format!(
+                    "{whose} isn't given permission {name} (its own: {own}); one the repo gives can't be taken away"
+                )
+            })?,
         })
     }
 
@@ -136,6 +149,26 @@ impl Changes {
         changed.extend(self.disks.clone());
         Ok(changed)
     }
+
+    /// `permissions` without those to be taken away, and with those to be given, each once. Refused,
+    /// as `absent` says of its name and the names there are, if one isn't there.
+    fn permissions_over(
+        &self,
+        permissions: &[String],
+        absent: impl Fn(&str, &str) -> String,
+    ) -> Result<Vec<String>, String> {
+        for name in &self.no_permissions {
+            if !permissions.contains(name) {
+                let there: Vec<&str> = permissions.iter().map(String::as_str).collect();
+                return Err(absent(name, &listed(&there)));
+            }
+        }
+        let kept = permissions
+            .iter()
+            .filter(|p| !self.no_permissions.contains(p));
+        let changed: BTreeSet<String> = kept.chain(&self.permissions).cloned().collect();
+        Ok(changed.into_iter().collect())
+    }
 }
 
 /// `names`, as a refusal lists them.
@@ -151,7 +184,7 @@ fn listed(names: &[&str]) -> String {
 pub struct Takes {
     /// To be started again: its memory changed, or its nested virtualization.
     pub restart: bool,
-    /// To be made again: its features, disks, runner, or repos changed, or that it's there.
+    /// To be made again: its features, disks, permissions, runner, or repos changed, or that it's there.
     pub remake: bool,
 }
 
@@ -272,6 +305,38 @@ mod tests {
     }
 
     #[test]
+    fn permissions_are_given_and_taken_away() {
+        let given = Changes {
+            permissions: strings(&["message-any", "list-bottles"]),
+            ..Changes::default()
+        };
+        let both = strings(&["list-bottles", "message-any"]);
+        let with = given.to_spec(&spec()).unwrap();
+        assert_eq!(with.permissions, both);
+        assert_eq!(given.to_spec(&with).unwrap(), with);
+        let taken = Changes {
+            no_permissions: strings(&["message-any"]),
+            ..Changes::default()
+        };
+        assert_eq!(taken.to_spec(&with).unwrap().permissions, ["list-bottles"]);
+        assert_eq!(
+            taken.to_spec(&spec()).unwrap_err(),
+            "there's no permission message-any to take away (permissions: none)"
+        );
+        // A thread has the repo's and its own, and can lose only its own.
+        let own = given.to_settings(&Settings::default(), "thread t").unwrap();
+        assert_eq!(own.over(&with).permissions, both);
+        assert_eq!(own.over(&spec()).permissions, both);
+        assert_eq!(
+            taken
+                .to_settings(&Settings::default(), "thread t")
+                .unwrap_err(),
+            "thread t isn't given permission message-any (its own: none); one the repo gives can't be taken away"
+        );
+        assert_eq!(Takes::of(&Settings::default(), &own), Takes::REMAKE);
+    }
+
+    #[test]
     fn a_threads_settings_are_kept_given_or_the_repos_again() {
         let own = Settings {
             features: strings(&["jvm:version=21"]),
@@ -279,11 +344,13 @@ mod tests {
             runner: Some("box".into()),
             nested: Some(true),
             disks: disks(&[("/", "100G")]),
+            permissions: strings(&["message-any"]),
         };
         assert_eq!(Changes::default().to_settings(&own, "t").unwrap(), own);
         let without = Changes {
             no_features: strings(&["jvm"]),
             no_disks: strings(&["/"]),
+            no_permissions: strings(&["message-any"]),
             memory: Set::Unset,
             nested: Set::Unset,
             runner: Set::Unset,

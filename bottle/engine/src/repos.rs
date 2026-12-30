@@ -30,10 +30,6 @@ pub const REQUIRED_FEATURES: [(&str, &str); 1] =
 pub const DEFAULT_MEMORY: &str = "2G";
 /// Under bottle's home, the repos bottle owns (owned_path).
 const OWNED: &str = "repos";
-/// What a repo's spec can't say: a thread's bottle never has permissions, and bottle labels each
-/// with its thread itself.
-const NOT_IN_A_REPOS_SPEC: [&str; 2] = ["permissions", "labels"];
-
 /// Which of a thread's bottles something is of. What either has is said, kept and shown the same way:
 /// the repo's for its threads, over a new one's, and a thread's own over that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,18 +57,15 @@ impl Which {
 
 /// `spec`, if it's one that `which` of a repo's threads' bottles can be made from.
 pub fn check_repo_spec(spec: Spec, which: Which) -> Result<Spec, String> {
-    let given: Vec<&str> = NOT_IN_A_REPOS_SPEC
-        .into_iter()
-        .zip([spec.permissions.is_empty(), spec.labels.is_empty()])
-        .filter(|(_, empty)| !empty)
-        .map(|(key, _)| key)
-        .collect();
-    if !given.is_empty() {
-        return Err(format!(
-            "a repo's spec can't give {}: its threads' bottles never have permissions, and each one's labels \
-             are bottle's, saying which thread it is",
-            given.join(" or ")
-        ));
+    if !spec.labels.is_empty() {
+        return Err(
+            "a repo's spec can't give labels: each of its threads' bottles has bottle's, saying which \
+             thread it is"
+                .into(),
+        );
+    }
+    if !spec.permissions.is_empty() && which == Which::Sidecar {
+        return Err("a sidecar can't have permissions: it runs no session to use them".into());
     }
     use crate::specs::{GLOBAL_NOTES, NOTES, REPO_NOTES, WORKSPACE};
     let checkouts = [WORKSPACE, NOTES, REPO_NOTES, GLOBAL_NOTES];
@@ -135,8 +128,8 @@ pub const BROKER: &str = "broker";
 
 /// What a thread has that the repo's settings don't, or a sidecar has that a new one doesn't (its
 /// base): features it adds or changes the options of (by name: one can't be taken away), disks it
-/// adds or changes the size of (by path: the same, and its root's too), and its own memory, runner
-/// and nested virtualization. What it doesn't say, it has as its base has
+/// adds or changes the size of (by path: the same, and its root's too), permissions it adds (the
+/// same), and its own memory, runner and nested virtualization. What it doesn't say, it has as its base has
 /// it, as that is when a bottle's made.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "WrittenSettings")]
@@ -153,6 +146,8 @@ pub struct Settings {
     /// Its disks' sizes, by path, `/` its root's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub disks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
 }
 
 /// Settings as they're written: as Settings are, or as they were before disks were one thing, its
@@ -171,6 +166,8 @@ struct WrittenSettings {
     nested: Option<bool>,
     #[serde(default)]
     disks: BTreeMap<String, String>,
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 
 impl From<WrittenSettings> for Settings {
@@ -181,6 +178,7 @@ impl From<WrittenSettings> for Settings {
             runner: written.runner,
             nested: written.nested,
             disks: crate::specs::disks_of(written.disk, written.disks),
+            permissions: written.permissions,
         }
     }
 }
@@ -197,6 +195,9 @@ impl Settings {
             spec.nested = nested;
         }
         spec.disks.extend(self.disks.clone());
+        spec.permissions.extend(self.permissions.clone());
+        spec.permissions.sort();
+        spec.permissions.dedup();
         spec
     }
 
@@ -341,6 +342,7 @@ impl Repo {
                     nested: spec.nested.then_some(true),
                     runner: sidecar.runner.take(),
                     disks: spec.disks.clone(),
+                    permissions: Vec::new(),
                 };
                 Ok(spec)
             }),
@@ -1011,15 +1013,23 @@ mod tests {
             )
             .is_ok()
         );
+        // Permissions are for a thread's own bottle, and labels are bottle's to give.
+        let with = |key: &str, value: Value| {
+            let mut spec = json!({"features": ["tools"], "memory": "2G"});
+            spec[key] = value;
+            Spec::of(spec)
+        };
+        let permitted = with("permissions", json!(["message-any"]));
+        assert!(check_repo_spec(permitted.clone(), Which::Own).is_ok());
         assert!(
-            check_repo_spec(
-                Spec::of(
-                    json!({"features": ["tools"], "memory": "2G", "permissions": ["message-any"]})
-                ),
-                Which::Own
-            )
-            .unwrap_err()
-            .starts_with("a repo's spec can't give permissions:")
+            check_repo_spec(permitted, Which::Sidecar)
+                .unwrap_err()
+                .starts_with("a sidecar can't have permissions:")
+        );
+        assert!(
+            check_repo_spec(with("labels", json!({"thread": "t"})), Which::Own)
+                .unwrap_err()
+                .starts_with("a repo's spec can't give labels:")
         );
     }
 }

@@ -7,6 +7,10 @@
 //! recipient (the claude feature's channel), which queues it and waits until its session takes it, or
 //! says none did in time. The recipient has the sender's address with it, to answer by.
 //!
+//! A permission reaches only the bottles whose repos are at the sender's repo's directory or beneath
+//! it (reaches): a thread of ~/work's messages those of ~/work/app, and not those of ~/personal/app.
+//! An address reaches whoever it's from, wherever its repo is, so whoever is asked can answer.
+//!
 //! An address can also be bottle's own, SNAPSHOT's, issued with the event that asks the agent to get
 //! ready for a snapshot (threads/pause.rs). A message to it isn't delivered, but goes to whoever is
 //! listening for the bottle's answer. With no one, it's refused.
@@ -17,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -114,6 +119,9 @@ pub fn send(
             .iter()
             .any(|p| p == "message-any")
             .then(|| to.to_string())
+            .filter(|to| {
+                *to == sender.bottle || bound.bound(to).is_some_and(|there| reaches(sender, &there))
+            })
     };
     if addresses::is_one(to) && named.as_deref() == Some(addresses::SNAPSHOT) {
         if !bound.answer(&sender.bottle, text) {
@@ -225,6 +233,13 @@ pub fn sshd(
     exec_command(task, &there, &["sh", "-c", SSHD].map(String::from), "root").map_err(NoSsh::Failed)
 }
 
+/// Whether the permissions `bottle` has reach `there`: its repo is where `bottle`'s is, or beneath it.
+/// Where one's repo isn't known, it reaches none.
+fn reaches(bottle: &Bind, there: &Bind) -> bool {
+    let path = there.path.as_deref().unwrap_or(Path::new("/"));
+    (bottle.path.as_ref()).is_some_and(|from| path.starts_with(from))
+}
+
 /// A running bottle, as another that may list them sees it.
 #[derive(Debug, Serialize)]
 pub struct Peer {
@@ -233,7 +248,7 @@ pub struct Peer {
     pub repo: Option<String>,
 }
 
-/// The other running bottles, for one with the list-bottles permission; None without it.
+/// The other running bottles it reaches, for one with the list-bottles permission; None without it.
 pub fn others(bound: &dyn Bound, bottle: &Bind) -> Option<Vec<Peer>> {
     if !bottle.permissions.iter().any(|p| p == "list-bottles") {
         return None;
@@ -241,7 +256,7 @@ pub fn others(bound: &dyn Bound, bottle: &Bind) -> Option<Vec<Peer>> {
     let others = bound
         .all()
         .into_iter()
-        .filter(|b| b.bottle != bottle.bottle);
+        .filter(|b| b.bottle != bottle.bottle && reaches(bottle, b));
     let peers = others.map(|b| Peer {
         labels: b.labels.clone(),
         name: b.bottle.clone(),
@@ -287,6 +302,7 @@ mod tests {
             permissions: Vec::new(),
             labels: Default::default(),
             repo: None,
+            path: Some("/src/app".into()),
             ssh: Vec::new(),
         }
     }
@@ -337,6 +353,44 @@ mod tests {
         assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
         let refused = send(&unwatched(), &these, &foo, "app-foo", "hello").unwrap_err();
         assert!(matches!(refused, Undelivered::ToItself), "{refused}");
+    }
+
+    #[test]
+    fn permissions_reach_the_repos_at_and_beneath_its_own() {
+        let _home = crate::tempdir::isolated();
+        let at = |name: &str, path: Option<&str>| Bind {
+            path: path.map(Into::into),
+            permissions: vec!["list-bottles".into(), "message-any".into()],
+            ..bottle(name)
+        };
+        let all = [
+            at("home", Some("/home/me")),
+            at("work", Some("/home/me/work")),
+            at("work-too", Some("/home/me/work")),
+            at("app", Some("/home/me/work/app")),
+            at("workshop", Some("/home/me/workshop")),
+            at("personal", Some("/home/me/personal/app")),
+            at("unknown", None),
+        ];
+        let these = These(all.iter().cloned().map(Arc::new).collect());
+        let listed = |from: &Bind| -> Vec<String> {
+            let peers = others(&these, from).unwrap();
+            peers.into_iter().map(|p| p.name).collect()
+        };
+        assert_eq!(
+            listed(&all[0]),
+            ["work", "work-too", "app", "workshop", "personal"]
+        );
+        assert_eq!(listed(&all[1]), ["work-too", "app"]);
+        assert!(listed(&all[3]).is_empty());
+        // Not known where it is, it reaches none; the broker, at /, reaches it too.
+        assert!(listed(&all[6]).is_empty());
+        assert_eq!(listed(&at("broker", Some("/"))).len(), all.len());
+        // One out of reach is as one that isn't there.
+        for to in ["personal", "home", "workshop", "unknown", "gone"] {
+            let refused = send(&unwatched(), &these, &all[1], to, "hello").unwrap_err();
+            assert!(matches!(refused, Undelivered::NoneReached(_)), "{refused}");
+        }
     }
 
     #[test]

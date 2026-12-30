@@ -740,30 +740,72 @@ fn a_threads_context_says_what_a_pause_keeps() {
 }
 
 #[test]
-fn a_repos_spec_cant_give_permissions_or_labels() {
+fn a_repos_spec_cant_give_labels() {
     let f = Bottle::new();
-    for (key, value) in [
-        ("permissions", json!(["message-any"])),
-        ("labels", json!({"thread": "other"})),
-    ] {
-        let mut spec = json!({"features": ["tools"], "memory": "2G"});
-        spec[key] = value;
-        f.save_spec(&spec);
-        let thread = format!("t-{key}");
-        for args in [
-            &["new", thread.as_str()][..],
-            &["configure", "--memory", "4G"],
-        ] {
-            let out = f.bottle(args);
-            assert_ne!(out.code, 0, "{args:?}");
-            assert!(
-                out.stderr.contains(&format!("can't give {key}")),
-                "{args:?}: {}",
-                out.stderr
-            );
-        }
+    f.save_spec(&json!({"features": ["tools"], "memory": "2G", "labels": {"thread": "other"}}));
+    for args in [&["new", "t"][..], &["configure", "--memory", "4G"]] {
+        let out = f.bottle(args);
+        assert_ne!(out.code, 0, "{args:?}");
+        assert!(
+            out.stderr.contains("can't give labels"),
+            "{args:?}: {}",
+            out.stderr
+        );
     }
     assert_eq!(f.cli()["machines"], json!({}));
+}
+
+#[test]
+fn permissions_are_the_repos_and_a_threads_own_from_its_next_bottle() {
+    let f = started();
+    let permissions = |thread: &str| f.record(thread)["spec"].get("permissions").cloned();
+    // Its own, which the bottle it has doesn't get.
+    let said = f.ok(&["configure", "fix-it", "--permission", "message-any"]);
+    assert!(
+        said.contains("permissions [message-any (overridden)]"),
+        "{said}"
+    );
+    assert!(
+        said.contains("It comes with the thread's next bottle"),
+        "{said}"
+    );
+    assert_eq!(permissions("fix-it"), None);
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["start", "fix-it"]);
+    assert_eq!(permissions("fix-it"), Some(json!(["message-any"])));
+    // The repo's, for every thread, beside its own.
+    let said = f.ok(&["configure", "--permission", "list-bottles"]);
+    assert!(said.contains("permissions [list-bottles]"), "{said}");
+    f.ok(&["new", "other"]);
+    assert_eq!(permissions("other"), Some(json!(["list-bottles"])));
+    let said = f.ok(&["configure", "fix-it"]);
+    assert!(
+        said.contains("permissions [list-bottles, message-any (overridden)]"),
+        "{said}"
+    );
+    // Taken away: a thread's own only from it.
+    let out = f.bottle(&["configure", "fix-it", "--no-permission", "list-bottles"]);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr
+            .contains("one the repo gives can't be taken away"),
+        "{}",
+        out.stderr
+    );
+    f.ok(&["configure", "fix-it", "--no-permission", "message-any"]);
+    f.ok(&["configure", "--no-permission", "list-bottles"]);
+    f.ok(&["pause", "fix-it"]);
+    f.ok(&["start", "fix-it"]);
+    assert_eq!(permissions("fix-it"), None);
+    // One there isn't, and a sidecar's, are refused.
+    let out = f.bottle(&["configure", "--permission", "root"]);
+    assert!(
+        out.stderr.contains("unknown permission root"),
+        "{}",
+        out.stderr
+    );
+    let out = f.bottle(&["sidecar", "configure", "--permission", "message-any"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
 }
 
 #[test]

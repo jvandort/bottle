@@ -83,6 +83,10 @@ pub struct Bind {
     pub labels: BTreeMap<String, String>,
     #[serde(default)]
     pub repo: Option<String>,
+    /// Where its thread's repo is on this machine: its permissions reach the bottles whose repos are
+    /// there or beneath it (peers.rs). Unsaid, they reach none.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
     #[serde(default)]
     pub ssh: Vec<Grant>,
 }

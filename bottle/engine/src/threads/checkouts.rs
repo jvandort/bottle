@@ -362,10 +362,8 @@ impl Checkout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::specs::Spec;
     use crate::threads::Settings;
     use crate::threads::record::WorkRepo;
-    use serde_json::json;
 
     /// A repo that's there, for a thread to work in, and the thread with it at /workspace2/tool.
     fn with_tool(tag: &str) -> (PathBuf, Thread) {
@@ -419,57 +417,6 @@ mod tests {
         );
         assert_eq!(archive_at(&all, "/repo-notes"), Some("repo-notes.tar.gz"));
         assert_eq!(archive_at(&all, "/elsewhere"), None);
-    }
-
-    /// Word for word, as advice.rs's other fixture is.
-    #[test]
-    fn a_threads_agent_is_told_of_its_checkouts_as_it_was() {
-        let spec = Spec::of(json!({"features": ["tools", "jvm:version=21"], "memory": "8G"}));
-        let sidecar = advice::sidecar("box", &spec, "/workspace");
-        let repo = Repo::new("project", "/src/project");
-        let says = |thread: &Thread| {
-            let told = told(&checkouts(&repo, thread));
-            advice::advice(&thread.name, &repo.name, &told, &sidecar)
-        };
-        let was = include_str!("../../tests/fixtures/advice.txt");
-        assert_eq!(says(&thread(false)), was);
-        // Another repo is a row more, one more that a snapshot keeps, and a section of its own.
-        let two = Thread {
-            repos: vec![WorkRepo {
-                path: "/workspace2/tool".into(),
-                notes: "/repo-notes2/tool".into(),
-                repo: "/src/tool".into(),
-            }],
-            ..thread(false)
-        };
-        let row = "| `/workspace` | the work | `genie/<feature>` branches |\n";
-        let notes =
-            "| `/repo-notes` | notes for every agent in `project` | `genie/<feature>` branches |\n";
-        let with = was
-            .replace(
-                row,
-                &format!(
-                    "{row}| `/workspace2/tool` | more of the work, in another repo | `genie/<feature>` branches |\n"
-                ),
-            )
-            .replace(
-                notes,
-                &format!(
-                    "{notes}| `/repo-notes2/tool` | notes for every agent in `tool` | `genie/<feature>` branches |\n"
-                ),
-            )
-            .replace(
-                "(`/workspace`, `/notes`, `/repo-notes`",
-                "(`/workspace`, `/workspace2/tool`, `/notes`, `/repo-notes`, `/repo-notes2/tool`",
-            );
-        let said = says(&two);
-        let from = said.find("\n## Your other repos\n").unwrap();
-        let to = said.find("\n## Your notes\n").unwrap();
-        assert_eq!(said[..from].to_string() + &said[to..], with);
-        assert_eq!(
-            said[from..to].replace(&repo.key(), "project-1234"),
-            include_str!("../../tests/fixtures/advice-others.txt")
-        );
     }
 
     #[test]

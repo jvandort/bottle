@@ -569,9 +569,9 @@ it goes, so the vault Obsidian opens is always its latest. Hand it a branch
 the way you would any thread's notes: push it to `bottle` from the vault.
 
 Its bottle, `broker`, is made bottle's way, not from a repo's spec: `claude` and
-`tools`, 2G, and two permissions no thread has: `list-bottles`, to see the
+`tools`, 2G, and two permissions: `list-bottles`, to see the
 running threads, and `message-any`, to send them messages. Threads can only
-answer it. It can't start, stop or pause anything: a paused thread is out of
+answer it, unless you give them permissions too (see Bottles). It can't start, stop or pause anything: a paused thread is out of
 its reach until you resume it.
 
 ## Credentials
@@ -835,8 +835,13 @@ its name rather than only answer one; and `list-bottles`, to list the other
 running bottles, each one's name, repo and `labels` (which a spec can give,
 `{"labels": {"thread": "fix-it"}}`; bottle's say which thread a bottle is for).
 bottle serve checks the bottle's spec, never the bottle; the bottle sees its
-permissions as `BOTTLE_PERMISSIONS`, so its tools know what to offer. Bottle
-never gives a thread's bottle permissions.
+permissions as `BOTTLE_PERMISSIONS`, so its tools know what to offer. A thread's
+bottle has them only if you give them to it, or to its repo, with `bottle
+configure --permission`. They reach only the threads of repos at its own repo's
+directory or beneath it: a thread of `~/work` reaches those of `~/work/app`, and not
+those of `~/personal/app`. Whoever is asked can answer, wherever its repo is. An
+agent acts on a message as it would on you, so give `message-any` only to a thread you'd
+trust with every thread it reaches. Taken away, a permission is gone with the thread's next bottle.
 
 Each of its repos is checked out at a path of its own, any absolute path
 (bottle's: the thread's repo at `/workspace/<repo>`, its notes at `/notes`). Its objects are mounted read-only, so nothing is
@@ -954,6 +959,7 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | `bottle rename THREAD NEW` | Rename a paused thread: its record, lane and remote (its branches keep their names) |
 | `bottle delete [THREAD] [--yes]` | Delete a thread: its bottle, its lane, its remote, and its notes |
 | `bottle configure [THREAD] [--feature F] [--no-feature F] [--memory M \| --no-memory] [--disk PATH:SIZE] [--no-disk PATH] [--runner R \| --no-runner] [--nested-virtualization[=false] \| --no-nested-virtualization]` | The repo's spec and runner, or a thread's: features, memory and disks, where it runs, and whether it can run VMs; shown without options |
+| `bottle configure [THREAD] [--permission P] [--no-permission P]` | Whether its agent can list and message the threads of repos beneath its own (see Bottles) |
 | `bottle configure [THREAD] [--git PATH]`, `bottle configure --no-git NAME` | The other repos its threads, or one thread, work in too (see Threads) |
 | `bottle sidecar configure [THREAD]` | What the repo's threads' sidecars have, or a thread's own (see Sidecars) |
 | `bottle sidecar add` / `remove` / `shell` / `exec` / `cp` | A thread's sidecar: `shell`, `exec` and `cp` as for its bottle |
@@ -1025,9 +1031,9 @@ gives its threads a disk, or its root's size with `/` (see Disks), `--no-disk PA
 takes one away, and `--runner` sets where its threads' bottles are made (see Runners;
 `--no-runner`: this machine again). Bottle checks the spec
 before bottle saves it: that it's valid, while whether its memory fits is
-checked against the runner each bottle is made on. A repo's spec can't give `permissions`
-or `labels`: bottle labels each thread's bottle with its thread itself, and never
-gives it permissions. Every repo's spec has `tools`, which has the shpool
+checked against the runner each bottle is made on. `--permission` gives them
+`message-any` or `list-bottles` (see Bottles), and `--no-permission` takes it away. A repo's spec can't give
+`labels`: bottle labels each thread's bottle with its thread itself. Every repo's spec has `tools`, which has the shpool
 every thread's sessions run in: it can't be taken away, and a spec saved
 without it gets it. `--git` and `--no-git` are for the other repos its threads
 work in (see Threads). A repo with no spec gets just that, and 2G of memory; add

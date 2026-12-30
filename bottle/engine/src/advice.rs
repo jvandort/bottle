@@ -347,35 +347,15 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    /// As bottle says it, word for word: tests/fixtures/advice*.txt are what an agent is told,
-    /// kept as files, so a change to the wording shows in review. A thread's is checked with its
-    /// checkouts (threads/checkouts.rs).
-    #[test]
-    fn as_it_was() {
-        let notes = Told {
-            path: "/notes".into(),
-            what: "your personal notes".into(),
-            push: MAIN,
-            remote: None,
-            notes: None,
-        };
-        let spec = Spec::of(json!({"features": [], "memory": "2G"}));
-        assert_eq!(
-            sidecar_itself("fix-it", "project")
-                + &durable(&[notes])
-                + &sidecar("box", &spec, "/workspace"),
-            include_str!("../tests/fixtures/advice-sidecar.txt")
-        );
-    }
-
     #[test]
     fn a_bottle_is_told_of_its_disks() {
         let spec = |disks: Value| Spec::of(json!({"features": [], "memory": "2G", "disks": disks}));
         assert_eq!(disks(&spec(json!({}))), "");
-        assert_eq!(
-            disks(&spec(json!({"/data": "100G", "/cache": "5G"}))),
-            include_str!("../tests/fixtures/advice-disks.txt")
-        );
         assert!(disks(&spec(json!({"/data": "1G"}))).contains("\n`/data` is a disk"));
+        let two = disks(&spec(json!({"/data": "100G", "/cache": "5G"})));
+        assert!(
+            two.contains("\n`/cache` and `/data` are each a disk"),
+            "{two}"
+        );
     }
 }

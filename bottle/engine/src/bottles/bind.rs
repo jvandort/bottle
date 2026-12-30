@@ -42,6 +42,11 @@ fn binding(bottle: &Bottle) -> Bind {
                 .to_string_lossy()
                 .into_owned()
         }),
+        // The broker's isn't a repo of yours, and reaches them all.
+        path: match bottle.name.as_str() {
+            repos::BROKER => Some("/".into()),
+            _ => bottle.mounts.first().map(|m| PathBuf::from(&m.repo)),
+        },
         ssh: bottle
             .ssh
             .iter()

@@ -208,7 +208,7 @@ pub fn header(
 /// A ready bottle's record, as bottle writes one, its machine its name: what bottle serve makes of it
 /// is as `extra` says, which takes what bottle serve is told of a bottle (control::Bind). A repo's
 /// git_dir is the repo it's mounted from, as its mount's is, and `repo` is the name of the first
-/// one's, or of a repo that's gone.
+/// one's, or of a repo that's gone, which `path` says the path of instead.
 pub fn record(bottle: &str, extra: Value) -> Value {
     let field = |k: &str, default: Value| extra.get(k).cloned().unwrap_or(default);
     let mut mounts: Vec<Value> = field("repos", json!([]))
@@ -231,15 +231,15 @@ pub fn record(bottle: &str, extra: Value) -> Value {
                    "remotes": remotes, "at": at})
         })
         .collect();
-    if let Some(repo) = extra.get("repo").and_then(Value::as_str) {
+    let gone = extra.get("repo").and_then(Value::as_str);
+    let gone = gone.map(|repo| format!("/gone/{repo}"));
+    if let Some(repo) = extra["path"].as_str().map(String::from).or(gone) {
         assert!(
             mounts.is_empty(),
             "a bottle with repos is named after its first"
         );
-        mounts.push(
-            json!({"path": "/w", "repo": format!("/gone/{repo}"), "branch": null,
-                           "commit": "", "remotes": [], "at": "w"}),
-        );
+        mounts.push(json!({"path": "/w", "repo": repo, "branch": null,
+                           "commit": "", "remotes": [], "at": "w"}));
     }
     json!({"name": bottle, "id": field("id", json!("1")), "image": "base", "created": 0.0,
            "status": field("status", json!("ready")), "features": field("features", json!([])),

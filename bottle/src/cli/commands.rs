@@ -353,7 +353,7 @@ pub(super) fn command() -> Command {
                     "The repo's spec and runner, or, given a thread, the thread's: shown without options, changed \
                      with them. Bottle checks a spec before it's saved. A thread has the repo's, but for what it's \
                      given of its own: features it adds or gives other options (it can't take away one the repo \
-                     gives), and its memory, disk, runner and nested virtualization, each shown as overridden. \
+                     gives), permissions it adds, and its memory, disk, runner and nested virtualization, each shown as overridden. \
                      Each --no-... takes its override away, and it has the repo's again. A thread's memory and nested virtualization change as it's stopped and started, and anything else in its next bottle; one already running keeps what \
                      it has, and one on a runner is paused to move.",
                 )
@@ -369,6 +369,13 @@ pub(super) fn command() -> Command {
                 .arg(Arg::new("no-git").long("no-git").value_name("NAME").action(ArgAction::Append).help(
                     "take another repo away by its name; threads that have it \
                      keep it, so it can't be taken from a thread (the repo only; repeatable)",
+                ))
+                .arg(Arg::new("permission").long("permission").value_name("PERMISSION").action(ArgAction::Append).help(
+                    "let the agent do more: list-bottles, to list the running threads, and message-any, to send \
+                     them messages, both only of repos at this one's directory or beneath it (repeatable)",
+                ))
+                .arg(Arg::new("no-permission").long("no-permission").value_name("PERMISSION").action(ArgAction::Append).help(
+                    "take a permission away; a thread's own only, as one the repo gives can't be (repeatable)",
                 )),
             "the runner bottles are made on (`bottle runner ls` lists them; `local`: this machine; default: the \
              repo's, else this machine)",

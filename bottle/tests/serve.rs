@@ -162,7 +162,7 @@ fn its_services_answer_a_bottle_each_on_its_socket_and_it_stops_with_its_last() 
     // The bottles: with list-bottles, the others running.
     serve.bind(record(
         "b2",
-        json!({"permissions": ["list-bottles"], "repo": "r", "labels": {"thread": "t"}}),
+        json!({"permissions": ["list-bottles"], "path": "/", "labels": {"thread": "t"}}),
     ));
     let list = b"GET / HTTP/1.1\r\n\r\n";
     let answer =
@@ -200,7 +200,7 @@ fn it_answers_what_the_records_say_as_each_sync_finds_them() {
         "y",
         &[],
         json!([
-            record("obs", json!({"permissions": ["list-bottles"]})),
+            record("obs", json!({"permissions": ["list-bottles"], "path": "/"})),
             record("b", json!({"status": "creating"}))
         ]),
     );
@@ -486,7 +486,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     for thread in ["foo", "bar"] {
         serve.bind(record(
             &format!("app-{thread}"),
-            json!({"repo": "app", "labels": {"thread": thread}}),
+            json!({"path": "/src/app", "labels": {"thread": thread}}),
         ));
     }
     let send = |from: &str, to: &str, text: &str| -> String {
@@ -577,22 +577,30 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     );
 
     // The other bottles running, by name, repo and labels, without a host's paths.
-    let list = String::from_utf8_lossy(&serve.flow(
-        "bottles",
-        [192, 0, 2, 1],
-        80,
-        None,
-        false,
-        "broker",
-        b"GET / HTTP/1.1\r\n\r\n",
-    ))
-    .into_owned();
-    let body: Value = serde_json::from_str(list.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert_eq!(
-        body,
-        json!([{"name": "app-bar", "repo": "app", "labels": {"thread": "bar"}},
-               {"name": "app-foo", "repo": "app", "labels": {"thread": "foo"}}])
-    );
+    let listed = |to: &str| -> Value {
+        let list = String::from_utf8_lossy(&serve.flow(
+            "bottles",
+            [192, 0, 2, 1],
+            80,
+            None,
+            false,
+            to,
+            b"GET / HTTP/1.1\r\n\r\n",
+        ))
+        .into_owned();
+        serde_json::from_str(list.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    };
+    let apps = json!([{"name": "app-bar", "repo": "app", "labels": {"thread": "bar"}},
+                      {"name": "app-foo", "repo": "app", "labels": {"thread": "foo"}}]);
+    assert_eq!(listed("broker"), apps);
+
+    // One of a repo's reaches those of the repos beneath it, and no others.
+    let both = json!(["list-bottles", "message-any"]);
+    serve.bind(record("src", json!({"permissions": both, "path": "/src"})));
+    serve.bind(record("far", json!({"path": "/other/app"})));
+    assert_eq!(listed("src"), apps);
+    let answer = send("src", "far", "hi");
+    assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
 
     // Any bottle's agent says it's at work, whatever it sends: the time of it, kept.
     let said = String::from_utf8_lossy(&serve.flow(

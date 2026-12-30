@@ -164,6 +164,7 @@ mod tests {
             text.contains("## Permissions")
                 && text.contains(specs::PERMISSIONS[1].1)
                 && !text.contains(specs::PERMISSIONS[0].1)
+                && text.contains("In your reach are")
         );
         let detached = Bottle {
             mounts: vec![Mount::new(

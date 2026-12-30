@@ -11,8 +11,9 @@
 //! - **Its bottle is `broker`**, and there's one. A thread's bottle is `<repo key>-<thread>`, so
 //!   nothing collides with it.
 //! - **Its spec is bottle's, not a repo's**: Claude, the tools, 2G, and the two permissions a broker
-//!   needs (see specs.rs), list-bottles and message-any. No repo's threads can have them
-//!   (repos::check_repo_spec); none lets it start, stop or make anything.
+//!   needs (see specs.rs), list-bottles and message-any, which reach every bottle, where a thread
+//!   given them reaches those of repos beneath its own (peers.rs); none lets it start, stop or make
+//!   anything.
 //! - **Its context** (CONTEXT) says what it's for and how it keeps its notes.
 
 use std::path::PathBuf;

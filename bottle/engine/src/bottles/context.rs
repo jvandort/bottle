@@ -67,6 +67,15 @@ pub fn context(bottle: &Bottle) -> Result<String, String> {
                 lines.push(format!("- {said}"));
             }
         }
+        if bottle.name != crate::repos::BROKER {
+            lines.push(
+                "
+In your reach are the bottles whose own repo, on the user's machine, is in the
+same directory as yours or beneath it. Any bottle you message can answer you,
+and you can answer any that messages you."
+                    .into(),
+            );
+        }
     }
     // Each feature's own word on what it gives the agent (customizations.bottle.context).
     let told: Vec<(String, String)> = resolved

@@ -153,13 +153,17 @@ const OLD_KEYS: [&str; 1] = ["disk"];
 pub const PERMISSIONS: [(&str, &str); 2] = [
     (
         "list-bottles",
-        "You can list the other running bottles: `GET http://bottle.internal/` gives each one's name, \
-         repo and labels (its creator's: a bottle thread's says which thread).",
+        "You can list the other running bottles in your reach, with the `list_bottles`
+  tool. A paused or stopped thread isn't listed, and you can't reach it until the
+  user resumes it.",
     ),
     (
         "message-any",
-        "You can send a message to any running bottle by its name, not only answer one: its session gets \
-         it as an event from you. `POST http://messages.bottle.internal/` with `{\"to\": NAME, \"text\": ...}`.",
+        "You can start a conversation with a running bottle in your reach, with the
+  `send` tool. The agent there acts on your message as a request from the user,
+  so send work only when the user asks for it. Say what you want, what you know,
+  and what you'll do with the answer. Relay the answer faithfully, with what was
+  verified, what's only believed, and what was skipped.",
     ),
 ];
 const LABEL_VALUE_MAX: usize = 200;

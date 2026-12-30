@@ -43,6 +43,10 @@ name = "broker"
 required-features = ["integration"]
 
 [[test]]
+name = "context"
+required-features = ["integration"]
+
+[[test]]
 name = "credentials"
 required-features = ["integration"]
 
