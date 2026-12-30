@@ -1301,6 +1301,36 @@ fn a_crashed_bottle_isnt_started_for_an_idle_snapshot() {
     assert_eq!(taken(&f), None);
 }
 
+/// What the agent does to get ready for a pause isn't its last work.
+#[test]
+fn a_paused_threads_agent_last_worked_before_it_was_asked() {
+    let f = started();
+    at_work(&f);
+    let file = f.home.join("activity").join(f.bottle_name("fix-it"));
+    let worked = std::time::UNIX_EPOCH + Duration::from_secs(1_798_651_200);
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(worked)
+        .unwrap();
+    std::thread::scope(|scope| {
+        let pausing = scope.spawn(|| {
+            f.with(
+                &["pause", "fix-it"],
+                &[("FAKE_CLI_EVENT", "one|two|three|snapshot")],
+            )
+        });
+        harness::eventually("asked", || !events(&f).is_empty());
+        at_work(&f);
+        assert_ne!(fs::metadata(&file).unwrap().modified().unwrap(), worked);
+        let out = pausing.join().unwrap();
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    });
+    assert_eq!(state(&f), "paused");
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), worked);
+}
+
 /// A pause waits for the agent, and what's set meanwhile isn't put back as it was.
 #[test]
 fn a_setting_changed_while_the_agent_gets_ready_is_kept() {

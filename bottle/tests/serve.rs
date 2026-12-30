@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -588,6 +589,14 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     harness::write_zone(&home, "app", "/src/app", &app);
     harness::write_zone(&home, "nothing", "/src/nothing", &[]);
     harness::write_zone(&home, "far", "/other/app", &[("far", "far")]);
+    // When an agent last worked, running or not. One that never has comes last.
+    fs::create_dir_all(home.join("activity")).unwrap();
+    for (bottle, seconds) in [("src", 0), ("app-foo", 60), ("app-old", 120)] {
+        fs::File::create(home.join("activity").join(bottle))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
     serve.bind(record(
         "src",
         // Its zone is what counts, not its first mount, which is its notes if that's no repo.
@@ -615,15 +624,14 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         }
         json!({"zone": "src", "threads": [desk], "zones": [{"zone": "app", "threads": [
             {"thread": "old", "active": "1970-01-01T00:02Z"},
-            {"thread": "bar", "active": "1970-01-01T00:01Z", "bottle": "app-bar"},
-            {"thread": "foo", "active": "1970-01-01T00:00Z", "bottle": "app-foo"},
+            {"thread": "foo", "active": "1970-01-01T00:01Z", "bottle": "app-foo"},
+            {"thread": "bar", "bottle": "app-bar"},
         ]}]})
     };
     assert_eq!(listed("src"), src(true));
     let all = listed("broker");
     assert_eq!(all["threads"][0]["you"], json!(true));
-    let far = json!({"zone": "far", "threads": [
-        {"thread": "far", "active": "1970-01-01T00:00Z", "bottle": "far"}]});
+    let far = json!({"zone": "far", "threads": [{"thread": "far", "bottle": "far"}]});
     assert_eq!(all["zones"], json!([far, src(false)]));
     let answer = send("src", "far", "hi");
     assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
@@ -640,7 +648,8 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     ))
     .into_owned();
     assert!(said.starts_with("HTTP/1.1 204"), "{said}");
-    assert!(serve.dir.join("home/activity/app-foo").exists());
+    let worked = fs::metadata(serve.dir.join("home/activity/app-foo")).unwrap();
+    assert!(worked.modified().unwrap().elapsed().unwrap() < Duration::from_secs(60));
     assert!(!serve.dir.join("home/activity/app-bar").exists());
 
     // Someone typing: answered alike, but counted only while a snapshot is due. app-bar's agent

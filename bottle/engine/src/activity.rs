@@ -67,6 +67,19 @@ pub fn typing(bottle: &str, taken: Option<SystemTime>) -> io::Result<bool> {
 
 /// `bottle`'s agent is at work, now.
 pub fn record(bottle: &str) -> io::Result<()> {
+    write(bottle, SystemTime::now())
+}
+
+/// `bottle`'s agent last worked at `last`, or never: what it's done since doesn't count, as it was
+/// getting ready for a pause.
+pub fn restore(bottle: &str, last: Option<SystemTime>) -> io::Result<()> {
+    match last {
+        Some(last) => write(bottle, last),
+        None => forget(bottle),
+    }
+}
+
+fn write(bottle: &str, when: SystemTime) -> io::Result<()> {
     let path = path(bottle);
     fs::create_dir_all(path.parent().unwrap())?;
     let file = fs::OpenOptions::new()
@@ -74,7 +87,7 @@ pub fn record(bottle: &str) -> io::Result<()> {
         .truncate(false)
         .write(true)
         .open(&path)?;
-    file.set_modified(SystemTime::now())
+    file.set_modified(when)
 }
 
 /// `bottle` has no agent's events yet: a new thread's, or none.

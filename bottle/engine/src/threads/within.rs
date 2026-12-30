@@ -2,18 +2,19 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde::Serialize;
 use time::OffsetDateTime;
 
+use crate::activity;
 use crate::bottles::{self, Bottle};
 use crate::zones::{self, Which, Zone};
 
-use super::state::last_used;
 use super::{Thread, all};
 
-/// A zone, its threads, most recently active first, and the zones in it, each in the nearest one
-/// around it.
+/// A zone, its threads, most recently active first, those never active last, and the zones in it,
+/// each in the nearest one around it.
 #[derive(Debug, Serialize)]
 pub struct Within {
     /// What it's called (Zone::called).
@@ -31,8 +32,10 @@ pub struct Told {
     /// Whether it's the one that asks.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub you: bool,
-    /// When it was last used, to the minute, in UTC.
-    pub active: String,
+    /// When its agent last worked (activity::last), to the minute, in UTC, whether or not it's running;
+    /// None if it never has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
     /// Its bottle's name, which a message goes to, if that's running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bottle: Option<String>,
@@ -80,40 +83,46 @@ impl Asked<'_> {
                 zones.push(found);
             }
         }
-        let mut threads: Vec<(f64, Told)> = all(zone)?
-            .iter()
-            .map(|t| self.thread(zone, t))
-            .collect::<Result<_, _>>()?;
-        threads.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        let mut threads: Vec<(Option<SystemTime>, Thread)> = all(zone)?
+            .into_iter()
+            .map(|t| (activity::last(&t.bottle), t))
+            .collect();
+        threads.sort_by(|(a, s), (b, t)| b.cmp(a).then(t.created.total_cmp(&s.created)));
         Ok(Within {
             zone: zone.called(self.known),
-            threads: threads.into_iter().map(|(_, told)| told).collect(),
+            threads: threads
+                .iter()
+                .map(|(active, t)| self.thread(zone, t, *active))
+                .collect::<Result<_, _>>()?,
             zones,
         })
     }
 
-    /// The thread, and when it was last used.
-    fn thread(&self, zone: &Zone, thread: &Thread) -> Result<(f64, Told), String> {
+    /// The thread, its agent last at work at `active`.
+    fn thread(
+        &self,
+        zone: &Zone,
+        thread: &Thread,
+        active: Option<SystemTime>,
+    ) -> Result<Told, String> {
         let bottle = self.bottles.get(&thread.bottle);
-        let active = last_used(zone, thread, bottle);
-        let told = Told {
+        Ok(Told {
             thread: thread.name.clone(),
             you: thread.bottle == self.you,
-            active: minute(active),
+            active: active.map(minute),
             bottle: (self.running)(&thread.bottle).then(|| thread.bottle.clone()),
             // Those it has, or its next bottle would.
             permissions: match bottle {
                 Some(bottle) => bottle.spec.permissions.clone(),
                 None => thread.settings.spec(zone, Which::Own)?.permissions,
             },
-        };
-        Ok((active, told))
+        })
     }
 }
 
-/// `when`, in seconds, as 2026-12-30T17:20Z.
-fn minute(when: f64) -> String {
-    let at = OffsetDateTime::from_unix_timestamp(when as i64).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+/// `when`, as 2026-12-30T17:20Z.
+fn minute(when: SystemTime) -> String {
+    let at = OffsetDateTime::from(when);
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}Z",
         at.year(),
@@ -126,9 +135,12 @@ fn minute(when: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
     #[test]
     fn a_time_is_told_to_the_minute() {
-        assert_eq!(super::minute(1_798_651_259.9), "2026-12-30T17:20Z");
-        assert_eq!(super::minute(0.0), "1970-01-01T00:00Z");
+        let minute = |s| super::minute(UNIX_EPOCH + Duration::from_secs_f64(s));
+        assert_eq!(minute(1_798_651_259.9), "2026-12-30T17:20Z");
+        assert_eq!(minute(0.0), "1970-01-01T00:00Z");
     }
 }

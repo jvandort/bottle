@@ -42,9 +42,11 @@ changed=$(git status --porcelain) && [ -z \"$changed\" ] || printf '(uncommitted
 /// (interrupt); unless it's done nothing since its last snapshot (activity::quiet_since), when it
 /// was ready, and is still. The sessions are stopped then, and waited for, so Claude has written its
 /// conversation out. Nothing is deleted until both archives are in the thread's slot and read back
-/// whole; if anything fails before that, the bottle is left as it is.
+/// whole; if anything fails before that, the bottle is left as it is. What the agent did to get ready
+/// doesn't count as its last work (activity::restore).
 pub fn pause(engine: &Engine, zone: &Zone, thread: &Thread, ask: bool) -> Result<(), String> {
     ready(engine, zone, thread)?;
+    let worked = crate::activity::last(&thread.bottle);
     let quiet = super::snapshot_taken(zone, thread).is_some_and(|t| {
         crate::activity::quiet_since(&thread.bottle, UNIX_EPOCH + Duration::from_secs_f64(t))
     });
@@ -67,6 +69,8 @@ pub fn pause(engine: &Engine, zone: &Zone, thread: &Thread, ask: bool) -> Result
     let undoing = engine.undoing();
     undoing.delete(&thread.bottle)?;
     delete_sidecar(&undoing, thread)?;
+    crate::activity::restore(&thread.bottle, worked)
+        .map_err(|e| format!("{}: {e}", thread.bottle))?;
     crate::log::log!("threads", "{}: paused", thread.name);
     Ok(())
 }
