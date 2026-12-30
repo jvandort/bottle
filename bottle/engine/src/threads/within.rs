@@ -13,7 +13,7 @@ use crate::zones::{self, Which, Zone};
 
 use super::{Thread, all};
 
-/// A zone, its threads, most recently active first, those never active last, and the zones in it,
+/// A zone, its threads, most recently active first, those with no record of it last, and the zones in it,
 /// each in the nearest one around it.
 #[derive(Debug, Serialize)]
 pub struct Within {
@@ -33,7 +33,7 @@ pub struct Told {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub you: bool,
     /// When its agent last worked (activity::last), to the minute, in UTC, whether or not it's running;
-    /// None if it never has.
+    /// None if there's no record of it, as for a thread that hasn't worked since bottle's kept one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
     /// Its bottle's name, which a message goes to, if that's running.
