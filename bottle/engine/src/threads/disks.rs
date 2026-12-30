@@ -27,7 +27,7 @@ use crate::runners::{self, Runner};
 use crate::specs::{self, Spec};
 use crate::task::Task;
 
-use super::{Thread, directory};
+use super::{Thread, directory, lock};
 
 const FILE: &str = "disks.json";
 
@@ -72,8 +72,9 @@ pub fn load(repo: &Repo, thread: &Thread) -> Result<Vec<Disk>, String> {
     }
 }
 
-/// Written whole, or not at all.
-fn save(repo: &Repo, thread: &Thread, disks: &[Disk]) -> Result<(), String> {
+/// Written whole, or not at all, with the thread's lock held.
+fn save(held: &lock::Held, repo: &Repo, thread: &Thread, disks: &[Disk]) -> Result<(), String> {
+    held.check(&thread.name)?;
     let path = directory(repo, &thread.name).join(FILE);
     if !disks.is_empty() {
         return crate::store::write_json(&path, &disks);
@@ -126,12 +127,24 @@ pub fn stranded_on_resume(
 /// Leaves `gone`, disks of the thread's, on their runners, to be deleted when each is attached
 /// again, and forgets them: the next bottle given one at its path gets a new one.
 pub fn abandon(task: &Task, repo: &Repo, thread: &Thread, gone: &[Disk]) -> Result<(), String> {
+    let (held, thread) = &lock::take(task, repo, thread, "given new disks")?;
+    abandon_held(held, task, repo, thread, gone)
+}
+
+/// As abandon, with the thread's lock held.
+pub(super) fn abandon_held(
+    held: &lock::Held,
+    task: &Task,
+    repo: &Repo,
+    thread: &Thread,
+    gone: &[Disk],
+) -> Result<(), String> {
     let mut disks = load(repo, thread)?;
     for disk in gone {
         drop_copy(task, thread, disk);
         leave(task, &disk.runner, &disk.name)?;
         disks.retain(|v| v.name != disk.name);
-        save(repo, thread, &disks)?;
+        save(held, repo, thread, &disks)?;
         crate::log::log!(
             "threads",
             "{}: its {} ({}) left on {}, to be deleted when it's attached again",
@@ -146,7 +159,13 @@ pub fn abandon(task: &Task, repo: &Repo, thread: &Thread, gone: &[Disk]) -> Resu
 
 /// Undoes `abandon(repo, thread, gone)`: the thread's again, where they were, whatever new ones it
 /// was given in their place deleted. Each step is tried, whatever fails.
-pub fn restore(task: &Task, repo: &Repo, thread: &Thread, gone: &[Disk]) -> Result<(), String> {
+pub(super) fn restore(
+    held: &lock::Held,
+    task: &Task,
+    repo: &Repo,
+    thread: &Thread,
+    gone: &[Disk],
+) -> Result<(), String> {
     let mut disks = load(repo, thread)?;
     for disk in gone {
         let _ = crate::runner::unleave_disk(&disk.runner, &disk.name);
@@ -161,13 +180,14 @@ pub fn restore(task: &Task, repo: &Repo, thread: &Thread, gone: &[Disk]) -> Resu
         }
         disks.push(disk.clone());
     }
-    save(repo, thread, &disks)
+    save(held, repo, thread, &disks)
 }
 
 /// The thread's disks (its sidecar's, if `sidecar`) that a bottle on runner `to` from `spec` is
 /// to have, there: each made, if the thread has none at its path, moved there from another runner,
 /// and grown to its size. Each by its name, at its path, as the bottle's made with them.
-pub fn place(
+pub(super) fn place(
+    held: &lock::Held,
     task: &Task,
     repo: &Repo,
     thread: &Thread,
@@ -197,17 +217,17 @@ pub fn place(
                     there.create_disk(&disk.name, specs::gib(size))
                 })?;
                 disks.push(disk);
-                save(repo, thread, &disks)?;
+                save(held, repo, thread, &disks)?;
                 disks.len() - 1
             }
         };
         if disks[at].runner != to {
-            move_to(task, repo, thread, &mut disks, at, &there)?;
+            move_to(held, task, repo, thread, &mut disks, at, &there)?;
         } else if disks[at].moving.is_some() {
             // A move that didn't finish, and this copy is used again: the other one's out of date.
             drop_copy(task, thread, &disks[at]);
             disks[at].moving = None;
-            save(repo, thread, &disks)?;
+            save(held, repo, thread, &disks)?;
         }
         let disk = &mut disks[at];
         let (has, wanted) = (specs::gib(&disk.size), specs::gib(size));
@@ -224,7 +244,7 @@ pub fn place(
         if wanted > has {
             there.grow_disk(&disk.name, wanted)?;
             disk.size = size.clone();
-            save(repo, thread, &disks)?;
+            save(held, repo, thread, &disks)?;
         }
         placed.push((disks[at].name.clone(), path.clone()));
     }
@@ -235,6 +255,7 @@ pub fn place(
 /// which, should that fail, is left to be deleted when that runner's attached again. One a move
 /// before got to `to` with (its `moving`), but didn't say so, is taken as it is there.
 fn move_to(
+    held: &lock::Held,
     task: &Task,
     repo: &Repo,
     thread: &Thread,
@@ -261,7 +282,7 @@ fn move_to(
         }
         // Said first: should what follows the copy not be saved, the next move knows what's there.
         disks[at].moving = Some(to.name.clone());
-        save(repo, thread, disks)?;
+        save(held, repo, thread, disks)?;
         let moving = format!(
             "Moving its {} from {} to {}",
             disk.said(),
@@ -272,7 +293,7 @@ fn move_to(
     }
     disks[at].runner = to.name.clone();
     disks[at].moving = None;
-    save(repo, thread, disks)?;
+    save(held, repo, thread, disks)?;
     crate::log::log!(
         "threads",
         "{}: its {} moved from {} to {}",
@@ -342,7 +363,12 @@ fn drop_copy(task: &Task, thread: &Thread, disk: &Disk) {
 
 /// Deletes the thread's disks, and its sidecar's: each on a runner that's off is left there, to be
 /// deleted when it's attached again, and that's said.
-pub fn delete_all(task: &Task, repo: &Repo, thread: &Thread) -> Result<(), String> {
+pub(super) fn delete_all(
+    held: &lock::Held,
+    task: &Task,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<(), String> {
     let mut disks = load(repo, thread)?;
     while let Some(disk) = disks.first().cloned() {
         drop_copy(task, thread, &disk);
@@ -363,7 +389,7 @@ pub fn delete_all(task: &Task, repo: &Repo, thread: &Thread) -> Result<(), Strin
             );
         }
         disks.remove(0);
-        save(repo, thread, &disks)?;
+        save(held, repo, thread, &disks)?;
     }
     Ok(())
 }

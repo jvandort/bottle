@@ -288,11 +288,13 @@ fn placed(
     let thread = match runner {
         None => thread,
         Some(runner) => {
-            let settings = Settings {
-                runner: Some(runner.into()),
-                ..thread.settings.clone()
+            let change = |now: &Settings| {
+                Ok(Settings {
+                    runner: Some(runner.into()),
+                    ..now.clone()
+                })
             };
-            threads::set_settings(engine, repo, &thread, settings, &[])?.0
+            threads::set_settings(engine, repo, &thread, change, &[])?.0
         }
     };
     offer_new_disks(engine, repo, &thread)?;

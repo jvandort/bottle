@@ -11,11 +11,10 @@ use crate::lock::Lock;
 use crate::repos::Repo;
 use crate::task::Task;
 
+pub(super) use super::record::Held;
 use super::{Thread, directory, recorded};
 
-const FILE: &str = "lock";
-
-pub(super) use crate::lock::Held;
+pub(super) const FILE: &str = "lock";
 
 fn lock(repo: &Repo, thread: &Thread) -> Lock {
     Lock::at(directory(repo, &thread.name).join(FILE))
@@ -43,7 +42,32 @@ pub(super) fn take(
         );
     });
     let held = held.or_else(|e| present(repo, thread).and(Err(e)))?;
+    let held = Held::new(held, thread.name.clone());
     Ok((held, now(repo, thread)?))
+}
+
+/// The lock of a thread that's not there yet, `name`, for whoever makes it: held from asking
+/// whether the name's free until its record's written, so two makers of one name don't both find it
+/// free. Whoever waits is told why, and Ctrl-C ends the wait.
+pub(super) fn claim(task: &Task, repo: &Repo, name: &str) -> Result<Held, String> {
+    let dir = directory(repo, name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let held = Lock::at(dir.join(FILE)).take(task, "made", |_| {
+        crate::task::say!(
+            task,
+            "threads",
+            "Thread {name} is being made: waiting for that to finish (Ctrl-C to give up)..."
+        );
+    })?;
+    Ok(Held::new(held, name.into()))
+}
+
+/// As claim, but None if it's held: the thread's being made, or changed.
+pub(super) fn try_claim(repo: &Repo, name: &str) -> Result<Option<Held>, String> {
+    let dir = directory(repo, name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let held = Lock::at(dir.join(FILE)).try_take("having its left notes deleted")?;
+    Ok(held.map(|held| Held::new(held, name.into())))
 }
 
 /// As take, but None if something else holds it.
@@ -57,6 +81,7 @@ pub(super) fn try_take(
     let Some(held) = taken.or_else(|e| present(repo, thread).and(Err(e)))? else {
         return Ok(None);
     };
+    let held = Held::new(held, thread.name.clone());
     Ok(Some((held, now(repo, thread)?)))
 }
 

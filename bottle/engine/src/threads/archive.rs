@@ -25,8 +25,8 @@ use super::{lock, recorded, save};
 
 /// Archive the thread, which must have no bottle.
 pub fn archive(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "archived")?;
-    put_away(engine, repo, thread)
+    let (held, thread) = &lock::take(engine.task(), repo, thread, "archived")?;
+    put_away(held, engine, repo, thread)
 }
 
 /// Whether a thread in `state` is archived only once it's paused.
@@ -47,14 +47,19 @@ pub fn archive_now(
     repo: &Repo,
     thread: &Thread,
 ) -> Result<Option<Thread>, String> {
-    let Some((_held, thread)) = &lock::try_take(repo, thread, "archived")? else {
+    let Some((held, thread)) = &lock::try_take(repo, thread, "archived")? else {
         return Ok(None);
     };
-    put_away(engine, repo, thread).map(Some)
+    put_away(held, engine, repo, thread).map(Some)
 }
 
 /// What archive does, the thread's lock held.
-fn put_away(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, String> {
+fn put_away(
+    held: &lock::Held,
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<Thread, String> {
     let name = &thread.name;
     if thread.broker {
         return Err("the broker can't be archived".into());
@@ -84,7 +89,7 @@ fn put_away(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<Thread, Str
     };
     // Recorded first: if forgetting the remote fails, it's archived with the remote still there,
     // and unarchiving puts that right.
-    save(repo, &archived, Vec::new())?;
+    save(held, repo, &archived, Vec::new())?;
     for (path, lane) in &lanes {
         let remote = lane.remote();
         if succeeds(
@@ -111,7 +116,7 @@ pub fn unarchive(task: &Task, repo: &Repo, name: &str) -> Result<Thread, String>
     let thread = recorded(repo, name)
         .filter(|t| t.archived.is_some())
         .ok_or_else(none)?;
-    let (_held, thread) = lock::take(task, repo, &thread, "unarchived")?;
+    let (held, thread) = lock::take(task, repo, &thread, "unarchived")?;
     let archived = thread.archived.clone().ok_or_else(none)?;
     for (n, (path, lane)) in lanes(repo, &thread).into_iter().enumerate() {
         let tracked = match n {
@@ -128,7 +133,7 @@ pub fn unarchive(task: &Task, repo: &Repo, name: &str) -> Result<Thread, String>
         archived: None,
         ..thread
     };
-    save(repo, &back, Vec::new())?;
+    save(&held, repo, &back, Vec::new())?;
     crate::log::log!("threads", "{name}: unarchived");
     Ok(back)
 }

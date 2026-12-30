@@ -2,11 +2,13 @@
 //! holder ends, crashed or killed. Whoever holds one alone writes in the file what it's doing, for
 //! whoever waits. Several may share one instead, and then none says. A process that opens the file
 //! again doesn't hold its lock twice: its second open waits for its first, as another process would.
+//! Its holder may delete the file, and its directory: whoever was waiting for it opens it again.
 //!
 //! What each lock is for, and what's done once it's held, is its user's. This only takes it.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,12 +40,15 @@ impl Lock {
 
     /// Held alone, `doing` what's said, or None if anyone holds it.
     pub fn try_take(&self, doing: &str) -> Result<Option<Held>, String> {
-        let mut file = self.open()?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(e)) => return Err(self.failed(e)),
-        }
+        let mut file = loop {
+            let file = self.open()?;
+            match file.try_lock() {
+                Ok(()) if self.is(&file)? => break file,
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(e)) => return Err(self.failed(e)),
+            }
+        };
         file.set_len(0)
             .and_then(|()| file.rewind())
             .and_then(|()| file.write_all(doing.as_bytes()))
@@ -75,8 +80,13 @@ impl Lock {
     /// Held alone, `doing` what's said, waited for as long as it takes, where nothing can cancel
     /// the wait.
     pub fn wait(&self, doing: &str) -> Result<Held, String> {
-        let mut file = self.open()?;
-        file.lock().map_err(|e| self.failed(e))?;
+        let mut file = loop {
+            let file = self.open()?;
+            file.lock().map_err(|e| self.failed(e))?;
+            if self.is(&file)? {
+                break file;
+            }
+        };
         file.set_len(0)
             .and_then(|()| file.rewind())
             .and_then(|()| file.write_all(doing.as_bytes()))
@@ -92,7 +102,8 @@ impl Lock {
         loop {
             let file = self.open()?;
             match file.try_lock_shared() {
-                Ok(()) => return Ok(Held { _file: file }),
+                Ok(()) if self.is(&file)? => return Ok(Held { _file: file }),
+                Ok(()) => continue,
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(e)) => return Err(self.failed(e)),
             }
@@ -119,6 +130,17 @@ impl Lock {
             .write(true)
             .open(&self.path)
             .map_err(|e| self.failed(e))
+    }
+
+    /// Whether `file`, locked, is still the one at the path: its holder may have deleted it, or
+    /// it and its directory, and then it's no one's lock, and the one at the path, if any, is.
+    fn is(&self, file: &File) -> Result<bool, String> {
+        let held = file.metadata().map_err(|e| self.failed(e))?;
+        Ok(match std::fs::metadata(&self.path) {
+            Ok(now) => (now.dev(), now.ino()) == (held.dev(), held.ino()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(self.failed(e)),
+        })
     }
 
     fn failed(&self, e: io::Error) -> String {
@@ -175,6 +197,26 @@ mod tests {
         drop(held);
         assert_eq!(waiter.join().unwrap(), (true, vec!["archived".to_string()]));
         assert_eq!(lock.holder(), "started");
+    }
+
+    #[test]
+    fn a_waiter_whose_file_its_holder_deleted_takes_the_one_there_now() {
+        let dir = tempdir::Dir::new();
+        let lock = Lock::at(dir.path().join("lock"));
+        let held = lock.try_take("deleted").unwrap().unwrap();
+        let other = lock.clone();
+        let waiter = std::thread::spawn(move || other.wait("made").unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::remove_file(lock.path()).unwrap();
+        let taken = lock.try_take("made again").unwrap().unwrap();
+        drop(held);
+        std::thread::sleep(Duration::from_millis(300));
+        // It waits for the one at the path now, not the one deleted.
+        assert!(!waiter.is_finished());
+        assert_eq!(lock.holder(), "made again");
+        drop(taken);
+        drop(waiter.join().unwrap());
+        assert_eq!(lock.holder(), "made");
     }
 
     #[test]

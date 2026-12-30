@@ -89,7 +89,7 @@ pub fn takeover(
     to: &str,
     force: bool,
 ) -> Result<Thread, String> {
-    let (_held, thread) = &super::lock::take(engine.task(), repo, thread, "taken over")?;
+    let (held, thread) = &super::lock::take(engine.task(), repo, thread, "taken over")?;
     let old = engine.abandon(&thread.bottle)?;
     let about = json!({
         "repo": repo.path,
@@ -106,13 +106,13 @@ pub fn takeover(
     };
     let done = runner::leave(&plan.runner, old.machine(), about)
         .map_err(|e| e.to_string())
-        .and_then(|()| super::disks::abandon(engine.task(), repo, thread, &plan.disks))
-        .and_then(|()| save(repo, &moved, Vec::new()))
-        .and_then(|()| resume(engine, repo, &moved, force));
+        .and_then(|()| super::disks::abandon_held(held, engine.task(), repo, thread, &plan.disks))
+        .and_then(|()| save(held, repo, &moved, Vec::new()))
+        .and_then(|()| resume(held, engine, repo, &moved, force));
     if let Err(e) = done {
         let engine = engine.undoing();
-        let _ = save(repo, thread, Vec::new());
-        let _ = super::disks::restore(engine.task(), repo, thread, &plan.disks);
+        let _ = save(held, repo, thread, Vec::new());
+        let _ = super::disks::restore(held, engine.task(), repo, thread, &plan.disks);
         let _ = engine.readopt(&old, &directory(repo, &thread.name));
         let _ = runner::unleave(&plan.runner, old.machine());
         return Err(e);

@@ -357,10 +357,14 @@ fn thread_configure(
                 named.called(&thread.name)
             ));
         }
-        return give_sidecar(engine, named, thread, settings);
+        let change =
+            |now: Option<&Settings>| changes.to_settings(&now.cloned().unwrap_or_default(), &whose);
+        return give_sidecar(engine, named, thread, &change);
     }
     let takes = Takes::of(&current, &settings);
-    let (thread, given) = threads::set_settings(engine, repo, thread, settings, add)?;
+    // Made again of the settings as they are once the thread's lock is held.
+    let change = |now: &Settings| changes.to_settings(now, &whose);
+    let (thread, given) = threads::set_settings(engine, repo, thread, change, add)?;
     // Given repos and nothing else, only that's said.
     if given.is_empty() || takes != Takes::NOTHING {
         let repos = match add.is_empty() || thread.coming.is_empty() {
@@ -383,14 +387,22 @@ fn thread_configure(
 
 pub(super) fn sidecar_add(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, thread) = named_thread(arg(matches, "thread").unwrap())?;
-    let sidecar = thread.sidecar.clone().unwrap_or_default();
-    give_sidecar(engine, &named, &thread, sidecar)
+    give_sidecar(engine, &named, &thread, &|now| {
+        Ok(now.cloned().unwrap_or_default())
+    })
 }
 
-/// The thread, its sidecar with `sidecar` over the repo's settings for them, which must come to one
-/// with a runner.
-fn give_sidecar(engine: &Engine, named: &Named, thread: &Thread, sidecar: Settings) -> Outcome {
+/// The thread, its sidecar with the settings `change` makes of what they are, over the repo's
+/// settings for them, which must come to one with a runner. They're made again of what they are once
+/// the thread's lock is held.
+fn give_sidecar(
+    engine: &Engine,
+    named: &Named,
+    thread: &Thread,
+    change: &dyn Fn(Option<&Settings>) -> Result<Settings, String>,
+) -> Outcome {
     let name = named.called(&thread.name);
+    let sidecar = change(thread.sidecar.as_ref())?;
     if sidecar.runner(&named.repo, Which::Sidecar)?.is_none() {
         return Err(format!(
             "thread {} has no sidecar; give it one with `bottle sidecar configure {name} --runner RUNNER ...`",
@@ -398,7 +410,8 @@ fn give_sidecar(engine: &Engine, named: &Named, thread: &Thread, sidecar: Settin
         ));
     }
     let before = thread.sidecar.clone();
-    let (thread, reaches) = threads::set_sidecar(engine, &named.repo, thread, Some(sidecar))?;
+    let (thread, reaches) =
+        threads::set_sidecar(engine, &named.repo, thread, |now| change(now).map(Some))?;
     let now = thread.sidecar.as_ref().unwrap();
     let text = settings_text(&named.repo, now, Which::Sidecar)?;
     let when = match reaches {
@@ -423,7 +436,7 @@ pub(super) fn sidecar_remove(engine: &Engine, matches: &ArgMatches) -> Outcome {
         println!("Thread {} has no sidecar", thread.name);
         return Ok(0);
     }
-    let (thread, _) = threads::set_sidecar(engine, &named.repo, &thread, None)?;
+    let (thread, _) = threads::set_sidecar(engine, &named.repo, &thread, |_| Ok(None))?;
     println!(
         "Took thread {}'s sidecar away{}",
         thread.name,

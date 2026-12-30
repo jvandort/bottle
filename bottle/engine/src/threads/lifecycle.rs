@@ -72,6 +72,7 @@ pub fn create(
             notes::REPO_STORE
         ));
     }
+    let held = &lock::claim(engine.task(), repo, name)?;
     if let Some(taken) = taken(repo, name) {
         return Err(if exists(repo, name) {
             format!("{taken}; attach with `bottle claude {name}`")
@@ -103,10 +104,10 @@ pub fn create(
     let thread = with_others(engine.task(), repo, &thread, true)?;
     // Its bottle's name may have been an older thread's, whose last event isn't this one's agent's.
     crate::activity::forget(&thread.bottle).map_err(|e| format!("{}: {e}", thread.bottle))?;
-    make_bottle(engine, repo, &thread, &[])?;
+    make_bottle(held, engine, repo, &thread, &[])?;
     let registered = (|| {
         register_lanes(repo, &thread)?;
-        save(repo, &thread, Vec::new())
+        save(held, repo, &thread, Vec::new())
     })();
     if let Err(e) = registered {
         undo(&engine.undoing(), repo, &thread);
@@ -118,6 +119,7 @@ pub fn create(
 /// Create the thread's bottle from the repo's spec as it is now, served the thread's lane. Nothing is
 /// checked out at the `restored` paths, which the caller restores from a snapshot.
 pub(super) fn make_bottle(
+    held: &lock::Held,
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
@@ -175,7 +177,7 @@ pub(super) fn make_bottle(
                 ));
             }
         }
-        Some(_) => match make_sidecar(engine, repo, thread, &repos_) {
+        Some(_) => match make_sidecar(held, engine, repo, thread, &repos_) {
             // The thread is what's wanted: it goes on without, as when its sidecar doesn't start.
             Err(e) => crate::task::say!(
                 engine.task(),
@@ -195,6 +197,7 @@ pub(super) fn make_bottle(
     labelled.labels = BTreeMap::from([("thread".into(), thread.name.clone())]);
     let runner = runner_of(repo, thread)?;
     let placed = disks::place(
+        held,
         engine.task(),
         repo,
         thread,
@@ -269,9 +272,11 @@ pub(super) fn bottle_for(
     Ok(thread.bottle.clone())
 }
 
-/// The thread, with `settings` from its next bottle on (or its next start: bottles::refit), and the
-/// other repos at `add` too. Its spec, over the repo's, and those repos are checked first. A running
-/// thread given a repo has it at once, and those of its own it was still to have: what it was given.
+/// The thread, with its settings as `change` makes them of what they are, from its next bottle on (or
+/// its next start: bottles::refit), and the other repos at `add` too. Its spec, over the repo's, and
+/// those repos are checked first. A running thread given a repo has it at once, and those of its
+/// own it was still to have: what it was given. The settings are changed as they are once the
+/// thread's lock is held, so no other change made meanwhile is undone.
 ///
 /// A paused thread resumes on the runner they come to. One with a bottle elsewhere is refused: its
 /// work is in that bottle, and pausing it is what brings it back here, to go on.
@@ -279,7 +284,7 @@ pub fn set_settings(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
-    settings: Settings,
+    change: impl FnOnce(&Settings) -> Result<Settings, String>,
     add: &[String],
 ) -> Result<(Thread, Vec<Given>), String> {
     if thread.broker {
@@ -287,6 +292,8 @@ pub fn set_settings(
             "the broker's bottle is bottle's: it runs on this machine, from bottle's spec".into(),
         );
     }
+    let (held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
+    let settings = change(&thread.settings)?;
     if settings.changes_spec() {
         check_repo_spec(
             engine::validate_spec(&settings.spec(repo, Which::Own)?)?,
@@ -310,14 +317,13 @@ pub fn set_settings(
             name = thread.name
         ));
     }
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
     let changed = Thread {
         settings,
         ..with_added(repo, thread, add)?
     };
     if changed != *thread {
         remember(&own(&changed))?;
-        save(repo, &changed, Vec::new())?;
+        save(held, repo, &changed, Vec::new())?;
     }
     if add.is_empty() || changed.coming.is_empty() {
         return Ok((changed, Vec::new()));
@@ -326,7 +332,7 @@ pub fn set_settings(
     if state_of(engine, repo, &changed)? != State::Running {
         return Ok((changed, Vec::new()));
     }
-    bring_repos(engine, repo, &changed).map_err(|e| {
+    bring_repos(held, engine, repo, &changed).map_err(|e| {
         format!(
             "thread {name} goes on without {}: {e}. It comes with the thread's next bottle, and giving it again \
              tries again",
@@ -382,6 +388,11 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
         ));
     }
     let (_held, thread) = &lock::take(engine.task(), repo, thread, "renamed")?;
+    // Its lock is the new name's from here: no thread of that name is made meanwhile.
+    let held = &lock::claim(engine.task(), repo, new)?;
+    if let Some(taken) = taken(repo, new) {
+        return Err(taken);
+    }
     let to = Thread {
         name: new.into(),
         ..thread.clone()
@@ -390,13 +401,23 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
         from.rename(&path, &to)?;
     }
     notes::rename_shared(repo, thread, &to)?;
-    fs::rename(directory(repo, &thread.name), directory(repo, new)).map_err(|e| e.to_string())?;
+    // All but the old name's lock, which goes with its directory once they're moved.
+    let (from, into) = (directory(repo, &thread.name), directory(repo, new));
+    for entry in fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        if entry.file_name() != lock::FILE {
+            let to = into.join(entry.file_name());
+            fs::rename(entry.path(), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    let _ = fs::remove_file(from.join(lock::FILE));
+    let _ = fs::remove_dir(&from);
     let renamed = Thread {
         name: new.into(),
         bottle: format!("{}-{new}", repo.key()),
         ..thread.clone()
     };
-    save(repo, &renamed, Vec::new())?;
+    save(held, repo, &renamed, Vec::new())?;
     crate::activity::rename(&thread.bottle, &renamed.bottle)
         .map_err(|e| format!("{}: {e}", renamed.bottle))?;
     crate::log::log!("threads", "{}: renamed {new}", thread.name);
@@ -407,7 +428,7 @@ pub fn rename(engine: &Engine, repo: &Repo, thread: &Thread, new: &str) -> Resul
 /// unless there's nothing in them: they stay where they are, for the TUI to show among what
 /// deleted threads left, and a new thread of the same name finds them.
 pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "deleted")?;
+    let (held, thread) = &lock::take(engine.task(), repo, thread, "deleted")?;
     // Where its images were. Deleting its bottle sweeps there while it's still a thread that wants
     // them: they go once it's gone.
     let mut swept: Vec<String> = [
@@ -426,7 +447,7 @@ pub fn delete(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), Strin
     }
     if !thread.broker {
         delete_sidecar(engine, thread)?;
-        disks::delete_all(engine.task(), repo, thread)?;
+        disks::delete_all(held, engine.task(), repo, thread)?;
         for (path, lane) in lanes(repo, thread) {
             lane.forget(engine.task(), &path)?;
         }
@@ -827,8 +848,14 @@ pub fn left_notes(repo: &Repo) -> Vec<(String, PathBuf)> {
 }
 
 /// Delete the notes deleted thread `name` left in `repo`, and its directory with them. Refused if
-/// there's a thread of the name again: they're its.
+/// there's a thread of the name again, or one's being made: they're its.
 pub fn delete_left_notes(repo: &Repo, name: &str) -> Result<(), String> {
+    // So no thread of the name is made meanwhile, to have them.
+    let Some(_held) = lock::try_claim(repo, name)? else {
+        return Err(format!(
+            "thread {name} is being made, and its notes are its"
+        ));
+    };
     if store::current_slot(&directory(repo, name)).is_some() {
         return Err(format!("{name} is a thread again, and its notes are its"));
     }
@@ -836,6 +863,7 @@ pub fn delete_left_notes(repo: &Repo, name: &str) -> Result<(), String> {
     fs::remove_dir_all(&notes).map_err(|e| format!("{}: {e}", notes.display()))?;
     let dir = directory(repo, name);
     // Gone with them, unless something else is there.
+    let _ = fs::remove_file(dir.join(lock::FILE));
     let _ = fs::remove_dir(&dir);
     crate::log::log!("threads", "{name}: its notes deleted");
     Ok(())

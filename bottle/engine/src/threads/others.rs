@@ -213,9 +213,9 @@ pub fn save_others(task: &Task, repo: &Repo, others: &[OtherRepo]) -> Result<Vec
         let mut changed = thread.clone();
         moved_to(&mut changed, others);
         if changed != thread {
-            let (_held, mut changed) = lock::take(task, repo, &thread, "configured")?;
+            let (held, mut changed) = lock::take(task, repo, &thread, "configured")?;
             moved_to(&mut changed, others);
-            save(repo, &changed, Vec::new())?;
+            save(&held, repo, &changed, Vec::new())?;
             moved.push(thread.name);
         }
     }
@@ -236,6 +236,7 @@ pub struct Given {
 /// Give the running thread, whose lock is held, the repos of its own still to come, and their notes:
 /// the thread with them. It's as it was if that fails, and they come with its next bottle.
 pub(super) fn bring_repos(
+    held: &lock::Held,
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
@@ -246,7 +247,7 @@ pub(super) fn bring_repos(
         return Ok((has, Vec::new()));
     }
     // Saved before the bottle has them: having one it lacks is nothing to undo, if this is killed.
-    save(repo, &has, Vec::new())?;
+    save(held, repo, &has, Vec::new())?;
     let brought = (|| {
         register_lanes(repo, &has)?;
         let (mut all, checkouts) = mounts(repo, &has)?;
@@ -269,7 +270,7 @@ pub(super) fn bring_repos(
                     let _ = lane.forget(&undoing, &path);
                 }
             }
-            save(repo, thread, Vec::new())
+            save(held, repo, thread, Vec::new())
         };
         undo().map_err(|undo| format!("{e}; putting {} back also failed: {undo}", thread.name))?;
         return Err(e);

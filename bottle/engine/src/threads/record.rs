@@ -12,6 +12,31 @@ use crate::store::{self, Content};
 
 const RECORD: &str = "thread.json";
 
+/// A thread's lock, held: what its record and disks are only written with (save, disks::save), for
+/// that thread alone. Only lock.rs makes one, of the thread's lock as it takes it.
+#[derive(Debug)]
+pub(super) struct Held {
+    _held: crate::lock::Held,
+    name: String,
+}
+
+impl Held {
+    pub(super) fn new(held: crate::lock::Held, name: String) -> Held {
+        Held { _held: held, name }
+    }
+
+    /// Refused if it's not thread `name`'s.
+    pub(super) fn check(&self, name: &str) -> Result<(), String> {
+        if self.name != name {
+            return Err(format!(
+                "thread {name} was to be written with thread {}'s lock held, not its own",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A thread's configuration: written only by what changes it (new, configure, rename, a runner
 /// given), never by using it. What its bottle is, and when it was last used, is the bottle's
 /// record's (bottles.rs).
@@ -256,11 +281,14 @@ pub(super) fn every(repo: &Repo) -> Result<Vec<Thread>, String> {
     Ok(threads)
 }
 
+/// The thread's record written, with the `files` beside it, its lock held.
 pub(super) fn save(
+    held: &Held,
     repo: &Repo,
     thread: &Thread,
     files: Vec<(&str, Content)>,
 ) -> Result<(), String> {
+    held.check(&thread.name)?;
     let record = store::json(thread).into_bytes();
     let mut all = vec![(RECORD, Content::Bytes(record))];
     all.extend(files);

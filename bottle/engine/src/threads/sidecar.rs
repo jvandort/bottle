@@ -14,6 +14,7 @@ use super::{Settings, Thread, directory, lock, save};
 /// Make the thread's sidecar afresh, from its spec as it is now: the thread's repos and remotes,
 /// pushes included, which bottle allows as the thread's bottle may ssh to it.
 pub(super) fn make_sidecar(
+    held: &lock::Held,
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
@@ -38,7 +39,7 @@ pub(super) fn make_sidecar(
         engine::validate_spec(&sidecar.spec(repo, Which::Sidecar)?)?,
         Which::Sidecar,
     )?;
-    let disks = super::disks::place(engine.task(), repo, thread, &spec, true, &runner)?;
+    let disks = super::disks::place(held, engine.task(), repo, thread, &spec, true, &runner)?;
     engine.create(&Order {
         owner: &directory(repo, &thread.name),
         name: &thread.sidecar_bottle(),
@@ -104,11 +105,16 @@ pub(super) fn sidecar_told(repo: &Repo, thread: &Thread) -> Result<String, Strin
 
 /// Make the running thread's sidecar, and let its bottle into it, which goes on as it is if that
 /// fails. Its agent isn't told: ~/BOTTLE.md says so, to whatever reads it next.
-fn bring_sidecar(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String> {
+fn bring_sidecar(
+    held: &lock::Held,
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+) -> Result<(), String> {
     let (repos_, checkouts) = mounts(repo, thread)?;
     let told = sidecar_told(repo, thread)?;
     let context = advice(&thread.name, &repo.name, &checkouts, &told);
-    make_sidecar(engine, repo, thread, &repos_)?;
+    make_sidecar(held, engine, repo, thread, &repos_)?;
     engine
         .join(&thread.bottle, &thread.sidecar_bottle(), &context)
         .map_err(|e| match delete_sidecar(&engine.undoing(), thread) {
@@ -125,12 +131,12 @@ pub(super) fn has_it((state, granted): (State, bool)) -> bool {
 
 /// Start the thread's sidecar with its bottle, if it has one that's stopped: bottle-vm starts only the
 /// one asked. One it's without is made, with `bring`, as when its bottle has just been started, and one
-/// `bottle sidecar stop` stopped is started only then.
+/// `bottle sidecar stop` stopped is started only then. Bringing one takes the thread's lock held.
 pub(super) fn start_sidecar(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
-    bring: bool,
+    bring: Option<&lock::Held>,
 ) -> Result<(), String> {
     let Some(sidecar) = &thread.sidecar else {
         return Ok(());
@@ -138,13 +144,15 @@ pub(super) fn start_sidecar(
     let name = &thread.name;
     let (state, granted) = sidecar_state(engine, thread)?;
     if !has_it((state, granted)) {
-        if !bring {
+        let Some(held) = bring else {
             crate::task::say!(
                 engine.task(),
                 "threads",
                 "bottle: thread {name} is without its sidecar: `bottle sidecar add {name}` makes it"
             );
-        } else if let Err(e) = bring_sidecar(engine, repo, thread) {
+            return Ok(());
+        };
+        if let Err(e) = bring_sidecar(held, engine, repo, thread) {
             engine.task().check()?;
             crate::task::say!(
                 engine.task(),
@@ -159,7 +167,7 @@ pub(super) fn start_sidecar(
     }
     let bottle = thread.sidecar_bottle();
     // Stopped by you, it's left so by what only comes to a running thread.
-    if !bring && state == State::Stopped && stopped_by_you(engine, &bottle)? {
+    if bring.is_none() && state == State::Stopped && stopped_by_you(engine, &bottle)? {
         crate::task::say!(
             engine.task(),
             "threads",
@@ -320,39 +328,40 @@ pub enum Reaches {
     AsItsOwn,
 }
 
-/// The thread, with `sidecar` (None: none), its spec checked first. A running thread without one gets
-/// it now. One that's there is never replaced, or deleted, while the thread has its bottle: it may be
-/// at work.
+/// The thread, with its sidecar as `change` makes it of what it is (None: none), its spec checked
+/// first, as it is once the thread's lock is held. A running thread without one gets it now. One
+/// that's there is never replaced, or deleted, while the thread has its bottle: it may be at work.
 pub fn set_sidecar(
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
-    sidecar: Option<Settings>,
+    change: impl FnOnce(Option<&Settings>) -> Result<Option<Settings>, String>,
 ) -> Result<(Thread, Reaches), String> {
     if thread.broker {
         return Err("the broker has no sidecar".into());
     }
+    let (held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
+    let sidecar = change(thread.sidecar.as_ref())?;
     if let Some(sidecar) = &sidecar {
         check_repo_spec(
             engine::validate_spec(&sidecar.spec(repo, Which::Sidecar)?)?,
             Which::Sidecar,
         )?;
     }
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "configured")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     let changed = Thread {
         sidecar,
         ..thread.clone()
     };
     if changed != *thread {
-        save(repo, &changed, Vec::new())?;
+        save(held, repo, &changed, Vec::new())?;
     }
     if changed.sidecar.is_none() || has_it(sidecar_state(engine, &changed)?) {
         return Ok((changed, Reaches::AsItsOwn));
     }
     let reaches = match state_of(engine, repo, &changed)? {
         State::Running => {
-            bring_sidecar(engine, repo, &changed).map_err(|e| {
+            bring_sidecar(held, engine, repo, &changed).map_err(|e| {
                 format!(
                     "thread {name} goes on without its sidecar: {e}. What it's to have is kept, and \
                      `bottle sidecar add {name}` tries again",

@@ -58,11 +58,11 @@ pub fn pause(engine: &Engine, repo: &Repo, thread: &Thread, ask: bool) -> Result
         interrupt(engine, repo, thread)?;
     }
     // Not held while its agent gets ready, which can take a while: so it's as it is now from here.
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "paused")?;
+    let (held, thread) = &lock::take(engine.task(), repo, thread, "paused")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     ready(engine, repo, thread)?;
     stop_sessions(engine, thread)?;
-    take(engine, repo, thread, Take::Whole)?;
+    take(held, engine, repo, thread, Take::Whole)?;
     // Snapshotted: the pause is made, and what's left of it is done, interrupted or not.
     let undoing = engine.undoing();
     undoing.delete(&thread.bottle)?;
@@ -165,12 +165,12 @@ pub fn snapshot_idle(
             Err(Look::Failed(e)) => return Err(e),
         }
     }
-    let (_held, thread) = &match hold_running(engine, repo, thread) {
+    let (held, thread) = &match hold_running(engine, repo, thread) {
         Ok(held) => held,
         Err(Look::NotNow(why)) => return put_off(why),
         Err(Look::Failed(e)) => return Err(e),
     };
-    take(engine, repo, thread, Take::Light)?;
+    take(held, engine, repo, thread, Take::Light)?;
     crate::log::log!("threads", "{}: snapshotted, idle", thread.name);
     Ok(true)
 }
@@ -249,7 +249,13 @@ impl Take {
 
 /// Archive the thread's mounts, then what's unpushed, then Claude's, into a new slot of its, in
 /// place of the snapshot before only once all are read back whole.
-fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), String> {
+fn take(
+    held: &lock::Held,
+    engine: &Engine,
+    repo: &Repo,
+    thread: &Thread,
+    how: Take,
+) -> Result<(), String> {
     let staging = store::staging(&directory(repo, &thread.name))?;
     let saved = (|| -> Result<(), String> {
         // What the snapshot before had for each checkout: replaced, or else gone, so nothing is left
@@ -309,7 +315,7 @@ fn take(engine: &Engine, repo: &Repo, thread: &Thread, how: Take) -> Result<(), 
         archive_claude(engine, thread, &claude, how)?;
         snapshots::check(&claude)?;
         archived.push((snapshots::CLAUDE_ARCHIVE, Content::Move(claude)));
-        save(repo, thread, archived)
+        save(held, repo, thread, archived)
     })();
     let _ = fs::remove_dir_all(&staging);
     saved
@@ -448,6 +454,7 @@ fn interrupt(engine: &Engine, repo: &Repo, thread: &Thread) -> Result<(), String
 /// If another repo it works in isn't there, it's refused, unless with `force`: it goes on without
 /// that one then, and what the snapshot has of it is kept until a bottle has it again (take).
 pub(super) fn resume(
+    held: &lock::Held,
     engine: &Engine,
     repo: &Repo,
     thread: &Thread,
@@ -482,7 +489,7 @@ pub(super) fn resume(
     // Saved before the bottle's made: having a repo that no snapshot has yet is nothing to undo.
     let has = with_others(engine.task(), repo, thread, false)?;
     if has != *thread {
-        save(repo, &has, Vec::new())?;
+        save(held, repo, &has, Vec::new())?;
     }
     let thread = &has;
     let slot = snapshot(repo, thread).unwrap();
@@ -496,7 +503,7 @@ pub(super) fn resume(
         .filter(|c| c.is_there() && slot.join(&c.archive).exists())
         .map(|c| c.path)
         .collect();
-    make_bottle(engine, repo, thread, &restored)?;
+    make_bottle(held, engine, repo, thread, &restored)?;
     let done = (|| -> Result<(), String> {
         for checkout in checkouts(repo, thread)
             .into_iter()

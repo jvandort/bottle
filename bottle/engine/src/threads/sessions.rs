@@ -221,15 +221,15 @@ pub(super) fn ensure_running(
     force: bool,
 ) -> Result<(), String> {
     if state_of(engine, repo, thread)? == State::Running {
-        return start_sidecar(engine, repo, thread, false);
+        return start_sidecar(engine, repo, thread, None);
     }
-    let (_held, thread) = &lock::take(engine.task(), repo, thread, "started")?;
+    let (held, thread) = &lock::take(engine.task(), repo, thread, "started")?;
     engine.forget(&[thread.bottle.clone(), thread.sidecar_bottle()]);
     let was = state_of(engine, repo, thread)?;
     match was {
         State::Paused => {
             crate::task::say!(engine.task(), "threads", "Resuming thread {}...", thread.name);
-            resume(engine, repo, thread, force)?;
+            resume(held, engine, repo, thread, force)?;
         }
         State::Missing => {
             return Err(format!(
@@ -262,7 +262,7 @@ pub(super) fn ensure_running(
     // What it was given while it was stopped, before a sidecar is made with its repos.
     let given;
     let thread = if was != State::Paused && !thread.coming.is_empty() {
-        match bring_repos(engine, repo, thread) {
+        match bring_repos(held, engine, repo, thread) {
             Ok((now, _)) => given = now,
             Err(e) => {
                 engine.task().check()?;
@@ -281,7 +281,7 @@ pub(super) fn ensure_running(
     };
     // A resume has made it already, or said why not.
     let bring = matches!(was, State::Stopped | State::Created);
-    start_sidecar(engine, repo, thread, bring)
+    start_sidecar(engine, repo, thread, bring.then_some(held))
 }
 
 pub(super) fn sh(script: impl Into<String>) -> Vec<String> {
