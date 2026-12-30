@@ -237,11 +237,18 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
             runner.configure(bottle.machine(), &network(&bottle)?)?;
             bottle = update(name, |b| b.network_version = NETWORK)?;
         }
-        // To be answered, as it's started.
-        if bottle.stopped {
+        // To be answered, as it's started, and stopped again if it doesn't start.
+        let was_stopped = bottle.stopped;
+        if was_stopped {
             bottle = update(name, |b| b.stopped = false)?;
         }
-        start_machine(known, &bottle)?;
+        if let Err(e) = start_machine(known, &bottle) {
+            if was_stopped {
+                update(name, |b| b.stopped = true)?;
+                known.serve.undoing().sync(None)?;
+            }
+            return Err(e);
+        }
         crate::log::log!("bottles", "{}: started", bottle.name);
         if given {
             // What's set up in it for its policy, again; one made with this policy has all it needs
