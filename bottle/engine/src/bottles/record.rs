@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::control::Remote;
+use crate::lock::{Held, Lock};
 use crate::services::GIT_HOST;
 use crate::specs::Spec;
 use crate::store;
@@ -282,26 +283,45 @@ pub fn get(name: &str) -> Result<Bottle, String> {
     })
 }
 
-/// Write the bottle's record where it is, else in thread directory `owner`'s.
-pub(super) fn save(bottle: &Bottle, owner: Option<&Path>) -> Result<(), String> {
-    let path = match records().remove(&bottle.name) {
-        Some(path) => path,
-        None => match owner {
-            Some(owner) => owner.join(RECORDS).join(format!("{}.json", bottle.name)),
-            None => {
-                return Err(format!(
-                    "bottle {} has no record, and no thread to keep one",
-                    bottle.name
-                ));
-            }
-        },
-    };
+/// The lock on the record at `path`, held while it's read and written, so that what one writer
+/// changes another doesn't undo. Each change is short: what's done meanwhile to the bottle itself is
+/// its thread's lock's.
+fn lock(path: &Path) -> Result<Held, String> {
+    Lock::at(path.with_extension("lock")).wait("changing its record")
+}
+
+/// A new bottle's record, in thread directory `owner`'s, or where one of its name is already.
+pub(super) fn make(bottle: &Bottle, owner: &Path) -> Result<(), String> {
+    let path = records()
+        .remove(&bottle.name)
+        .unwrap_or_else(|| owner.join(RECORDS).join(format!("{}.json", bottle.name)));
+    fs::create_dir_all(path.parent().unwrap()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let _held = lock(&path)?;
     store::write_json(&path, bottle)
+}
+
+/// The bottle, as `change` changes it, written: what it is once its record's lock is held, so only
+/// what `change` sets is set, and nothing another writer changed meanwhile is undone.
+pub(super) fn update(name: &str, change: impl FnOnce(&mut Bottle)) -> Result<Bottle, String> {
+    let path = records()
+        .remove(name)
+        .ok_or_else(|| format!("bottle {name} has no record"))?;
+    let _held = lock(&path)?;
+    let mut bottle: Bottle = store::read_json(&path)?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .ok_or_else(|| format!("bottle {name} has no record"))?;
+    change(&mut bottle);
+    store::write_json(&path, &bottle)?;
+    Ok(bottle)
 }
 
 pub(super) fn forget(name: &str) {
     if let Some(path) = records().remove(name) {
+        let Ok(_held) = lock(&path) else { return };
         let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("lock"));
         // A thread's bottles/, with none left.
         let _ = fs::remove_dir(path.parent().unwrap());
     }
@@ -309,7 +329,6 @@ pub(super) fn forget(name: &str) {
 
 /// Record that the bottle is being used now (its last_active).
 pub fn touch(name: &str) -> Result<(), String> {
-    let mut bottle = get(name)?;
-    bottle.last_active = now();
-    save(&bottle, None)
+    get(name)?;
+    update(name, |b| b.last_active = now()).map(drop)
 }

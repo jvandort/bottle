@@ -13,7 +13,7 @@ use crate::{auth, builds, features, images};
 
 use super::bind::binding;
 use super::record::Made;
-use super::record::{forget, save};
+use super::record::{forget, make, update};
 use super::state::Known;
 use super::{Bottle, NETWORK, USER, get};
 
@@ -208,8 +208,8 @@ pub fn start(known: &Known, name: &str) -> Result<Bottle, String> {
 fn rebind(known: &Known, bottle: &mut Bottle) -> Result<(), String> {
     if bottle.stopped {
         known.serve.bind(binding(known.task(), bottle)?)?;
-        bottle.stopped = false;
-        save(bottle, None)
+        *bottle = update(&bottle.name, |b| b.stopped = false)?;
+        Ok(())
     } else if bottle.runner == runners::LOCAL {
         known.serve.start().map(|_| ())
     } else {
@@ -243,14 +243,12 @@ pub fn ensure_running(known: &Known, name: &str) -> Result<Bottle, String> {
         if given {
             // Made with another policy than this one: given it now.
             runner.configure(bottle.machine(), &network(&bottle)?)?;
-            bottle.network_version = NETWORK;
-            save(&bottle, None)?;
+            bottle = update(name, |b| b.network_version = NETWORK)?;
         }
         start_machine(known, &bottle)?;
         crate::log::log!("bottles", "{}: started", bottle.name);
         if bottle.stopped {
-            bottle.stopped = false;
-            save(&bottle, None)?;
+            bottle = update(name, |b| b.stopped = false)?;
         }
         if given {
             // What's set up in it for its policy, again; one made with this policy has all it needs
@@ -278,7 +276,7 @@ pub(super) fn place(runner: &str) -> String {
 /// Give the stopped bottle what `spec` says of what a machine can be given once it's made: its memory,
 /// and whether it runs VMs of its own. The rest of its spec is its image's, or its disk's, and stays.
 pub fn refit(known: &Known, name: &str, spec: &Spec) -> Result<(), String> {
-    let mut bottle = get(name)?;
+    let bottle = get(name)?;
     let same = |b: &Bottle| b.spec.memory == spec.memory && b.spec.nested == spec.nested;
     if same(&bottle) {
         return Ok(());
@@ -298,8 +296,7 @@ pub fn refit(known: &Known, name: &str, spec: &Spec) -> Result<(), String> {
         memory_mib(Some(&wanted.memory))?,
         wanted.nested,
     )?;
-    bottle.spec = wanted;
-    save(&bottle, None)?;
+    let bottle = update(name, |b| b.spec = wanted)?;
     crate::log::log!(
         "bottles",
         "{name}: has {} of memory now{}",
@@ -316,10 +313,9 @@ pub fn refit(known: &Known, name: &str, spec: &Spec) -> Result<(), String> {
 /// Stop the bottle's machine, its disk kept, and have bottle serve let go of it until it's started
 /// (Bottle::stopped). One stopped already is let go of all the same.
 pub fn stop(known: &Known, name: &str) -> Result<(), String> {
-    let mut bottle = get(name)?;
+    get(name)?;
+    let bottle = update(name, |b| b.stopped = true)?;
     let runner = runner_of(known.task(), &bottle)?;
-    bottle.stopped = true;
-    save(&bottle, None)?;
     known.forget(name);
     let running =
         || Ok::<_, String>(runner.state(bottle.machine())? == Some(listing::State::Running));
@@ -335,8 +331,7 @@ pub fn stop(known: &Known, name: &str) -> Result<(), String> {
     });
     if let Err(e) = stopped {
         // It runs on, answered as before.
-        bottle.stopped = false;
-        save(&bottle, None)?;
+        let bottle = update(name, |b| b.stopped = false)?;
         known.serve.bind(binding(known.task(), &bottle)?)?;
         return Err(format!("couldn't stop {name}: {e}"));
     }
@@ -394,7 +389,7 @@ pub fn exec_command(
 /// half-deleted. If a step fails, the record stays (marked broken) so the next delete can retry.
 pub fn delete(known: &Known, name: &str) -> Result<(), String> {
     known.forget(name);
-    let mut bottle = get(name)?;
+    let bottle = get(name)?;
     // The registry says the machine is the bottle's: a machine has no labels to ask.
     let runner = runner_of(known.task(), &bottle)?;
     let mut failures = Vec::new();
@@ -411,8 +406,7 @@ pub fn delete(known: &Known, name: &str) -> Result<(), String> {
             "{name}: deleting left parts behind: {}",
             failures.join("; ")
         );
-        bottle.status = Made::Broken;
-        save(&bottle, None)?;
+        update(name, |b| b.status = Made::Broken)?;
         return Err(format!(
             "couldn't fully delete {name} ({}); try again, and what's left is deleted",
             failures.join("; ")
@@ -440,7 +434,7 @@ pub fn abandon(known: &Known, name: &str) -> Result<Bottle, String> {
 /// A bottle abandoned, bottle's again, its record in thread directory `owner`.
 pub fn readopt(known: &Known, bottle: &Bottle, owner: &std::path::Path) -> Result<(), String> {
     known.forget(&bottle.name);
-    save(bottle, Some(owner))?;
+    make(bottle, owner)?;
     crate::log::log!("bottles", "{}: readopted", bottle.name);
     Ok(())
 }

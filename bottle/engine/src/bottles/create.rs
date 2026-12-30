@@ -20,7 +20,7 @@ use super::machine::{
     point_at_host, sh, start_machine, verify_contract,
 };
 use super::record::Made;
-use super::record::{now, save};
+use super::record::{make, now, update};
 use super::state::Known;
 use super::{Bottle, CONTEXT_FILE, Mount, NETWORK, ORIGIN, SshGrant, USER, load};
 
@@ -344,8 +344,8 @@ pub(super) fn bring_up(
             bottle.machine()
         ));
     }
-    save(&bottle, Some(owner))?;
-    let mut bottle = match run_machine(known, bottle.clone(), mounted, restored, image) {
+    make(&bottle, owner)?;
+    let bottle = match run_machine(known, bottle.clone(), mounted, restored, image) {
         Ok(bottle) => bottle,
         Err(failure) => {
             crate::task::say!(
@@ -360,9 +360,7 @@ pub(super) fn bring_up(
             return Err(failure);
         }
     };
-    bottle.status = Made::Ready;
-    save(&bottle, None)?;
-    Ok(bottle)
+    update(&bottle.name, |b| b.status = Made::Ready)
 }
 
 /// Where a checkout starts: a branch (the repo's, else origin's), else any commit; by default
@@ -490,10 +488,9 @@ pub(super) fn run_machine(
         );
         // Without the objects, it hasn't what its refs are of until it's fetched them.
         refs.retain(|path, _| !fetched.contains(path));
-        save(&bottle, None)?;
+        update(&bottle.name, |b| b.mounts = bottle.mounts.clone())?;
     }
-    bottle.network_version = NETWORK;
-    save(&bottle, None)?;
+    bottle = update(&bottle.name, |b| b.network_version = NETWORK)?;
     start_machine(known, &bottle)?;
     known.task().step("Setting it up", || {
         verify_contract(known.task(), &bottle)?;
@@ -526,7 +523,10 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
         ..before.clone()
     };
     let joined = known.task().step("Letting it into its sidecar", || {
-        save(&bottle, None)?;
+        update(name, |b| {
+            b.ssh = bottle.ssh.clone();
+            b.context = bottle.context.clone();
+        })?;
         known.serve.bind(binding(known.task(), &bottle)?)?;
         point_at_host(known.task(), &bottle)?;
         for grant in &bottle.ssh {
@@ -537,7 +537,10 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
     if let Err(e) = joined {
         let known = &known.undoing();
         (|| {
-            save(&before, None)?;
+            let before = update(name, |b| {
+                b.ssh = before.ssh.clone();
+                b.context = before.context.clone();
+            })?;
             known.serve.bind(binding(known.task(), &before)?)
         })()
         .map_err(|undo| format!("{e}; putting {name} back also failed: {undo}"))?;
@@ -583,14 +586,20 @@ pub fn add_mounts(
     bottle.mounts.extend(mounts.iter().cloned());
     bottle.context = context.into();
     let added = known.task().step("Fetching its repos", || {
-        save(&bottle, None)?;
+        update(name, |b| {
+            b.mounts = bottle.mounts.clone();
+            b.context = bottle.context.clone();
+        })?;
         known.serve.bind(binding(known.task(), &bottle)?)?;
         init_mounts(known.task(), &bottle, &mounts, &[], &BTreeMap::new())
     });
     if let Err(e) = added {
         let known = &known.undoing();
         (|| {
-            save(&before, None)?;
+            let before = update(name, |b| {
+                b.mounts = before.mounts.clone();
+                b.context = before.context.clone();
+            })?;
             known.serve.bind(binding(known.task(), &before)?)?;
             exec_setting_up(
                 known.task(),
