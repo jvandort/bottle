@@ -324,7 +324,7 @@ pub struct Branch {
     /// Whether curate has a review of it, which D drops.
     pub review: bool,
     /// What D deletes.
-    pub plan: threads::Plan,
+    pub plan: Box<threads::Plan>,
     /// What only it holds, on disk: what deleting it would free.
     pub size: Size,
     /// What the agent's was before each push that rewrote or deleted it, oldest first.
@@ -382,7 +382,7 @@ impl Branch {
             lanes: "agent".into(),
             local: Vec::new(),
             review: false,
-            plan: threads::Plan {
+            plan: Box::new(threads::Plan {
                 branch: name.into(),
                 lanes: Vec::new(),
                 your_lane: threads::YourLane::None,
@@ -390,7 +390,7 @@ impl Branch {
                 locals: Vec::new(),
                 review: None,
                 versions: Vec::new(),
-            },
+            }),
             size: Size::Known(None),
             versions: Vec::new(),
         }
@@ -491,7 +491,7 @@ pub enum Action {
     /// A thread renamed, as `bottle rename`: the repo, and the thread.
     Rename(Repo, String),
     /// A branch deleted from the thread's lane, the thread being the view's.
-    DeleteBranch(Place, threads::Plan),
+    DeleteBranch(Place, Box<threads::Plan>),
     /// Something of a thread's beside its lanes deleted, in the view's repo.
     DeleteRemnant(PathBuf, Leftover),
     /// A branch of the view's thread reviewed in curate, in its repo.
@@ -978,7 +978,7 @@ fn lane_branch(
         local: at,
         review: plan.review.is_some(),
         size: Size::Pending(plan.walk(place)),
-        plan,
+        plan: Box::new(plan),
         versions,
     }
 }
@@ -3629,7 +3629,7 @@ mod tests {
         };
         assert_eq!((&place, &plan.branch[..]), (&other, "genie/x"));
         // What it was listed with is what's read again once you've said y.
-        assert_eq!(threads::Plan::read(&place, "genie/x").unwrap(), plan);
+        assert_eq!(threads::Plan::read(&place, "genie/x").unwrap(), *plan);
         assert_eq!(plan.locals, ["theirs"]);
         threads::delete_branch(&place, &plan, false).unwrap();
         assert!(

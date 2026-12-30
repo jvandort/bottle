@@ -1029,23 +1029,6 @@ fn c_on_a_threads_branch_begins_its_review_from_a_base_you_pick_and_goes_back_to
     let (code, out) = f.on_terminal(&[], &[(b"THREAD", b"G\r"), (b"genie/fix-it-2", b"c")]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("starts at"), "{out}");
-    // D takes its name typed, as it has a review: y isn't enough.
-    git_in(&f.repo, &["switch", "-q", "main"]);
-    let (code, out) = f.on_terminal(
-        &[],
-        &[
-            (b"THREAD", b"G\r"),
-            (b"genie/fix-it-2", b"D"),
-            (b"Type genie/fix-it-2 to delete it: ", b"y\r"),
-            (b"Kept", b"D"),
-            (b"Type genie/fix-it-2 to delete it: ", b"genie/fix-it-2\r"),
-            (b"Deleted", b"q"),
-        ],
-    );
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("its review in curate"), "{out}");
-    let left = git_in(&f.repo, &["for-each-ref", "--format=%(refname)"]);
-    assert!(!left.contains("fix-it-2"), "{left}");
 }
 
 #[test]
@@ -1208,13 +1191,16 @@ fn d_on_a_threads_branch_drops_its_review_and_whats_left_of_a_thread_is_the_repo
         curate_in(&f.repo, &["list", "--porcelain"]).lines().count(),
         1
     );
-    // Its row says so, and D deletes it with your branch of it and its review.
+    // Its row says so, and D deletes it with your branch of it and its review, its name typed.
     let (code, out) = f.on_terminal(
         &[],
         &[
             (b"THREAD", b"G\r"),
             (b"review", b"D"),
-            (b"[y/N]", b"y\r"),
+            // y isn't enough, as it has a review.
+            (b"Type genie/fix-it-1 to delete it: ", b"y\r"),
+            (b"Kept", b"D"),
+            (b"Type genie/fix-it-1 to delete it: ", b"genie/fix-it-1\r"),
             (b"Deleted", b"q"),
         ],
     );
