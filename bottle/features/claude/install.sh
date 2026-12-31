@@ -70,7 +70,8 @@ install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude"
 # snapshot leaves ~/.claude/plugins out. The commands also write a machine and
 # user ID to ~/.claude.json and its backup, which every bottle from the image
 # would share, and settings to settings.json. So the plugin is installed before
-# those two files are written afresh, and the backup is deleted.
+# those two files are written afresh, and the backup is deleted. Nonessential
+# traffic is off as its telemetry, unsent, would be left in the image too.
 marketplace=/usr/local/share/bottle/claude-plugins
 install -d "$marketplace/.claude-plugin" "$marketplace/events/.claude-plugin"
 cat > "$marketplace/.claude-plugin/marketplace.json" <<JSON
@@ -92,8 +93,9 @@ cat > "$marketplace/events/.claude-plugin/plugin.json" <<JSON
   }
 }
 JSON
-HOME="$home" claude plugin marketplace add "$marketplace"
-HOME="$home" claude plugin install events@bottle
+for args in "marketplace add $marketplace" "install events@bottle"; do
+  HOME="$home" CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude plugin $args
+done
 rm -rf "$home/.claude/backups"
 chown -R "$_REMOTE_USER:$_REMOTE_USER" "$home/.claude"
 
