@@ -59,6 +59,44 @@ install -m 0755 bottle-statusline /usr/local/bin/bottle-statusline
 case "$THEME" in *[!a-z-]*) echo "claude: theme must be a theme name like dark, not '$THEME'" >&2; exit 1 ;; esac
 home="$_REMOTE_USER_HOME"
 install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude"
+
+# The channel, as a Claude Code plugin, events@bottle, from a marketplace in the
+# image. Claude Code asks to confirm a channel that is only an MCP server each
+# time it starts. It doesn't ask about a plugin that allowedChannelPlugins, in
+# the managed settings below, allows. bottle starts Claude with the plugin's
+# channel if the marketplace is here (sessions.rs).
+#
+# Installing the plugin needs no network. A resume keeps the install, as a
+# snapshot leaves ~/.claude/plugins out. The commands also write a machine and
+# user ID to ~/.claude.json and its backup, which every bottle from the image
+# would share, and settings to settings.json. So the plugin is installed before
+# those two files are written afresh, and the backup is deleted.
+marketplace=/usr/local/share/bottle/claude-plugins
+install -d "$marketplace/.claude-plugin" "$marketplace/events/.claude-plugin"
+cat > "$marketplace/.claude-plugin/marketplace.json" <<JSON
+{
+  "name": "bottle",
+  "description": "Claude Code plugins for bottles",
+  "owner": { "name": "bottle" },
+  "plugins": [{ "name": "events", "source": "./events", "description": "Messages between bottles" }]
+}
+JSON
+cat > "$marketplace/events/.claude-plugin/plugin.json" <<JSON
+{
+  "name": "events",
+  "version": "1.0.0",
+  "description": "Messages between bottles",
+  "author": { "name": "bottle" },
+  "mcpServers": {
+    "events": { "command": "/usr/local/bin/bottle-event", "args": ["serve"] }
+  }
+}
+JSON
+HOME="$home" claude plugin marketplace add "$marketplace"
+HOME="$home" claude plugin install events@bottle
+rm -rf "$home/.claude/backups"
+chown -R "$_REMOTE_USER:$_REMOTE_USER" "$home/.claude"
+
 cat > "$home/.claude/settings.json" <<JSON
 {
   "permissions": { "defaultMode": "$PERMISSIONMODE" },
@@ -73,9 +111,7 @@ cat > "$home/.claude/settings.json" <<JSON
 }
 JSON
 
-# Claude's own state file: first-run setup done, and the channel, as a user
-# MCP server, so a session started with it named in
-# --dangerously-load-development-channels server:events runs it (bottle does).
+# Claude's own state file: first-run setup done.
 # No folder is trusted here. CLAUDE_CODE_SANDBOXED (containerEnv) tells Claude
 # that the bottle is the sandbox, so it asks about none. Trusting / wouldn't
 # do, since Claude looks for a trusted parent no higher than a git repo's root.
@@ -83,10 +119,7 @@ JSON
 # Claude ignores a repo's own permissions.allow without that.
 cat > "$home/.claude.json" <<JSON
 {
-  "hasCompletedOnboarding": true,
-  "mcpServers": {
-    "events": { "type": "stdio", "command": "/usr/local/bin/bottle-event", "args": ["serve"] }
-  }
+  "hasCompletedOnboarding": true
 }
 JSON
 
@@ -102,12 +135,19 @@ JSON
 # The status line is there too, so a thread begun before it was has it once
 # resumed. Claude doesn't set the terminal's title, from what the conversation's
 # about: bottle sets it to the thread's name as it attaches.
+#
+# So is the channel's plugin (above): its marketplace, that it's enabled, and
+# that it may be a channel. allowedChannelPlugins replaces Anthropic's own list,
+# so no other plugin's channel is allowed.
 install -d /etc/claude-code
 command='{ "type": "command", "command": "/usr/local/bin/bottle-event activity", "timeout": 5 }'
 cat > /etc/claude-code/managed-settings.json <<JSON
 {
   "statusLine": { "type": "command", "command": "/usr/local/bin/bottle-statusline" },
   "env": { "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1" },
+  "extraKnownMarketplaces": { "bottle": { "source": { "source": "directory", "path": "$marketplace" } } },
+  "enabledPlugins": { "events@bottle": true },
+  "allowedChannelPlugins": [{ "marketplace": "bottle", "plugin": "events" }],
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [$command] }],
     "PreToolUse": [{ "matcher": "*", "hooks": [$command] }],

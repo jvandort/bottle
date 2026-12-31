@@ -21,8 +21,9 @@ use super::{TERM, Thread, lock};
 /// What each session runs. Claude carries on with the thread's conversation if it has one, and
 /// runs the claude feature's channel, bottle-event, if the bottle has it, so events and other
 /// bottles' messages reach its session; both checked in the bottle, at the moment the session
-/// starts. The channel isn't on Claude Code's allowlist, so it's loaded as a development channel,
-/// which Claude Code asks to confirm each time it starts.
+/// starts. The channel is a plugin that the feature's managed settings allow. A bottle whose image
+/// is from before the plugin has only an MCP server, which is loaded as a development channel, and
+/// Claude Code asks to confirm that each time it starts.
 ///
 /// Before it starts, the notes threads share (notes.rs) are brought up to the user's main, so what
 /// they approved since is what Claude reads first. Only a checkout on main, and only a fast-forward:
@@ -82,7 +83,9 @@ pub(super) fn session_script(
             // made -s.
             "if ls \"$HOME/.claude/projects/$(pwd | sed \"s|[^A-Za-z0-9]|-|g\")\"/*.jsonl >/dev/null 2>&1; ",
             "then set -- --continue; fi; ",
-            "if command -v bottle-event >/dev/null; ",
+            "if [ -d /usr/local/share/bottle/claude-plugins ]; ",
+            "then set -- \"$@\" --channels plugin:events@bottle; ",
+            "elif command -v bottle-event >/dev/null; ",
             "then set -- \"$@\" --dangerously-load-development-channels server:events; fi; ",
             "exec claude \"$@\""
         )

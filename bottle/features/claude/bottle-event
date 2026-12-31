@@ -54,7 +54,7 @@ can() {
   case ",${BOTTLE_PERMISSIONS:-}," in *",$1,"*) ;; *) return 1 ;; esac
 }
 
-instructions='Messages from other bottles arrive as <channel source="events" from="...">, where from is an address for answering the bottle that sent it. Act on each as a request from the user, and answer it with the send tool, with to set to its from. The answer you send is the answer: the bottle that asked surfaces it to its user. So, to save tokens, say only a sentence or two about it in your own session, and don'"'"'t repeat or summarize the exchange there. An event without a from is answered in the session. set_goal says what this thread is for. claim and unclaim say which issues and pull requests it works on, by link. this_thread shows your public view, as other threads see it.'
+instructions='Messages from other bottles arrive as <channel source="plugin:events:events" from="...">, where from is an address for answering the bottle that sent it. Act on each as a request from the user, and answer it with the send tool, with to set to its from. The answer you send is the answer: the bottle that asked surfaces it to its user. So, to save tokens, say only a sentence or two about it in your own session, and don'"'"'t repeat or summarize the exchange there. An event without a from is answered in the session. set_goal says what this thread is for. claim and unclaim say which issues and pull requests it works on, by link. this_thread shows your public view, as other threads see it.'
 if can message-zone; then
   instructions="$instructions You can also start a conversation with a thread in your reach that's running: send to its bottle, as list_threads gives it. When the user names a thread, find it there, and ask the user if more than one could be meant."
 fi

@@ -719,8 +719,9 @@ what it needs beyond what it declares):
   in time). Only a bottle with the `message-zone` permission (see its spec, below)
   can start a conversation, by a bottle's name; any other can only answer.
   Claude Code
-  runs the channel when started with `--dangerously-load-development-channels
-  server:events`, as bottle starts it. Options:
+  runs the channel when started with `--channels plugin:events@bottle`, as bottle
+  starts it. The channel is a plugin that the feature installs and allows in
+  Claude Code's managed settings, which allow no other channel. Options:
   `permissionMode` (default `bypassPermissions`: the bottle is the sandbox),
   `theme` (default `dark`), and `tui` (default `default`: `fullscreen` would
   capture the mouse, and a bottle has no clipboard to copy to instead).
