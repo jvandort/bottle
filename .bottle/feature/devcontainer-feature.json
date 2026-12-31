@@ -1,6 +1,6 @@
 {
   "name": "bottle's build",
-  "description": "What `cargo xtask dist` needs to build both Linux distributions, in a bottle made for this repo and in a Mac's build VM (xtask/src/builder.rs): Rust's musl targets, musl's gcc for this machine's architecture, and for the other one its cross gcc, musl, and kernel headers; bsdtar to open x86_64's kernel package.",
+  "description": "What `cargo xtask dist` needs to build both Linux distributions, in a bottle made for this repo and in a Mac's build VM (xtask/src/builder.rs): Rust's musl targets, musl's gcc for this machine's architecture, and for the other one its cross gcc, musl, and kernel headers; bsdtar to open x86_64's kernel package; flex, bison, bc, and libelf's headers for Linux's own build (`cargo xtask kernel`).",
   "dependsOn": {
     "rust": {
       "targets": "aarch64-unknown-linux-musl,x86_64-unknown-linux-musl"
@@ -20,7 +20,11 @@
           "musl-dev:amd64",
           "musl-dev:arm64",
           "linux-libc-dev-amd64-cross",
-          "linux-libc-dev-arm64-cross"
+          "linux-libc-dev-arm64-cross",
+          "flex",
+          "bison",
+          "bc",
+          "libelf-dev"
         ]
       }
     }

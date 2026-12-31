@@ -71,9 +71,11 @@ const INIT: &str =
     "init=/init.krun PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// libkrun's own command line (its DEFAULT_KERNEL_CMDLINE, as of 2.0.0), which it only gives a
-/// kernel of libkrunfw's: one of ours is given it here.
+/// kernel of libkrunfw's: one of ours is given it here. Then `swiotlb=noforce`: the kernel keeps no
+/// bounce buffer, which a VM over 4 GiB on x86_64 otherwise holds 64 MiB of for as long as it runs.
+/// No device of libkrun's bounces, since they read the guest's memory where it is.
 const KERNEL_CMDLINE: &str = "reboot=k panic=-1 panic_print=0 nomodule console=hvc0 \
-                              rootfstype=virtiofs rw quiet no-kvmapf";
+                              rootfstype=virtiofs rw quiet no-kvmapf swiotlb=noforce";
 
 /// How the kernel file is: on arm64 an Image (libkrun's raw format); on x86_64 an ELF, which
 /// libkrun loads by its segments' addresses (`cargo xtask dist` wraps libkrunfw's kernel in one).

@@ -1,10 +1,13 @@
-//! The kernel a distribution's VMs boot: libkrunfw's, out of its release, as an Image (arm64) or an ELF (x86_64).
+//! The bootstrap kernel: libkrunfw's, out of its release, as an Image (arm64) or an ELF (x86_64).
+//! It boots only the builder (see builder.rs), the VM our own kernel is built in (see
+//! own_kernel.rs), which is what a distribution's VMs boot.
 
+use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{copy, fetch, run, step};
+use super::{copy, fetch, run, step, target};
 
 use super::Result;
 
@@ -23,13 +26,18 @@ pub(super) const KERNEL_X86_64: (&str, &str) = (
     "bbe49a97488feeda3fbec9fed5cac2193ee022e352ab2745f709ed64d5d622db",
 );
 
+/// The bootstrap kernel, for this machine's architecture, the builder's: downloaded if it isn't
+/// here.
+pub(super) fn bootstrap_kernel() -> Result<PathBuf> {
+    let out = target().join("bootstrap");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    kernel(env::consts::ARCH, &target().join("kernel"), &out)?;
+    Ok(out.join("kernel"))
+}
+
 /// The kernel for `arch`, into `out`, by way of `cache`.
-pub(super) fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
+fn kernel(arch: &str, cache: &Path, out: &Path) -> Result<()> {
     fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    // What an older dist had: the library libkrun loaded, and what bottle-runner was, alone.
-    for old in ["libkrunfw.so.5", "bottle-vm"] {
-        let _ = fs::remove_file(out.join(old));
-    }
     match arch {
         "aarch64" => {
             let image = cache.join(format!("kernel-{VERSION}-aarch64"));

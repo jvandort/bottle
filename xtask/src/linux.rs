@@ -4,7 +4,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use super::{Profile, agents, beside_cli, cargo, copy, step, target};
+use super::{Profile, agents, cargo, copy, kernel_beside, mke2fs_beside, step, target};
 
 use super::Result;
 
@@ -28,7 +28,10 @@ pub(super) fn linux_dists(profile: Profile, dists: &[(String, PathBuf)]) -> Resu
             .zip(&cs)
             .zip(&arches)
             .map(|(((triple, out), c), arch)| {
-                scope.spawn(move || beside_cli(profile, triple, arch, Some(c), out))
+                scope.spawn(move || {
+                    mke2fs_beside(profile, triple, Some(c), out)
+                        .and_then(|()| kernel_beside(arch, out))
+                })
             })
             .collect();
         let built = linux_clis(profile, dists, &arches, &cs);

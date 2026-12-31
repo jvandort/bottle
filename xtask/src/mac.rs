@@ -4,27 +4,26 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
-use super::{Profile, agents, beside_cli, cargo, copy, root, run, same_time, step, target};
+use super::{
+    Profile, agents, cargo, copy, kernel_beside, mke2fs_beside, root, run, same_time, step, target,
+};
 
 use super::Result;
 
-/// The Mac's distribution, built on a Mac. mke2fs and the kernel, while cargo builds.
+/// The Mac's distribution, built on a Mac: what runs the builder, then the kernel, built in it.
 pub(super) fn mac_dist(profile: Profile, out: &Path) -> Result<()> {
+    mac_runner(profile, out)?;
+    kernel_beside(env::consts::ARCH, out)
+}
+
+/// The Mac's distribution but its kernel: bottle-runner, and mke2fs, built while cargo builds. What
+/// runs the builder, which is given the kernel it boots (see builder.rs).
+pub(super) fn mac_runner(profile: Profile, out: &Path) -> Result<()> {
     std::thread::scope(|scope| {
-        let beside = scope.spawn(|| {
-            beside_cli(
-                profile,
-                "aarch64-apple-darwin",
-                env::consts::ARCH,
-                None,
-                out,
-            )
-        });
+        let mke2fs = scope.spawn(|| mke2fs_beside(profile, "aarch64-apple-darwin", None, out));
         let built = mac_cli(profile, out);
-        let beside = beside
-            .join()
-            .map_err(|_| "building mke2fs or the kernel panicked")?;
-        built.and(beside)
+        let mke2fs = mke2fs.join().map_err(|_| "building mke2fs panicked")?;
+        built.and(mke2fs)
     })
 }
 

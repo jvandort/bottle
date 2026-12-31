@@ -3,18 +3,25 @@
 //!     cargo xtask dist [--release] [--target TRIPLE]... [--out DIR]
 //!     cargo xtask test [--root] [--vm] [-- CARGO_TEST_ARGS...]
 //!     cargo xtask libkrun
+//!     cargo xtask kernel [--arch ARCH]...
+//!     cargo xtask kernelception
+//!     cargo xtask kernel-minimize --arch ARCH [--test COMMAND] [OPTIONS]
 //!
 //! `test` is the workspace's tests, with the programs they run built for them (see test.rs).
 //! `libkrun` is libkrun as bottle-vm links it, upstream's with this repo's patches, which the
 //! workspace takes from .libkrun (see libkrun.rs): `dist` and `test` make it first.
+//! `kernel` is a kernel built from source (see own_kernel.rs); `kernelception`, that kernel building
+//! itself (see kernelception.rs); `kernel-minimize`, which of its options a bottle still needs,
+//! found by trial (see kernel_minimize.rs).
 //!
 //! Builds a distribution for each TRIPLE (this machine's own, if none is given) into
 //! $CARGO_TARGET_DIR's dist for this machine's own, or dist-TRIPLE for another (target/, if it isn't
 //! set); into DIR instead, for one TRIPLE. A distribution is bottle-runner, with the agent its VMs run built into it (a static Linux build of
 //! bottle-agent for the target's architecture, the VMs'), and libkrun linked into it, the mke2fs it
-//! runs, built from e2fsprogs' release, beside it, and the kernel the VMs boot: libkrunfw's, a
-//! release of its pinned below, downloaded and checked, as `kernel`: an arm64 Image, out of
-//! upstream's prebuilt bundle, or, on x86_64, an ELF of the kernel in upstream's library.
+//! runs, built from e2fsprogs' release, beside it, and the kernel the VMs boot, as `kernel`: our
+//! own, built from Linux's source (see own_kernel.rs), on Linux here, on a Mac in the builder, and
+//! only when what it's built from has changed. (libkrunfw's kernel, downloaded, boots only the
+//! builder: see kernel.rs.)
 //!
 //! TRIPLE is one of TARGETS: aarch64-apple-darwin, built on a Mac, with bottle-runner signed with the
 //! hypervisor entitlement; or Linux on arm64 or x86_64, static with musl, so it runs on any
@@ -25,8 +32,9 @@
 //! What it needs: rustup's musl target for the VMs' architecture, curl and make; on a Mac, Xcode's
 //! command line tools; on Linux, gcc, musl's specs for the target (Debian's musl-tools, or for
 //! another architecture its cross gcc, gcc-x86-64-linux-gnu say, with musl-dev:amd64 and
-//! linux-libc-dev-amd64-cross), and the kernel's headers. Cargo's builds, and this step's, are in
-//! $CARGO_TARGET_DIR if it's set.
+//! linux-libc-dev-amd64-cross), the kernel's headers, and for the kernel flex, bison, bc and
+//! libelf's headers (see own_kernel.rs). Cargo's builds, and this step's, are in $CARGO_TARGET_DIR
+//! if it's set.
 //!
 //! Incremental: cargo builds what's changed, and a file of the distribution is copied (and on a Mac
 //! signed) only when what it's copied from has. One build of a distribution at a time: another
@@ -43,11 +51,13 @@
 //! Every distribution has a manifest of its files (MANIFEST): each one's sha256 and name, as
 //! sha256sum writes them, which is what a runner's copy is compared with (bottle/engine/src/runner/ssh.rs).
 
-use kernel::kernel;
+use kernel_minimize::kernel_minimize;
+use kernelception::kernelception;
 use libkrun::libkrun;
 use linux::{LinuxC, linux_dists};
-use mac::mac_dist;
+use mac::{mac_dist, mac_runner};
 use mke2fs::mke2fs;
+use own_kernel::{own_kernels, parse_kernel};
 
 mod builder;
 
@@ -58,10 +68,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod kernel;
+mod kernel_minimize;
+mod kernelception;
 mod libkrun;
 mod linux;
 mod mac;
 mod mke2fs;
+mod own_kernel;
 mod test;
 
 fn main() -> ExitCode {
@@ -72,10 +85,16 @@ fn main() -> ExitCode {
         }
         Some("test") => test::test(&args[1..]),
         Some("libkrun") if args.len() == 1 => libkrun(),
+        Some("kernel") => parse_kernel(&args[1..]).and_then(|arches| own_kernels(&arches)),
+        Some("kernelception") if args.len() == 1 => kernelception(),
+        Some("kernel-minimize") => kernel_minimize(&args[1..]),
         _ => Err(
             "usage: cargo xtask dist [--release] [--target TRIPLE]... [--out DIR]\n       \
                   cargo xtask test [--root] [--vm] [-- CARGO_TEST_ARGS...]\n       \
-                  cargo xtask libkrun"
+                  cargo xtask libkrun\n       \
+                  cargo xtask kernel [--arch ARCH]...\n       \
+                  cargo xtask kernelception\n       \
+                  cargo xtask kernel-minimize --arch ARCH [--test COMMAND] [OPTIONS]"
                 .into(),
         ),
     };
@@ -325,16 +344,10 @@ fn agents(profile: Profile, arches: &[&str]) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// What a distribution has beside bottle-runner, none of it cargo's: mke2fs, built for `triple`, and
-/// the kernel for `arch`, the VMs' architecture. A release's Linux mke2fs is stripped (static, it
-/// carries musl's symbols too); a Mac's links libSystem, and is left as the linker signed it.
-fn beside_cli(
-    profile: Profile,
-    triple: &str,
-    arch: &str,
-    c: Option<&LinuxC>,
-    out: &Path,
-) -> Result<()> {
+/// mke2fs, built for `triple`, beside bottle-runner in `out`. A release's Linux mke2fs is stripped
+/// (static, it carries musl's symbols too); a Mac's links libSystem, and is left as the linker
+/// signed it.
+fn mke2fs_beside(profile: Profile, triple: &str, c: Option<&LinuxC>, out: &Path) -> Result<()> {
     let mke2fs = mke2fs(&target().join("mke2fs"), triple, c)?;
     let copied = out.join("mke2fs");
     if copy(&mke2fs, &copied)?
@@ -346,7 +359,18 @@ fn beside_cli(
         // Stripping changed it: its time says again what it's a copy of (see copy).
         same_time(&mke2fs, &copied)?;
     }
-    kernel(arch, &target().join("kernel"), out)
+    Ok(())
+}
+
+/// Our own kernel for `arch`, the VMs' architecture, built if it isn't (see own_kernel.rs), beside
+/// bottle-runner in `out`.
+fn kernel_beside(arch: &str, out: &Path) -> Result<()> {
+    let kernel = own_kernel::own_kernel_for(arch)?;
+    // What an older dist had: the library libkrun loaded, and what bottle-runner was, alone.
+    for old in ["libkrunfw.so.5", "bottle-vm"] {
+        let _ = fs::remove_file(out.join(old));
+    }
+    copy(&kernel, &out.join("kernel")).map(drop)
 }
 
 /// The file at `(url, sha256)`, downloaded into `cache` if it isn't there, and checked.

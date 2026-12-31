@@ -71,6 +71,10 @@ name = "git"
 required-features = ["integration"]
 
 [[test]]
+name = "guest_kernel"
+required-features = ["integration"]
+
+[[test]]
 name = "krun_contract"
 required-features = ["integration"]
 
