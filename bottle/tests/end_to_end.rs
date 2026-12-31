@@ -3,7 +3,7 @@
 //! its machine. Only with `cargo xtask test
 //! --vm` (harness::real_bottle_runner).
 //!
-//! Makes one thread, `e2e`, from a clone of this repo, its spec `tools` and 8G, and deletes it after.
+//! Makes one thread, `e2e`, from a repo of one commit, its spec `tools` and 8G, and deletes it after.
 //! Its BOTTLE_VM_HOME is $BOTTLE_E2E_HOME (default /tmp/bottle-e2e), kept between runs so the images it
 //! builds are reused: the first run builds them, which takes minutes. Its bottle home, and so its
 //! bottle serve, is its own, in it. Needs the network: the bottle reaches example.com.
@@ -129,15 +129,24 @@ fn a_thread_end_to_end() {
     let work = std::env::temp_dir().join(format!("bottle-e2e-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).unwrap();
+    // A repo of one commit, and nothing of bottle's own, whose .bottle would give the thread's image
+    // bottle's build: Rust and both architectures' gcc, minutes more to download the first time.
     let repo = work.join("repo");
-    let checkout = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    // Its objects its own: a checkout in a bottle borrows them from a mount this machine won't have.
+    let r = repo.display().to_string();
+    harness::git(&["init", "-q", "-b", "main", &r]);
+    fs::write(repo.join("README"), "e2e\n").unwrap();
+    harness::git(&["-C", &r, "add", "README"]);
     harness::git(&[
-        "clone",
+        "-C",
+        &r,
+        "-c",
+        "user.name=e2e",
+        "-c",
+        "user.email=e2e@bottle.host",
+        "commit",
         "-q",
-        "--no-local",
-        checkout,
-        &repo.display().to_string(),
+        "-m",
+        "e2e",
     ]);
     let s = |p: &PathBuf| p.display().to_string();
     let env = vec![
