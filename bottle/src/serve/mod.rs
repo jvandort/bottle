@@ -172,7 +172,8 @@ pub fn relay<W: Write + Send + 'static>(
 
 /// Passes on what `from` reads as it comes, until it ends: the bytes passed. Not io::copy, whose
 /// splice between a socket and a pipe waits to fill its buffer, where ssh waits for each line. A
-/// read that times out is read again (see RECHECK).
+/// read that times out is read again (see RECHECK), and so is one a signal interrupts, as Linux ends
+/// one that can time out for any signal handled.
 fn pass(from: &mut impl Read, to: &mut impl Write) -> u64 {
     let mut buf = vec![0; 64 * 1024];
     let mut passed = 0;
@@ -181,7 +182,9 @@ fn pass(from: &mut impl Read, to: &mut impl Write) -> u64 {
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) => {}
             Ok(0) | Err(_) => return passed,
             Ok(n) => {
@@ -952,6 +955,24 @@ mod tests {
         // macOS: an unlimited hard limit, and kern.maxfilesperproc below what's asked for.
         assert_eq!(raised(256, None, |n| n <= 24576), 16384);
         assert_eq!(raised(100_000, None, |_| panic!("never lowered")), 100_000);
+    }
+
+    #[test]
+    fn a_read_a_signal_interrupts_is_read_again() {
+        struct Interrupted(u32);
+        impl Read for Interrupted {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(io::ErrorKind::Interrupted.into()),
+                    2 => (&b"late"[..]).read(buf),
+                    _ => Ok(0),
+                }
+            }
+        }
+        let mut got = Vec::new();
+        assert_eq!(pass(&mut Interrupted(0), &mut got), 4);
+        assert_eq!(got, b"late");
     }
 
     #[test]
