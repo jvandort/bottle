@@ -1,21 +1,21 @@
 //! The bottle's own processes kept responsive, whatever else runs out of memory. Work that takes
 //! all of a guest's memory (a Gradle build's daemons, say) doesn't meet the kernel's OOM killer
 //! soon: with no swap, the kernel first reclaims every page it can, the code of whatever's running
-//! among them, so everything crawls, the agent answering the host and the Claude Code the person
+//! among them, so everything crawls, the agent answering the host and the coding agent the person
 //! is talking to with it, while every allocation still, slowly, succeeds.
 //!
 //! So the guest's processes are split, in cgroups (v2, which init mounts): `core`, for what keeps
-//! the bottle usable, this agent (PID 1), shpool, which holds the person's sessions, and Claude
-//! Code; and `work`, for everything else. core's memory.min has the kernel leave what core uses
+//! the bottle usable, this agent (PID 1), shpool, which holds the person's sessions, and what each
+//! session is, a coding agent or a shell; and `work`, for everything else. core's memory.min has the kernel leave what core uses
 //! (up to PROTECTED of the guest's memory) alone when it reclaims: work's pressure is reclaimed
 //! from work, and when that's not enough the kernel's OOM killer picks among work's processes, as
 //! it would have anyway, sooner. Nothing is held back: memory.min protects what core uses, not
 //! what it might, and work has no limit but the guest's. core's cpu.weight has it ahead of work
 //! when both want the CPUs.
 //!
-//! A process starts in its parent's cgroup, and what Claude Code runs is work, so processes are
-//! sorted by name, every SORT, not by where they came from: a command Claude Code runs is in core
-//! only until the next round. What it allocated by then stays core's, as a cgroup's charges don't
+//! A process starts in its parent's cgroup, and what a session runs is work, so processes are
+//! sorted every SORT, by name and by parent: a session is a child of shpool, whatever it's called,
+//! and a command run in one is in core only until the next round. What it allocated by then stays core's, as a cgroup's charges don't
 //! move with a process. core's are also the last the OOM killer picks (CORE_OOM_SCORE_ADJ).
 
 use std::fs;
@@ -28,14 +28,14 @@ const CGROUPS: &str = "/sys/fs/cgroup";
 /// How often processes are sorted into core and work.
 const SORT: Duration = Duration::from_millis(250);
 
-/// What's core, by name (/proc/PID/comm), besides PID 1.
-const CORE: [&str; 2] = ["shpool", "claude"];
+/// What's core, by name, with its children, besides PID 1.
+const SESSIONS: &str = "shpool";
 
 /// core's oom_score_adj (-1000 to 1000): last, but not never, should the whole VM run out.
 const CORE_OOM_SCORE_ADJ: &str = "-900";
 
 /// The most of the guest's memory core's use of is protected from reclaim: what's beyond it, if
-/// Claude Code grows that far, is reclaimed like work's.
+/// a session grows that far, is reclaimed like work's.
 const PROTECTED: u64 = 4;
 
 /// core's cpu.weight, work's the default, 100: core is ahead when both want the CPUs.
@@ -101,9 +101,32 @@ fn total(meminfo: &str) -> Option<u64> {
     Some(kib * 1024)
 }
 
-/// Where a process goes: PID 1 and the names in CORE are core, the rest work.
-fn group(pid: u32, comm: &str) -> Group {
-    if pid == 1 || CORE.contains(&comm) {
+/// A process, as /proc/PID/stat has it.
+#[derive(Debug, PartialEq)]
+struct Process {
+    pid: u32,
+    comm: String,
+    parent: u32,
+}
+
+impl Process {
+    /// "PID (COMM) STATE PPID ...", whose COMM can have spaces and parentheses of its own.
+    fn of(stat: &str) -> Option<Process> {
+        let (pid, rest) = stat.split_once(" (")?;
+        let (comm, rest) = rest.rsplit_once(") ")?;
+        Some(Process {
+            pid: pid.parse().ok()?,
+            comm: comm.into(),
+            parent: rest.split_whitespace().nth(1)?.parse().ok()?,
+        })
+    }
+}
+
+/// Where a process goes: PID 1, shpool, and the children of `all`'s shpools are core, the rest work.
+fn group(process: &Process, all: &[Process]) -> Group {
+    let is_shpool = |p: &Process| p.comm == SESSIONS;
+    let in_session = || all.iter().any(|p| p.pid == process.parent && is_shpool(p));
+    if process.pid == 1 || is_shpool(process) || in_session() {
         Group::Core
     } else {
         Group::Work
@@ -119,16 +142,20 @@ fn sort() {
     let pids = entries
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
+    let mut all = Vec::new();
     for pid in pids {
         // A kernel thread has no command line, nor has a zombie: neither can be moved.
         match fs::read(format!("/proc/{pid}/cmdline")) {
             Ok(cmdline) if !cmdline.is_empty() => {}
             _ => continue,
         }
-        let Ok(comm) = fs::read_to_string(format!("/proc/{pid}/comm")) else {
-            continue;
-        };
-        let group = group(pid, comm.trim_end());
+        if let Ok(stat) = fs::read(format!("/proc/{pid}/stat")) {
+            all.extend(Process::of(&String::from_utf8_lossy(&stat)));
+        }
+    }
+    for process in &all {
+        let pid = process.pid;
+        let group = group(process, &all);
         let Ok(now) = fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
             continue;
         };
@@ -170,13 +197,32 @@ mod tests {
     }
 
     #[test]
-    fn pid_1_shpool_and_claude_are_core_and_the_rest_work() {
-        assert_eq!(group(1, "init.krun"), Group::Core);
-        assert_eq!(group(1926, "shpool"), Group::Core);
-        assert_eq!(group(1942, "claude"), Group::Core);
-        assert_eq!(group(24061, "java"), Group::Work);
-        assert_eq!(group(131, "sshd"), Group::Work);
-        assert_eq!(group(23497, "bash"), Group::Work);
+    fn pid_1_shpool_and_its_sessions_are_core_and_the_rest_work() {
+        let all: Vec<Process> = [
+            "1 (init.krun) S 0 1 1",
+            "1926 (shpool) S 1 1926 1926",
+            "1942 (claude) S 1926 1942 1942",
+            "1950 (bash) S 1926 1950 1950",
+            "24061 (java) S 1942 1942 1942",
+            "131 (sshd) S 1 131 131",
+            "23497 (bash) S 131 23497 23497",
+        ]
+        .iter()
+        .map(|stat| Process::of(stat).unwrap())
+        .collect();
+        let core: Vec<u32> = all
+            .iter()
+            .filter(|p| group(p, &all) == Group::Core)
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(core, [1, 1926, 1942, 1950]);
+    }
+
+    #[test]
+    fn a_process_is_read_whatever_its_name_has_in_it() {
+        let process = Process::of("77 (a) S (b c) R 5 77 77 0").unwrap();
+        assert_eq!((process.comm.as_str(), process.parent), ("a) S (b c", 5));
+        assert_eq!(Process::of("77 (gone"), None);
     }
 
     #[test]

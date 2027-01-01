@@ -2,13 +2,13 @@
 
 mod harness;
 
-use harness::{ATTACH, Bottle, argv, session_command};
+use harness::{Bottle, attach_argv};
 
 /// The picker's entry for a new thread.
 const NEW: &str = "+ new thread";
 
 fn two() -> Bottle {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     f.ok(&["new", "older"]);
     f.ok(&["new", "newer"]);
     f
@@ -31,22 +31,10 @@ fn attached(f: &Bottle) -> Option<String> {
         .map(|e| e["machine"].as_str().unwrap().to_string())
 }
 
-fn attach_argv(session: &str) -> Vec<String> {
-    argv(&[
-        "sh",
-        "-c",
-        ATTACH,
-        "attach",
-        session,
-        &session_command(session),
-        "/workspace/project",
-    ])
-}
-
 #[test]
 fn without_a_terminal_it_says_to_name_one() {
     let f = two();
-    for command in ["claude", "shell", "pause", "delete"] {
+    for command in ["agent", "shell", "pause", "delete"] {
         let out = f.bottle(&[command]);
         assert_eq!(out.code, 1, "{command}");
         assert!(
@@ -74,7 +62,7 @@ fn it_lists_the_threads_most_recent_first() {
 fn it_attaches_to_the_one_chosen() {
     let f = two();
     // Past + new thread and newer, to older.
-    let (code, out) = pick(&f, "claude", b"jj\r", &[]);
+    let (code, out) = pick(&f, "agent", b"jj\r", &[]);
     assert_eq!(code, 0, "{out}");
     assert!(out.find(NEW).unwrap() < out.find("newer").unwrap());
     assert_eq!(attached(&f), Some(f.bottle_name("older")));
@@ -106,14 +94,14 @@ fn only_claude_and_shell_offer_a_new_thread() {
 #[test]
 fn leaving_without_choosing_does_nothing() {
     let f = two();
-    for command in ["claude", "pause", "delete"] {
+    for command in ["agent", "pause", "delete"] {
         let (code, out) = pick(&f, command, b"q", &[]);
         assert_eq!(code, 0, "{command}: {out}");
         assert_eq!(attached(&f), None);
     }
     assert_eq!(f.cli()["machines"].as_object().unwrap().len(), 2);
     // A new thread, but no name.
-    pick(&f, "claude", b"\r", &[(b"The new thread's name: ", b"\r")]);
+    pick(&f, "agent", b"\r", &[(b"The new thread's name: ", b"\r")]);
     assert_eq!(attached(&f), None);
     assert_eq!(f.cli()["machines"].as_object().unwrap().len(), 2);
 }
@@ -129,7 +117,7 @@ fn with_no_threads_only_claude_and_shell_have_anything_to_offer() {
         out.contains("has no threads; start one with `bottle new THREAD`"),
         "{out}"
     );
-    let (_, out) = pick(&f, "claude", b"q", &[]);
+    let (_, out) = pick(&f, "agent", b"q", &[]);
     assert!(out.contains(NEW), "{out}");
 }
 

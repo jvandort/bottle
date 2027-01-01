@@ -13,6 +13,7 @@ use crate::task::Task;
 use crate::zones::Zone;
 use crate::{notes, snapshots};
 
+use super::agent::agent_of;
 use super::{Thread, notes_dir};
 
 /// One repo the thread's bottle checks out.
@@ -131,7 +132,15 @@ fn told(checkouts: &[Checkout]) -> Vec<Told> {
 
 /// What the thread's agent is told, its bottle having `told`, and `sidecar` of its sidecar.
 pub(super) fn thread_advice(zone: &Zone, thread: &Thread, told: &[Told], sidecar: &str) -> String {
-    advice::advice(&thread.name, &zone.name, &thread.repo_notes, told, sidecar)
+    let asked = agent_of(zone, &thread.settings).is_ok_and(|(_, a)| a.message.is_some());
+    advice::advice(
+        &thread.name,
+        &zone.name,
+        &thread.repo_notes,
+        told,
+        sidecar,
+        asked,
+    )
 }
 
 /// The mounts the thread's bottle is made with, its stores of notes made first if they aren't

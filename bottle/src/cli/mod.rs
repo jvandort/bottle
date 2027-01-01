@@ -19,7 +19,7 @@ use clap::ArgMatches;
 
 use bottle_engine::Engine;
 use bottle_engine::task::Task;
-use bottle_engine::threads::{self};
+use bottle_engine::threads::Session;
 use bottle_engine::zones::{self, Which, Zone};
 
 mod admin;
@@ -84,8 +84,8 @@ pub fn main(args: Vec<String>) -> ExitCode {
     let outcome = match name {
         "" => tui::main(engine),
         "new" => new(engine, sub),
-        "claude" => attach(engine, sub, threads::CLAUDE, "claude"),
-        "shell" => attach(engine, sub, threads::SHELL, "shell"),
+        "agent" => attach(engine, sub, Session::Agent, "agent"),
+        "shell" => attach(engine, sub, Session::Shell, "shell"),
         "exec" => exec(engine, sub, false, "exec"),
         "cp" => cp(engine, sub, false, "cp"),
         "pause" => pause(engine, sub),

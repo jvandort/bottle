@@ -523,7 +523,7 @@ fn when(
         Which::Own => "the thread's",
         Which::Sidecar => "it's",
     };
-    let remake = format!("`bottle pause {name}`, then `bottle claude {name}`");
+    let remake = format!("`bottle pause {name}`, then `bottle agent {name}`");
     Ok(match (takes.restart, takes.remake) {
         (false, false) => String::new(),
         (true, false) => format!(". It comes as {it} next started: {restart}"),

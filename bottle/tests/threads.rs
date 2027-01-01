@@ -5,7 +5,7 @@ mod harness;
 
 use std::fs;
 
-use harness::{ATTACH, Bottle, argv, current_slot, git_in, session, session_command};
+use harness::{Bottle, argv, attach_argv, current_slot, git_in, session, session_command};
 use serde_json::{Value, json};
 
 /// A record's mount's remotes, as specs: NAME:fetch=...[,push=...].
@@ -34,6 +34,13 @@ fn started() -> Bottle {
     f
 }
 
+/// The same, its repo's agent claude.
+fn started_with_agent() -> Bottle {
+    let f = Bottle::with_agent();
+    f.ok(&["new", "fix-it"]);
+    f
+}
+
 // --- new ---------------------------------------------------------------------------
 
 #[test]
@@ -42,7 +49,7 @@ fn new_makes_the_bottle_and_lane_and_runs_nothing_in_it() {
     let out = f.ok(&["new", "fix-it"]);
     assert!(out.contains("Started thread fix-it"), "{out}");
     assert!(
-        out.contains("Work in it with: bottle claude fix-it"),
+        out.contains("Work in it with: bottle agent fix-it"),
         "{out}"
     );
     let record = f.record("fix-it");
@@ -158,31 +165,19 @@ fn the_same_thread_name_in_two_repos_gets_two_bottles() {
 
 /// Whether `ran` started a session in the background.
 fn starts_a_session(ran: &[String]) -> bool {
-    ran.get(3..5) == Some(&argv(&["attach", "--background"])[..])
-}
-
-fn attach_argv(session: &str) -> Vec<String> {
-    argv(&[
-        "sh",
-        "-c",
-        ATTACH,
-        "attach",
-        session,
-        &session_command(session),
-        "/workspace/project",
-    ])
+    ran.get(4..6) == Some(&argv(&["attach", "--background"])[..])
 }
 
 #[test]
 fn claude_starts_the_session_once_and_attaches() {
-    let f = started();
-    f.ok(&["claude", "fix-it"]);
+    let f = started_with_agent();
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(
         f.machine("fix-it")["sessions"],
         json!({"claude": session("claude")})
     );
     assert_eq!(f.ran("fix-it").last().unwrap(), &attach_argv("claude"));
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     // Reattached, not started again.
     assert_eq!(
         f.ran("fix-it")
@@ -196,15 +191,15 @@ fn claude_starts_the_session_once_and_attaches() {
 #[test]
 fn the_attach_can_start_its_session_again() {
     // With the command the session was started with, for a session shpool can no longer show.
-    let f = started();
-    f.ok(&["claude", "fix-it"]);
+    let f = started_with_agent();
+    f.ok(&["agent", "fix-it"]);
     let ran = f.ran("fix-it");
     let last = ran.last().unwrap();
-    assert_eq!(last[last.len() - 2], session_command("claude"));
+    assert_eq!(last[last.len() - 3], session_command("claude"));
     let started = ran.iter().find(|r| starts_a_session(r)).unwrap();
     assert_eq!(
         &started[started.len() - 3..],
-        argv(&["--cmd", &last[last.len() - 2], "claude"])
+        argv(&["--cmd", &last[last.len() - 3], "claude"])
     );
 }
 
@@ -215,18 +210,18 @@ fn a_shell_is_a_session_of_its_own() {
     assert_eq!(f.machine("fix-it")["sessions"]["shell"], "exec bash -l");
     let ran = f.ran("fix-it");
     let last = ran.last().unwrap();
-    assert_eq!(last[last.len() - 3], "shell");
+    assert_eq!(last[last.len() - 4], "shell");
 }
 
 #[test]
 fn a_session_whose_program_exited_is_started_again() {
     // shpool still lists it, and attaching would get a plain shell instead.
-    let f = started();
+    let f = started_with_agent();
     f.set_machine(
         "fix-it",
         json!({"sessions": {"claude": session("claude")}, "exited": ["claude"]}),
     );
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert!(
         f.ran("fix-it")
             .contains(&argv(&["shpool", "kill", "claude"]))
@@ -243,11 +238,11 @@ fn a_session_whose_program_exited_is_started_again() {
 
 #[test]
 fn a_stopped_bottle_is_started_and_claude_started_again() {
-    let f = started();
+    let f = started_with_agent();
     // The VM stopped, and its processes with it.
     f.set_machine("fix-it", json!({"state": "stopped", "sessions": {}}));
     let before = f.calls("start").len();
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(
         f.calls("start")[before..],
         [argv(&["start", &f.bottle_name("fix-it")])]
@@ -260,14 +255,14 @@ fn a_stopped_bottle_is_started_and_claude_started_again() {
 
 #[test]
 fn a_missing_bottle_says_where_the_branches_are() {
-    let f = started();
+    let f = started_with_agent();
     let mut state = f.cli();
     state["machines"]
         .as_object_mut()
         .unwrap()
         .remove(&f.bottle_name("fix-it"));
     f.set_cli(&state);
-    let out = f.bottle(&["claude", "fix-it"]);
+    let out = f.bottle(&["agent", "fix-it"]);
     assert_eq!(out.code, 1);
     for said in [
         "is gone, and with it everything that wasn't pushed",
@@ -280,10 +275,10 @@ fn a_missing_bottle_says_where_the_branches_are() {
 
 #[test]
 fn an_unknown_thread_is_started_and_attached_to_if_you_say_so() {
-    let f = started();
-    for session in ["claude", "shell"] {
+    let f = started_with_agent();
+    for (command, session) in [("agent", "claude"), ("shell", "shell")] {
         let name = format!("new-{session}");
-        let (code, out) = f.on_terminal(&[session, &name], &[(b"[y/N] ", b"y\r")]);
+        let (code, out) = f.on_terminal(&[command, &name], &[(b"[y/N] ", b"y\r")]);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains(&format!("has no thread {name}")), "{out}");
         assert!(out.contains("Its threads are fix-it"), "{out}");
@@ -296,9 +291,9 @@ fn an_unknown_thread_is_started_and_attached_to_if_you_say_so() {
 // A name mistyped would make a thread nobody wanted.
 #[test]
 fn an_unknown_thread_is_started_only_if_you_say_so() {
-    let f = started();
+    let f = started_with_agent();
     for answer in [&b"\r"[..], b"n\r"] {
-        let (code, out) = f.on_terminal(&["claude", "fix-tt"], &[(b"[y/N] ", answer)]);
+        let (code, out) = f.on_terminal(&["agent", "fix-tt"], &[(b"[y/N] ", answer)]);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Started nothing"), "{out}");
     }
@@ -308,8 +303,8 @@ fn an_unknown_thread_is_started_only_if_you_say_so() {
 
 #[test]
 fn an_unknown_thread_off_a_terminal_is_refused() {
-    let f = started();
-    let out = f.bottle(&["claude", "fix-tt"]);
+    let f = started_with_agent();
+    let out = f.bottle(&["agent", "fix-tt"]);
     assert_eq!(out.code, 1);
     assert!(
         out.stderr.contains("has no thread fix-tt") && out.stderr.contains("`bottle new fix-tt`"),
@@ -321,8 +316,8 @@ fn an_unknown_thread_off_a_terminal_is_refused() {
 
 #[test]
 fn an_unknown_thread_with_a_bad_name_starts_nothing() {
-    let f = started();
-    let out = f.bottle(&["claude", "Nope"]);
+    let f = started_with_agent();
+    let out = f.bottle(&["agent", "Nope"]);
     assert_eq!(out.code, 1);
     assert!(
         out.stderr.contains("invalid thread name \"Nope\""),
@@ -346,22 +341,22 @@ fn an_unknown_thread_elsewhere() {
 
 #[test]
 fn attaching_on_a_terminal_titles_it_with_the_thread() {
-    let f = started();
-    let (code, out) = f.on_terminal(&["claude", "fix-it"], &[]);
+    let f = started_with_agent();
+    let (code, out) = f.on_terminal(&["agent", "fix-it"], &[]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("\x1b]0;fix-it\x07"), "{out:?}");
     // Not without one: there's no title to set.
-    assert!(!f.ok(&["claude", "fix-it"]).contains("\x1b]0;"));
+    assert!(!f.ok(&["agent", "fix-it"]).contains("\x1b]0;"));
 }
 
 #[test]
 fn attaching_makes_it_most_recently_active_and_leaves_its_configuration() {
-    let f = started();
+    let f = started_with_agent();
     f.ok(&["new", "other"]);
     let recent = |f: &Bottle| f.threads();
     assert_eq!(recent(&f), ["other", "fix-it"]);
     let slot = current_slot(&f.thread_dir("fix-it"));
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(recent(&f), ["fix-it", "other"]);
     // thread.json not written.
     assert_eq!(current_slot(&f.thread_dir("fix-it")), slot);
@@ -723,7 +718,7 @@ fn a_new_thread_gets_the_spec_and_its_name() {
 
 #[test]
 fn a_threads_context_says_what_a_pause_keeps() {
-    let f = started();
+    let f = started_with_agent();
     let record = f.record("fix-it");
     let context = record["context"].as_str().unwrap();
     for told in [
@@ -741,7 +736,7 @@ fn a_threads_context_says_what_a_pause_keeps() {
 
 #[test]
 fn a_repos_spec_cant_give_labels() {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     f.save_spec(&json!({"features": ["tools"], "memory": "2G", "labels": {"thread": "other"}}));
     for args in [&["new", "t"][..], &["configure", "--memory", "4G"]] {
         let out = f.bottle(args);
@@ -829,12 +824,12 @@ fn settings(f: &Bottle) -> Value {
 
 #[test]
 fn bottles_can_have_nested_virtualization_as_the_repo_says_or_the_thread() {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     f.ok(&["new", "fix-it"]);
     f.ok(&["new", "other"]);
     let nested = |t: &str| {
         f.ok(&["pause", t]);
-        f.ok(&["claude", t]);
+        f.ok(&["agent", t]);
         f.machine(t)["nested"].clone()
     };
     assert_eq!(nested("fix-it"), false);
@@ -883,7 +878,7 @@ fn a_threads_configure_without_options_shows_what_its_next_bottle_gets_and_whats
 
 #[test]
 fn one_threads_memory_and_features_its_own_and_the_repos_changes_still_reach_it() {
-    let f = started();
+    let f = started_with_agent();
     f.ok(&["new", "other"]);
     f.ok(&["pause", "fix-it"]);
     assert_eq!(
@@ -895,17 +890,17 @@ fn one_threads_memory_and_features_its_own_and_the_repos_changes_still_reach_it(
             "--feature",
             "jvm:version=21"
         ]),
-        "Set thread fix-it: features [tools, jvm:version=21 (overridden)], memory 4G (overridden), disks [/:64G], runner this machine\n"
+        "Set thread fix-it: features [claude, tools, jvm:version=21 (overridden)], memory 4G (overridden), disks [/:64G], runner this machine\n"
     );
     assert_eq!(
         settings(&f),
         json!({"features": ["jvm:version=21"], "memory": "4G"})
     );
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     let spec = f.record("fix-it")["spec"].clone();
     assert_eq!(
         (&spec["memory"], &spec["features"]),
-        (&json!("4G"), &json!(["jvm:version=21", "tools"]))
+        (&json!("4G"), &json!(["claude", "jvm:version=21", "tools"]))
     );
     assert_eq!(f.record("other")["spec"]["memory"], "2G");
     // The repo's changes reach it, but for what's its own: its jvm's options are its own.
@@ -920,7 +915,7 @@ fn one_threads_memory_and_features_its_own_and_the_repos_changes_still_reach_it(
     ]);
     assert_eq!(
         f.ok(&["configure", "fix-it"]).split(';').next().unwrap(),
-        "features [jvm:version=21 (overridden), python, tools], memory 4G (overridden), disks [/:50G], runner this machine"
+        "features [claude, jvm:version=21 (overridden), python, tools], memory 4G (overridden), disks [/:50G], runner this machine"
     );
 }
 
@@ -1036,7 +1031,7 @@ fn its_memory_and_nested_virtualization_come_as_its_started() {
 fn a_change_to_a_thread_with_a_bottle_comes_with_its_next() {
     let f = started();
     assert!(f.ok(&["configure", "fix-it", "--disk", "/:100G"]).contains(
-        "It comes with the thread's next bottle: `bottle pause fix-it`, then `bottle claude fix-it`"
+        "It comes with the thread's next bottle: `bottle pause fix-it`, then `bottle agent fix-it`"
     ));
     assert!(f.record("fix-it")["spec"]["disks"].is_null());
     // Nothing made.
@@ -1058,18 +1053,18 @@ fn a_threads_spec_is_checked_over_the_repos() {
 
 #[test]
 fn a_paused_threads_runner_is_set_without_starting_it() {
-    let mut f = started();
+    let mut f = started_with_agent();
     let desktop = f.add_runner("desktop");
     f.ok(&["pause", "fix-it"]);
     assert_eq!(
         f.ok(&["configure", "fix-it", "--runner", "desktop"]),
-        "Set thread fix-it: features [tools], memory 2G, disks [/:64G], runner desktop (overridden)\n"
+        "Set thread fix-it: features [claude, tools], memory 2G, disks [/:64G], runner desktop (overridden)\n"
     );
     assert!(desktop.machine("fix-it").is_null());
     assert!(f.machine("fix-it").is_null());
     let rows = f.rows();
     assert_eq!(rows["fix-it"][..2], ["paused", "desktop"]);
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(f.record("fix-it")["runner"], "desktop");
     // `local`: this machine, whatever the repo's; --no-runner: the repo's again.
     f.ok(&["pause", "fix-it"]);
@@ -1165,11 +1160,11 @@ fn no_runner_is_this_machine_again() {
 
 #[test]
 fn a_paused_thread_resumes_on_the_runner_its_given() {
-    let mut f = Bottle::new();
+    let mut f = Bottle::with_agent();
     f.add_runner("desktop");
     f.ok(&["new", "fix-it"]);
     f.ok(&["pause", "fix-it"]);
-    f.ok(&["claude", "fix-it", "--runner", "desktop"]);
+    f.ok(&["agent", "fix-it", "--runner", "desktop"]);
     assert_eq!(f.record("fix-it")["runner"], "desktop");
     // And stays there: its next bottle is made there too.
     f.ok(&["pause", "fix-it"]);
@@ -1179,10 +1174,10 @@ fn a_paused_thread_resumes_on_the_runner_its_given() {
 
 #[test]
 fn a_thread_with_a_bottle_elsewhere_is_paused_first() {
-    let mut f = Bottle::new();
+    let mut f = Bottle::with_agent();
     f.add_runner("desktop");
     f.ok(&["new", "fix-it"]);
-    let out = f.bottle(&["claude", "fix-it", "--runner", "desktop"]);
+    let out = f.bottle(&["agent", "fix-it", "--runner", "desktop"]);
     assert_ne!(out.code, 0);
     assert!(
         out.stderr
@@ -1214,8 +1209,8 @@ fn a_home_in_a_newer_bottles_format_is_refused() {
 
 #[test]
 fn a_stop_keeps_the_bottle_and_a_start_brings_it_back_with_nothing_running() {
-    let f = started();
-    f.ok(&["claude", "fix-it"]);
+    let f = started_with_agent();
+    f.ok(&["agent", "fix-it"]);
     let out = f.ok(&["stop", "fix-it"]);
     assert!(
         out.contains("Thread fix-it is stopped. Start it with: bottle start fix-it"),

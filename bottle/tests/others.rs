@@ -85,14 +85,13 @@ fn a_repos_threads_get_its_other_repos_with_their_next_bottles_and_keep_them() {
 
 #[test]
 fn claude_trusts_every_repo_of_the_thread() {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     f.ok(&["configure", &git_arg(&repo(&f, "src", "tool"))]);
     f.ok(&["new", "fix-it"]);
-    f.ok(&["claude", "fix-it"]);
-    let machine = f.machine("fix-it");
-    let ran = machine["sessions"]["claude"].as_str().unwrap();
-    let (_, rest) = ran.split_once(" --args ").unwrap();
-    let mut trusted: Vec<&str> = rest.split_once(" >").unwrap().0.split(' ').collect();
+    f.ok(&["agent", "fix-it"]);
+    let ran = f.ran("fix-it").pop().unwrap();
+    let (_, rest) = ran[ran.len() - 3].split_once(" -- ").unwrap();
+    let mut trusted: Vec<&str> = rest.split(' ').collect();
     trusted.sort();
     assert_eq!(
         trusted,
@@ -194,8 +193,8 @@ fn a_running_thread_given_one_has_it_at_once_and_mounted_after_a_pause() {
     assert!(f.thread("fix-it").get("coming").is_none());
     let remote = format!("bottle/{}/fix-it", f.key());
     assert_eq!(git_in(&tool, &["remote"]).trim(), remote);
-    // ~/BOTTLE.md says so, to whatever reads it next.
-    let told = fs::read_to_string(f.there("fix-it").join("home/BOTTLE.md")).unwrap();
+    // ~/AGENTS.md says so, to whatever reads it next.
+    let told = fs::read_to_string(f.there("fix-it").join("home/AGENTS.md")).unwrap();
     assert!(
         told.contains("/workspace/tool`") && told.contains("## Your other repos"),
         "{told}"
@@ -589,7 +588,7 @@ fn a_thread_from_before_keeps_its_repo_where_it_was_and_gets_others_beside_it() 
 
 #[test]
 fn a_thread_shares_the_notes_of_each_repo_it_works_in() {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     let tool = repo(&f, "src", "tool");
     f.ok(&["configure", &git_arg(&tool)]);
     f.ok(&["new", "fix-it"]);
@@ -618,15 +617,16 @@ fn a_thread_shares_the_notes_of_each_repo_it_works_in() {
         "{view}"
     );
     // A session has its rules linked to, and brought up to yours, as its own repo's are.
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     let session = f.machine("fix-it")["sessions"]["claude"].to_string();
     assert!(
         session.contains("for notes in /repo-notes/project /repo-notes/tool /global-notes;"),
         "{session}"
     );
+    let command = f.ran("fix-it").pop().unwrap().join(" ");
     assert!(
-        session.contains("ln -sfn /repo-notes/tool/rules"),
-        "{session}"
+        command.contains(" repo-tool=/repo-notes/tool/rules "),
+        "{command}"
     );
     // A snapshot keeps what isn't committed, and its lane moves with its name.
     fs::write(there.join("Draft.md"), "draft\n").unwrap();

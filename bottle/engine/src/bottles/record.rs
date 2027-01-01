@@ -168,7 +168,7 @@ pub struct Bottle {
     pub spec: Spec,
     /// Its repos, each checked out at its path; the first is where a shell starts.
     pub mounts: Vec<Mount>,
-    /// Its creator's addition to ~/BOTTLE.md.
+    /// Its creator's addition to ~/AGENTS.md.
     pub context: String,
     /// The runner its machine is on.
     pub runner: String,

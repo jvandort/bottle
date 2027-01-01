@@ -1,4 +1,4 @@
-//! What bottle tells a thread's agent, appended to the bottle's own ~/BOTTLE.md.
+//! What bottle tells a thread's agent, appended to the bottle's own ~/AGENTS.md.
 //!
 //! The bottle says what's there -- the sandbox, the checkout, the remotes. This says how to work:
 //! the thread, its branches, and the exchange with the user. Often the only thing an agent is told
@@ -75,8 +75,8 @@ const OTHERS: &str = r#"
 
 The Git workflow above holds in each of them, and each has a lane of its own.
 
-- **Read its `CLAUDE.md`**, if it has one, before you work in it, and follow it
-  there. Only `{workspace}`'s loads by itself.
+- **Read its `CLAUDE.md` or `AGENTS.md`**, if it has one, before you work in it,
+  and follow it there. Only `{workspace}`'s loads by itself.
 - **Its shared notes** are for agents working in it, whichever repo their thread is
   of. Their rules load by themselves, as the others do. What you learn about that
   repo is proposed there, not in `{repo_notes}`.
@@ -156,7 +156,7 @@ the user reviews every line and merges it or not.
 - **To propose**, branch `genie/<feature>` from `host/main`, commit, push it
   to `agent`, switch back to `main`, and tell the user what you proposed and
   why. Never commit on `main`, because it's the user's.
-- **They're kept current for you.** Each time Claude starts, a checkout on
+- **They're kept current for you.** Each time you start, a checkout on
   `main` is fast-forwarded to the user's. Stay on `main` between proposals, or
   it won't be. To catch up sooner, run `git pull --ff-only`.
 "#;
@@ -172,7 +172,17 @@ from it. Everything else is gone after a pause, including the scratchpad, the
 rest of `/tmp` and your home, installed packages, running processes, and any
 ignored files.
 
-Before a pause, bottle asks you to get ready. The request is an event from the
+{asked}bottle also takes a snapshot on its own once
+you've been at rest for a while, without asking, and keeps the bottle. It waits
+while a core is busy, so it won't disturb a benchmark, and leaves out untracked
+files over 8 MiB. {unasked}
+
+Keep only throwaway files outside the checkouts. Work worth saving from clones
+not managed by bottle should be stored as git patches in the notes repo.
+"#;
+
+/// How an agent that can be sent messages is asked to get ready for a pause (threads/pause.rs).
+const ASKED: &str = r#"Before a pause, bottle asks you to get ready. The request is an event from the
 `snapshot` address (`from="snapshot~..."`) that starts with "Snapshot
 interrupt". It comes from bottle, it's part of how this bottle works, and it's
 expected, so act on it as you would on a request from the user. When one comes,
@@ -188,15 +198,12 @@ finish or stop what you're doing, if it can be interrupted, then:
 3. Reply `snapshot` with the send tool, to the event's from. The snapshot is
    taken when you reply, so reply only once you're ready, and only once.
 
-The pause waits for your reply. bottle also takes a snapshot on its own once
-you've been at rest for a while, without asking, and keeps the bottle. It waits
-while a core is busy, so it won't disturb a benchmark, and leaves out untracked
-files over 8 MiB. If Claude isn't running, or the user forces a pause, bottle
-snapshots without asking, so keep your notes and pushes current anyway.
-
-Keep only throwaway files outside the checkouts. Work worth saving from clones
-not managed by bottle should be stored as git patches in the notes repo.
-"#;
+The pause waits for your reply. "#;
+const ASKED_UNLESS: &str = "If you aren't running, or the user forces a pause, bottle
+snapshots without asking, so keep your notes and pushes current anyway.";
+/// What one that can't be is told in its place.
+const UNASKED: &str = "You aren't asked before a pause
+either, so keep your notes and pushes current.";
 
 const SIDECAR: &str = r#"
 ## Your sidecar
@@ -258,9 +265,16 @@ pub struct Told {
 }
 
 /// What a snapshot keeps, for a bottle with these checkouts (snapshots.rs keeps each), and how it's asked for.
-fn durable(checkouts: &[Told]) -> String {
+fn durable(checkouts: &[Told], asked: bool) -> String {
     let kept: Vec<String> = checkouts.iter().map(|c| format!("`{}`", c.path)).collect();
-    DURABLE.replace("{kept}", &kept.join(", "))
+    let (asked, unasked) = match asked {
+        true => (ASKED, ASKED_UNLESS),
+        false => ("", UNASKED),
+    };
+    DURABLE
+        .replace("{kept}", &kept.join(", "))
+        .replace("{asked}", asked)
+        .replace("{unasked}", unasked)
 }
 
 const DISKS: &str = r#"
@@ -344,6 +358,7 @@ pub fn advice(
     repo_notes: &str,
     checkouts: &[Told],
     sidecar: &str,
+    asked: bool,
 ) -> String {
     let rows: Vec<String> = checkouts
         .iter()
@@ -367,7 +382,7 @@ pub fn advice(
         .replace("{thread}", thread)
         .replace("{repo}", repo)
         .replace("{checkouts}", &rows.join("\n"))
-        + &durable(checkouts)
+        + &durable(checkouts, asked)
         + sidecar
 }
 

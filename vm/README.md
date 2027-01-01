@@ -44,14 +44,14 @@ bottle can still spend them against the hosts they're attached to.
 
 ## Quick start
 
-Bottle is the sandbox. To work in one -- a line of work with its own lane of branches, Claude
+Bottle is the sandbox. To work in one -- a line of work with its own lane of branches, an agent
 running in a session you can detach from, and pause and resume -- use [bottle](bottle/README.md), which makes
 bottles for you:
 
 ```sh
 cd ~/path/to/foo
 bottle configure --feature claude
-bottle claude fix-it       # A thread: a bottle, a lane for its commits, and Claude in it
+bottle agent fix-it        # A thread: a bottle, a lane for its commits, and Claude in it
 ```
 
 bottle-vm runs every bottle's VM, its *machine*. It's a library in bottle-runner, the program bottle

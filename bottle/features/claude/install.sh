@@ -1,20 +1,14 @@
 #!/bin/sh
 set -eu
 
-# Claude Code, from Anthropic's apt repository, and what bottle-event needs,
-# are its customizations.bottle.apt's, installed before this runs. The
+# Claude Code, from Anthropic's apt repository, and jq, which the status line and
+# session.sh need, are its customizations.bottle.apt's, installed before this runs. The
 # repository's signing key is vendored, claude-code.asc (fingerprint 31DD DE24
 # DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE, per the Claude Code setup docs), so
 # builds don't trust a key fetched at build time.
 
-# The channel: bottle-event serve takes events into Claude's session, and gives
-# it a tool to send messages to other bottles; bottle-event send is how an event
-# gets in, run in the bottle by bottle serve, or by `bottle-vm exec`. It needs jq,
-# inotify-tools and curl; flock is util-linux, already in the base image.
-install -m 0755 bottle-event /usr/local/bin/bottle-event
-
 # The status line under Claude's prompt, saying how much of the context window
-# the session is using. It's jq's, as bottle-event is.
+# the session is using.
 install -m 0755 bottle-statusline /usr/local/bin/bottle-statusline
 
 # How this feature is authenticated, since JSON has no room for a comment:
@@ -60,8 +54,8 @@ case "$THEME" in *[!a-z-]*) echo "claude: theme must be a theme name like dark, 
 home="$_REMOTE_USER_HOME"
 install -d -o "$_REMOTE_USER" -g "$_REMOTE_USER" "$home/.claude"
 
-# The channel, as a Claude Code plugin, events@bottle, from a marketplace in the
-# image. Claude Code asks to confirm a channel that is only an MCP server each
+# The channel, which is bottle-event serve, from the agent feature, as a Claude
+# Code plugin, events@bottle, from a marketplace in the image. Claude Code asks to confirm a channel that is only an MCP server each
 # time it starts. It doesn't ask about a plugin that allowedChannelPlugins, in
 # the managed settings below, allows. bottle starts Claude with the plugin's
 # channel if the marketplace is here (sessions.rs).
@@ -160,8 +154,8 @@ cat > /etc/claude-code/managed-settings.json <<JSON
 JSON
 
 # Claude's user instructions are bottle's context for the agent, which bottle
-# writes to ~/BOTTLE.md when it creates the bottle.
-ln -sfn "$home/BOTTLE.md" "$home/.claude/CLAUDE.md"
+# writes to ~/AGENTS.md when it creates the bottle.
+ln -sfn "$home/AGENTS.md" "$home/.claude/CLAUDE.md"
 
 # Claude's rules are the rules/ of the notes a thread shares (bottle's
 # notes.rs): each repo's and the global. A rule loads with every session, or,

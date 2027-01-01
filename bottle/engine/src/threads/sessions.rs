@@ -7,10 +7,11 @@ use serde::Deserialize;
 use super::checkouts::{register_lanes, say_gone};
 use crate::bottles::State;
 use crate::engine::Engine;
+use crate::features::Agent;
 use crate::notes;
 use crate::zones::{Which, Zone};
 
-use super::CLAUDE;
+use super::agent::{agent_of, has_agent};
 use super::lifecycle::{bottle_for, bottle_mounts};
 use super::others::bring_repos;
 use super::pause::resume;
@@ -18,87 +19,110 @@ use super::sidecar::{refit, start_sidecar, stop_sidecar};
 use super::state::state_of;
 use super::{TERM, Thread, lock};
 
-/// What each session runs. Claude carries on with the thread's conversation if it has one, and
-/// runs the claude feature's channel, bottle-event, if the bottle has it, so events and other
-/// bottles' messages reach its session; both checked in the bottle, at the moment the session
-/// starts. The channel is a plugin that the feature's managed settings allow. A bottle whose image
-/// is from before the plugin has only an MCP server, which is loaded as a development channel, and
-/// Claude Code asks to confirm that each time it starts.
-///
-/// Before it starts, the notes threads share (notes.rs) are brought up to the user's main, so what
-/// they approved since is what Claude reads first. Only a checkout on main, and only a fast-forward:
-/// a thread that left one elsewhere, or committed on main, keeps it as it is. Quietly, and whatever
-/// happens: Claude starts either way.
-///
-/// Each repo's notes' rules are linked to in ~/.claude/rules then too, since where they are is the
-/// thread's to say, not its image's. `shared` is the notes, with the name of each one's link.
-///
-/// So is where the checkouts are, and each of `checkouts` is recorded as trusted in ~/.claude.json.
-/// The claude feature's CLAUDE_CODE_SANDBOXED keeps Claude from asking about any, but without the
-/// record Claude still ignores the permissions.allow of a repo's own .claude/settings.json, and says
-/// so.
-pub(super) fn session_script(
-    session: &str,
-    checkouts: &[String],
-    shared: &[(String, String)],
-) -> String {
-    if session != CLAUDE {
-        return "exec bash -l".into();
-    }
-    let q = crate::shell::quote;
-    let paths: Vec<String> = shared.iter().map(|(path, _)| q(path)).collect();
-    let links: String = shared
-        .iter()
-        .map(|(path, name)| {
-            let rules = q(&format!("{path}/rules"));
-            format!(
-                "ln -sfn {rules} \"$HOME/.claude/rules/\"{} 2>/dev/null; ",
-                q(name)
-            )
-        })
-        .collect();
-    let refresh = match paths.is_empty() {
-        true => String::new(),
-        false => format!(
-            "for notes in {}; do \
-             [ \"$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)\" != main ] || \
-             git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ",
-            paths.join(" ")
-        ),
-    };
-    let trusted: Vec<String> = checkouts.iter().map(|path| q(path)).collect();
-    let trust = format!(
-        "c=\"$HOME/.claude.json\"; \
-         if jq \"reduce \\$ARGS.positional[] as \\$d (.; .projects[\\$d].hasTrustDialogAccepted = true)\" \
-         \"$c\" --args {} >\"$c.new\" 2>/dev/null; \
-         then mv \"$c.new\" \"$c\"; else rm -f \"$c.new\"; fi; ",
-        trusted.join(" ")
-    );
-    refresh
-        + &links
-        + &trust
-        + concat!(
-            "set --; ",
-            // Claude keeps a directory's conversations under its path, all but letters and digits
-            // made -s.
-            "if ls \"$HOME/.claude/projects/$(pwd | sed \"s|[^A-Za-z0-9]|-|g\")\"/*.jsonl >/dev/null 2>&1; ",
-            "then set -- --continue; fi; ",
-            "if [ -d /usr/local/share/bottle/claude-plugins ]; ",
-            "then set -- \"$@\" --channels plugin:events@bottle; ",
-            "elif command -v bottle-event >/dev/null; ",
-            "then set -- \"$@\" --dangerously-load-development-channels server:events; fi; ",
-            "exec claude \"$@\""
-        )
+/// What a terminal attaches to in a thread's bottle, each a shpool session of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Session {
+    /// The thread's agent (agent_of).
+    Agent,
+    Shell,
 }
 
-/// Attaches to the session named by $1, whose command is $2 (as shpool's --cmd takes it). shpool
+/// What a session runs.
+pub(super) struct Program {
+    /// shpool's name for its session: its agent's feature's, or `shell`.
+    session: String,
+    /// What to call it to the user.
+    called: String,
+    /// A POSIX sh script, and its arguments.
+    script: String,
+    args: Vec<String>,
+}
+
+impl Program {
+    pub(super) fn shell() -> Program {
+        Program {
+            session: "shell".into(),
+            called: "a shell".into(),
+            script: "exec bash -l".into(),
+            args: Vec::new(),
+        }
+    }
+
+    /// Agent `id`, by its feature's script, which is told where `checkouts` are, and the rules of the
+    /// notes the thread shares: `shared`, with the name of each one's rules.
+    ///
+    /// Before it starts, those notes (notes.rs) are brought up to the user's main, so what they approved
+    /// since is what the agent reads first. Only a checkout on main, and only a fast-forward: a thread
+    /// that left one elsewhere, or committed on main, keeps it as it is. Quietly, and whatever happens:
+    /// the agent starts either way.
+    pub(super) fn agent(
+        id: &str,
+        agent: &Agent,
+        checkouts: &[String],
+        shared: &[(String, String)],
+    ) -> Program {
+        let paths: Vec<String> = (shared.iter())
+            .map(|(path, _)| crate::shell::quote(path))
+            .collect();
+        let refresh = match paths.is_empty() {
+            true => String::new(),
+            false => format!(
+                "for notes in {}; do \
+                 [ \"$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)\" != main ] || \
+                 git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done\n",
+                paths.join(" ")
+            ),
+        };
+        let rules = (shared.iter()).map(|(path, name)| format!("{name}={path}/rules"));
+        Program {
+            session: id.into(),
+            called: agent.name.clone(),
+            script: refresh + &agent.session,
+            args: rules
+                .chain(["--".into()])
+                .chain(checkouts.iter().cloned())
+                .collect(),
+        }
+    }
+
+    /// What shpool's --cmd takes to run it. The script isn't in it, as shpool refuses a command with a
+    /// `{`, saying nothing: it's in BOTTLE_SESSION, which a session has from the attach that starts it.
+    pub(super) fn command(&self) -> String {
+        let run = "script=$BOTTLE_SESSION; unset BOTTLE_SESSION; eval \"$script\"";
+        ["sh", "-c", run, &self.session]
+            .into_iter()
+            .chain(self.args.iter().map(String::as_str))
+            .map(crate::shell::quote)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// The thread's `session`, its bottle's mounts being `mounts`.
+fn program(
+    zone: &Zone,
+    thread: &Thread,
+    session: Session,
+    mounts: &[String],
+) -> Result<Program, String> {
+    Ok(match session {
+        Session::Shell => Program::shell(),
+        Session::Agent => {
+            let (id, agent) = agent_of(zone, &thread.settings)?;
+            Program::agent(&id, &agent, mounts, &shared_notes(zone, thread))
+        }
+    })
+}
+
+/// Attaches to the session named by $1, whose command is $2 (as shpool's --cmd takes it), its script $4
+/// (Program::command), and which starts in $3. shpool
 /// loses a session's screen if a terminal attaches before it has a size, which an exec's can lack at
 /// first.
 ///
 /// An attach that fails at once is a session shpool can no longer show: its program may be running,
 /// but the thread that passes its output on has died (as shpool-vterm 0.2.2 made it, on a zero-width
 /// character), and every attach fails the same way until the session is killed. So it's started
-/// again, once: Claude carries on with its conversation, which it keeps as it goes.
+/// again, once: an agent carries on with its conversation, which it keeps as it goes.
 pub(super) fn attach_script() -> String {
     format!(
         "attach() {{
@@ -111,7 +135,7 @@ status=$?
 [ $(($(date +%s) - started)) -le 1 ] || exit $status
 echo \"bottle: shpool couldn't show the $1 session any more, so it's been started again\" >&2
 shpool kill \"$1\"
-env TERM={TERM} shpool attach --background --dir \"$3\" --cmd \"$2\" \"$1\" || exit $status
+env TERM={TERM} BOTTLE_SESSION=\"$4\" shpool attach --background --dir \"$3\" --cmd \"$2\" \"$1\" || exit $status
 attach \"$1\"
 "
     )
@@ -162,7 +186,7 @@ pub fn start(engine: &Engine, zone: &Zone, thread: &Thread, force: bool) -> Resu
 }
 
 /// Stop the thread's bottle, and its sidecar's, their disks kept: only what's running is lost. Its
-/// sessions are hung up first, so Claude has written its conversation out. Its agent isn't asked to
+/// sessions are hung up first, so its agent has written its conversation out. That isn't asked to
 /// get ready, as for a pause: it carries on with that conversation. Nothing starts it but a command
 /// for it. False if it was stopped already.
 pub fn stop(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<bool, String> {
@@ -189,29 +213,42 @@ pub fn stop(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<bool, Strin
 }
 
 /// What attaches a terminal to one of the thread's sessions, the thread brought to running first,
-/// with a terminal there if `tty`.
+/// with a terminal there if `tty`. Refused, before that, if it's for its agent and none is set, or its
+/// bottle was made without it.
 pub fn attach_command(
     engine: &Engine,
     zone: &Zone,
     thread: &Thread,
-    session: &str,
+    session: Session,
     force: bool,
     tty: bool,
 ) -> Result<Command, String> {
+    if session == Session::Agent {
+        let (id, _) = agent_of(zone, &thread.settings)?;
+        if !has_agent(engine, thread, &id)? {
+            return Err(format!(
+                "thread {name}'s bottle was made without the {id} feature, its agent now. It comes with the \
+                 thread's next bottle: `bottle pause {name}`, then `bottle agent {name}`",
+                name = thread.name
+            ));
+        }
+    }
     register_lanes(zone, thread)?; // brings its remotes up to this bottle's
     ensure_running(engine, zone, thread, force)?;
-    ensure_session(engine, zone, thread, session)?;
+    let mounts = bottle_mounts(engine, zone, thread)?; // it starts in the first
+    let program = program(zone, thread, session, &mounts)?;
+    ensure_session(engine, thread, &program, &mounts[0])?;
     engine.touch(&thread.bottle)?;
     // -f detaches anything else on it: closing a terminal doesn't hang up its attach inside the VM.
-    let mounts = bottle_mounts(engine, zone, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
         "sh".into(),
         "-c".into(),
         attach_script(),
         "attach".into(),
-        session.into(),
-        session_command(session, &mounts, &shared_notes(zone, thread)),
+        program.session.clone(),
+        program.command(),
         mounts[0].clone(),
+        program.script,
     ];
     engine.command(&thread.bottle, &argv, tty)
 }
@@ -256,7 +293,7 @@ pub(super) fn ensure_running(
             engine.start(&thread.bottle).map_err(|e| {
                 format!(
                     "{e}; or take it over from its snapshot, throwing away what its bottle did since: \
-                     `bottle claude {}`, on a terminal, offers to",
+                     `bottle agent {}`, on a terminal, offers to",
                     thread.name
                 )
             })?
@@ -299,7 +336,7 @@ pub(super) fn sh(script: impl Into<String>) -> Vec<String> {
 /// Hang up the bottle's sessions, and wait (a while) for them to exit.
 ///
 /// The hangup is bottle's own: `shpool kill` follows its SIGHUP with a SIGKILL half a second later,
-/// too soon for Claude to have written its conversation out.
+/// too soon for an agent to have written its conversation out.
 pub(super) fn stop_sessions(engine: &Engine, thread: &Thread) -> Result<(), String> {
     let pids: Vec<String> = sessions(engine, thread)?
         .iter()
@@ -325,13 +362,13 @@ pub(super) fn stop_sessions(engine: &Engine, thread: &Thread) -> Result<(), Stri
 
 /// A shpool session, as `shpool list --json` has it.
 #[derive(Deserialize)]
-pub(super) struct Session {
+pub(super) struct Listed {
     name: String,
     shell_pid: i64,
 }
 
 /// The bottle's shpool sessions.
-pub(super) fn sessions(engine: &Engine, thread: &Thread) -> Result<Vec<Session>, String> {
+pub(super) fn sessions(engine: &Engine, thread: &Thread) -> Result<Vec<Listed>, String> {
     let listed = engine.run(
         &thread.bottle,
         &["shpool".into(), "list".into(), "--json".into()],
@@ -342,23 +379,25 @@ pub(super) fn sessions(engine: &Engine, thread: &Thread) -> Result<Vec<Session>,
         return Ok(Vec::new());
     }
     #[derive(Deserialize)]
-    struct Listed {
-        sessions: Vec<Session>,
+    struct Said {
+        sessions: Vec<Listed>,
     }
-    let said: Listed =
+    let said: Said =
         serde_json::from_str(&listed.stdout).map_err(|e| format!("shpool list: {e}"))?;
     Ok(said.sessions)
 }
 
-pub(super) fn ensure_session(
+/// The session that runs `program` there, starting in `dir` if it isn't yet.
+fn ensure_session(
     engine: &Engine,
-    zone: &Zone,
     thread: &Thread,
-    session: &str,
+    program: &Program,
+    dir: &str,
 ) -> Result<(), String> {
+    let session = &program.session;
     if let Some(listed) = sessions(engine, thread)?
         .into_iter()
-        .find(|s| s.name == session)
+        .find(|s| s.name == *session)
     {
         let alive = engine.run(
             &thread.bottle,
@@ -378,42 +417,31 @@ pub(super) fn ensure_session(
             false,
         )?;
     }
-    let mounts = bottle_mounts(engine, zone, thread)?; // it starts in the first
     let argv: Vec<String> = vec![
         "env".into(),
         format!("TERM={TERM}"),
+        format!("BOTTLE_SESSION={}", program.script),
         "shpool".into(),
         "attach".into(),
         "--background".into(),
         "--dir".into(),
-        mounts[0].clone(),
+        dir.into(),
         "--cmd".into(),
-        session_command(session, &mounts, &shared_notes(zone, thread)),
+        program.command(),
         session.into(),
     ];
-    let starting = match session {
-        CLAUDE => "Starting Claude",
-        _ => "Starting a shell",
-    };
     engine
         .task()
-        .step(starting, || engine.run(&thread.bottle, &argv, None, true))
+        .step(&format!("Starting {}", program.called), || {
+            engine.run(&thread.bottle, &argv, None, true)
+        })
         .map(|_| ())
 }
 
-/// The notes the thread shares, as session_script takes them.
+/// The notes the thread shares, as Program::agent takes them.
 fn shared_notes(zone: &Zone, thread: &Thread) -> Vec<(String, String)> {
     notes::shared(zone, thread)
         .into_iter()
         .map(|s| (s.mount, s.rules))
         .collect()
-}
-
-/// What a session runs, as shpool's --cmd takes it.
-pub fn session_command(session: &str, checkouts: &[String], shared: &[(String, String)]) -> String {
-    ["sh", "-c", &session_script(session, checkouts, shared)]
-        .iter()
-        .map(|a| crate::shell::quote(a))
-        .collect::<Vec<_>>()
-        .join(" ")
 }

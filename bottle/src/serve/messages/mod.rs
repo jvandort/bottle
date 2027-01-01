@@ -130,7 +130,7 @@ fn parse_message(body: &[u8]) -> Result<Message, String> {
 /// The HTTP status, and its reason, that says why a message wasn't delivered.
 fn status(why: &Undelivered) -> (u16, &'static str) {
     match why {
-        Undelivered::NotAsking(_) => (409, "Conflict"),
+        Undelivered::NotAsking(_) | Undelivered::NoneTaken(_) => (409, "Conflict"),
         Undelivered::ToItself => (400, "Bad Request"),
         Undelivered::NoneReached(_) => (404, "Not Found"),
         Undelivered::TimedOut(_) | Undelivered::NotTaken(_) => (504, "Gateway Timeout"),

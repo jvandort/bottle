@@ -27,13 +27,14 @@
 //! started with it, and deleted with it, a pause included. One given to a running thread is made and
 //! joined to its bottle at once. One that's there is never replaced under a running thread.
 //!
-//! Inside the bottle, Claude and a shell each run in a shpool session of their own, started by one
+//! Inside the bottle, its agent and a shell each run in a shpool session of their own, started by one
 //! exec and attached to by another, so closing a terminal only detaches it, and whatever the session
 //! started keeps running. shpool passes the session's output straight through, so it's the
 //! terminal's own scrollback that has it.
 
 use crate::zones::{Which, Zone};
 
+mod agent;
 mod archive;
 mod busy;
 mod checkouts;
@@ -56,6 +57,7 @@ mod within;
 mod zone;
 
 pub use crate::zones::Settings;
+pub use agent::agent_of;
 pub use archive::{archive, archive_now, pause_and_archive, pauses_first, unarchive};
 pub use checkouts::{places, unchanged, working};
 pub use claims::{Refused, claim, claims, unclaim};
@@ -72,7 +74,7 @@ pub use record::{
     snapshot_taken,
 };
 use record::{directory, recorded, save, snapshot, taken};
-pub use sessions::{attach_command, copy, exec_command, start, stop};
+pub use sessions::{Session, attach_command, copy, exec_command, start, stop};
 pub use sidecar::{
     Reaches, delete_left_sidecars, set_sidecar, sidecar_shell_command, sidecar_start, sidecar_stop,
 };
@@ -85,8 +87,6 @@ pub use zone::remove_zone;
 /// The directory a thread's repos are checked out in, or, for a thread made before it had more than
 /// one, where its own is.
 pub const WORKSPACE: &str = crate::specs::WORKSPACE;
-pub const CLAUDE: &str = "claude";
-pub const SHELL: &str = "shell";
 /// What a session's programs are told their terminal is. Not the one attached, whose TERM the
 /// bottle may have no terminfo for, and which a session outlives.
 const TERM: &str = "xterm-256color";
@@ -99,16 +99,21 @@ pub fn runner_of(zone: &Zone, thread: &Thread) -> Result<Option<String>, String>
 
 #[cfg(test)]
 mod tests {
-    use super::sessions::session_command;
-    use super::*;
+    use super::sessions::Program;
+    use crate::features;
 
     #[test]
     fn a_session_runs_as_shpool_takes_it() {
-        assert_eq!(session_command(SHELL, &[], &[]), "sh -c 'exec bash -l'");
+        let run = "sh -c 'script=$BOTTLE_SESSION; unset BOTTLE_SESSION; eval \"$script\"'";
+        assert_eq!(Program::shell().command(), format!("{run} shell"));
+        let claude = features::load("claude").unwrap().agent.unwrap();
         let notes = [("/repo-notes/app".into(), "repo".into())];
-        assert!(
-            session_command(CLAUDE, &["/workspace/app".into()], &notes)
-                .starts_with("sh -c 'for notes in /repo-notes/app;")
+        let program = Program::agent("claude", &claude, &["/workspace/app".into()], &notes);
+        assert_eq!(
+            program.command(),
+            format!("{run} claude repo=/repo-notes/app/rules -- /workspace/app")
         );
+        // shpool refuses one with a {, which a script may have.
+        assert!(!program.command().contains('{') && claude.session.contains('{'));
     }
 }

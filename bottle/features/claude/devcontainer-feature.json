@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "name": "Claude Code",
   "description": "Claude Code, from Anthropic's signed apt repository (latest channel, where each release lands first), set up to start working straight away in a bottle, with its subscription token held by the host rather than the bottle, and a channel for messages between bottles' sessions.",
+  "dependsOn": {
+    "agent": {}
+  },
   "containerEnv": {
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_SANDBOXED": "1"
@@ -43,6 +46,23 @@
   },
   "customizations": {
     "bottle": {
+      "agent": {
+        "name": "Claude",
+        "session": "session.sh",
+        "message": "message.sh",
+        "state": {
+          "path": ".claude",
+          "exclude": [
+            "CLAUDE.md",
+            "plugins",
+            "cache",
+            "telemetry",
+            "policy-limits*",
+            "remote-settings.json",
+            "backups"
+          ]
+        }
+      },
       "credentials": {
         "claude": {
           "description": "Claude subscription token, from `claude setup-token` (valid for a year)",
@@ -88,9 +108,7 @@
         ],
         "packages": [
           "claude-code",
-          "jq",
-          "inotify-tools",
-          "curl"
+          "jq"
         ]
       }
     }

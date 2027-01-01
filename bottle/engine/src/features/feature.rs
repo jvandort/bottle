@@ -119,6 +119,27 @@ pub struct Apt {
     pub packages: Vec<String>,
 }
 
+/// What makes a feature an agent, for a thread to run one in a session (threads/sessions.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Agent {
+    /// What to call it to the user.
+    pub name: String,
+    /// The script its session runs.
+    pub session: String,
+    /// The script that hands its session a message (addresses::send); None if it can't be sent any.
+    pub message: Option<String>,
+    pub state: AgentState,
+}
+
+/// What a snapshot keeps of an agent (snapshots.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentState {
+    /// A directory, from home.
+    pub path: String,
+    /// What's left out of it, as tar's patterns from there.
+    pub exclude: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Feature {
     pub id: String,
@@ -132,6 +153,8 @@ pub struct Feature {
     pub cache: Option<Cache>,
     pub build_cache: Vec<BuildCache>,
     pub apt: Apt,
+    /// Set if it's an agent.
+    pub agent: Option<Agent>,
     pub required_options: Vec<String>,
     /// What to tell the agent about it, with ${option} where an option's value goes.
     pub context: String,

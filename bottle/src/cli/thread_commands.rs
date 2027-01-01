@@ -1,11 +1,11 @@
-//! The thread commands: new, claude/shell, exec, cp, stop, start, pause, rename, list, delete.
+//! The thread commands: new, agent/shell, exec, cp, stop, start, pause, rename, list, delete.
 
 use std::io::{IsTerminal, Write};
 
 use clap::ArgMatches;
 
 use bottle_engine::Engine;
-use bottle_engine::threads::{self, Settings, Thread};
+use bottle_engine::threads::{self, Session, Settings, Thread};
 use bottle_engine::units::ago;
 use bottle_engine::zones;
 use bottle_engine::zones::Zone;
@@ -93,7 +93,7 @@ pub(super) fn new(engine: &Engine, matches: &ArgMatches) -> Outcome {
         arg(matches, "runner"),
     )?;
     println!(
-        "Work in it with: bottle claude {name}  (or bottle shell {name})",
+        "Work in it with: bottle agent {name}  (or bottle shell {name})",
         name = named.called(&thread.name)
     );
     Ok(0)
@@ -175,21 +175,25 @@ fn agreed_to_start(named: &Named, name: &str, command: &str) -> Result<bool, Str
 }
 
 /// The thread the command names (started, if it's new, the command may start one, and you agree),
-/// else the one chosen in the picker; None if none was.
+/// else the one chosen in the picker; None if none was. `new` is what the command attaches to, if it may
+/// start one: a thread isn't started for an agent its zone hasn't set.
 pub(super) fn thread_of(
     engine: &Engine,
     matches: &ArgMatches,
     named: &Named,
     command: &str,
-    new: bool,
+    new: Option<Session>,
 ) -> Result<Option<Thread>, String> {
     let zone = &named.zone;
     if let Some(name) = named.name.as_deref() {
-        if new && !threads::exists(zone, name) {
+        if let Some(session) = new.filter(|_| !threads::exists(zone, name)) {
             // A name mistyped would make a thread nobody wanted, so one is made only when asked
             // for. One that's not a thread's name at all, or an archived thread's, is refused as
             // ever, by start.
             let archived = threads::archived(zone)?.iter().any(|t| t.name == name);
+            if !archived {
+                startable(session, zone, &Settings::default())?;
+            }
             if threads::is_name(name) && !archived && !agreed_to_start(named, name, command)? {
                 return Ok(None);
             }
@@ -208,7 +212,7 @@ pub(super) fn thread_of(
         ));
     }
     let all = threads::all(zone)?;
-    if all.is_empty() && !new {
+    if all.is_empty() && new.is_none() {
         return Err(format!(
             "{} has no threads; start one with `bottle new THREAD`",
             zone.path.display()
@@ -221,7 +225,7 @@ pub(super) fn thread_of(
         .map(|t| t.name.chars().count())
         .max()
         .unwrap_or(0);
-    let mut choices = if new {
+    let mut choices = if new.is_some() {
         vec![picker::new_thread()]
     } else {
         Vec::new()
@@ -248,23 +252,36 @@ pub(super) fn thread_of(
     if let Some(name) = choice.thread {
         return threads::load(zone, &name).map(Some);
     }
+    if let Some(session) = new {
+        startable(session, zone, &Settings::default())?;
+    }
     match prompt::input("The new thread's name: ").map(|n| n.trim().to_string()) {
         Some(name) if !name.is_empty() => start(engine, named, &name, None, None).map(Some),
         _ => Ok(None),
     }
 }
 
+/// Refused if `session` is the agent's and a thread of the zone with `settings` has none set: said
+/// before anything's asked, started, or made for it.
+fn startable(session: Session, zone: &Zone, settings: &Settings) -> Result<(), String> {
+    match session {
+        Session::Agent => threads::agent_of(zone, settings).map(|_| ()),
+        Session::Shell => Ok(()),
+    }
+}
+
 pub(super) fn attach(
     engine: &Engine,
     matches: &ArgMatches,
-    session: &str,
+    session: Session,
     command: &str,
 ) -> Outcome {
     let named = Named::of(matches)?;
     let zone = &named.zone;
-    let Some(thread) = thread_of(engine, matches, &named, command, true)? else {
+    let Some(thread) = thread_of(engine, matches, &named, command, Some(session))? else {
         return Ok(0);
     };
+    startable(session, zone, &thread.settings)?;
     let thread = placed(engine, matches, zone, thread)?;
     // Without another repo it works in, if that isn't there.
     attached(engine, zone, &thread, session, flag(matches, "force"))?;
@@ -277,7 +294,7 @@ fn attached(
     engine: &Engine,
     zone: &Zone,
     thread: &Thread,
-    session: &str,
+    session: Session,
     force: bool,
 ) -> Result<(), String> {
     let command = threads::attach_command(engine, zone, thread, session, force, interactive())?;
@@ -317,13 +334,13 @@ fn placed(
 /// `bottle start`: the thread brought to running, paused or stopped, with nothing attached to.
 pub(super) fn start_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "start", false)? else {
+    let Some(thread) = thread_of(engine, matches, &named, "start", None)? else {
         return Ok(0);
     };
     let thread = placed(engine, matches, &named.zone, thread)?;
     let started = threads::start(engine, &named.zone, &thread, flag(matches, "force"))?;
     println!(
-        "Thread {} is running{}. Work in it with: bottle claude {called}  (or bottle shell {called})",
+        "Thread {} is running{}. Work in it with: bottle agent {called}  (or bottle shell {called})",
         thread.name,
         if started { "" } else { " already" },
         called = named.called(&thread.name)
@@ -333,7 +350,7 @@ pub(super) fn start_command(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn stop(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "stop", false)? else {
+    let Some(thread) = thread_of(engine, matches, &named, "stop", None)? else {
         return Ok(0);
     };
     bottle_engine::task::say!(
@@ -387,22 +404,23 @@ fn offer_new_disks(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), 
     threads::disks::abandon(engine.task(), zone, thread, &stranded)
 }
 
-/// `bottle claude THREAD`, from the TUI: thread `name` of `repo` attached to, taken over onto this
+/// `bottle agent THREAD`, from the TUI: thread `name` of `repo` attached to, taken over onto this
 /// machine first if its runner's off and you agree.
-pub(super) fn claude(engine: &Engine, zone: &Zone, name: &str) -> Result<(), String> {
+pub(super) fn agent(engine: &Engine, zone: &Zone, name: &str) -> Result<(), String> {
     let thread = threads::load(zone, name)?;
+    startable(Session::Agent, zone, &thread.settings)?;
     if let Some(taken) =
         offer_takeover(engine, zone, &thread, bottle_engine::runners::LOCAL, false)?
     {
-        return attached(engine, zone, &taken, threads::CLAUDE, false);
+        return attached(engine, zone, &taken, Session::Agent, false);
     }
     offer_new_disks(engine, zone, &thread)?;
-    attached(engine, zone, &thread, threads::CLAUDE, false)
+    attached(engine, zone, &thread, Session::Agent, false)
 }
 
 pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "pause", false)? else {
+    let Some(thread) = thread_of(engine, matches, &named, "pause", None)? else {
         return Ok(0);
     };
     bottle_engine::task::say!(
@@ -413,7 +431,7 @@ pub(super) fn pause(engine: &Engine, matches: &ArgMatches) -> Outcome {
     );
     threads::pause(engine, &named.zone, &thread, !flag(matches, "force"))?;
     println!(
-        "Paused thread {}. Resume it with: bottle claude {}",
+        "Paused thread {}. Resume it with: bottle agent {}",
         thread.name,
         named.called(&thread.name)
     );
@@ -483,7 +501,7 @@ pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let (named, old) = named_thread(arg(matches, "thread").unwrap())?;
     let thread = threads::rename(engine, &named.zone, &old, arg(matches, "new").unwrap())?;
     println!(
-        "Renamed thread {} to {}.{} Resume it with: bottle claude {}{}",
+        "Renamed thread {} to {}.{} Resume it with: bottle agent {}{}",
         old.name,
         thread.name,
         named.fetch(&thread.name),
@@ -495,7 +513,7 @@ pub(super) fn rename(engine: &Engine, matches: &ArgMatches) -> Outcome {
 
 pub(super) fn archive(engine: &Engine, matches: &ArgMatches) -> Outcome {
     let named = Named::of(matches)?;
-    let Some(thread) = thread_of(engine, matches, &named, "archive", false)? else {
+    let Some(thread) = thread_of(engine, matches, &named, "archive", None)? else {
         return Ok(0);
     };
     if !archive_asking(engine, &named.zone, &thread)? {
@@ -544,7 +562,7 @@ pub(super) fn unarchive(engine: &Engine, matches: &ArgMatches) -> Outcome {
         named.name.as_deref().unwrap_or_default(),
     )?;
     println!(
-        "Unarchived thread {}.{} Resume it with: bottle claude {}{}",
+        "Unarchived thread {}.{} Resume it with: bottle agent {}{}",
         thread.name,
         named.fetch(&thread.name),
         named.called(&thread.name),
@@ -559,7 +577,7 @@ pub(super) fn delete(engine: &Engine, matches: &ArgMatches) -> Outcome {
     // An archived thread too, by its name: deleting is the one thing done to it by name.
     let thread = match &named.name {
         Some(name) => threads::load_any(zone, name)?,
-        None => match thread_of(engine, matches, &named, "delete", false)? {
+        None => match thread_of(engine, matches, &named, "delete", None)? {
             Some(thread) => thread,
             None => return Ok(0),
         },

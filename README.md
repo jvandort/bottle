@@ -17,7 +17,8 @@ in a shell function, so that bottle can change the directory of your shell.
 
 ```sh
 cd ~/path/to/repo
-bottle claude fix-flaky-test # Create a new thread or resume an existing one.
+bottle configure --feature claude # Bottles in this repo use claude as its agent.
+bottle agent fix-flaky-test       # Create a new thread or resume an existing one.
 ```
 
 ## Git
@@ -30,5 +31,5 @@ by a bottle.
 ## Snapshots
 
 When you're not working on a thread, `bottle pause <thread>` snapshots its files,
-branches, notes, and agent context and deletes its bottle. `bottle claude <thread>`
+branches, notes, and agent context and deletes its bottle. `bottle agent <thread>`
 resumes it in a new VM.

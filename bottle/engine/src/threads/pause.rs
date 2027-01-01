@@ -1,4 +1,4 @@
-//! Pausing a thread (its work and Claude's kept in a snapshot, its bottle deleted) and resuming it.
+//! Pausing a thread (its work and its agents' kept in a snapshot, its bottle deleted) and resuming it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,11 +8,13 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::addresses;
 use crate::bottles::State;
 use crate::engine::Engine;
+use crate::features::Agent;
 use crate::snapshots;
 use crate::store::{self, Content};
 use crate::task::Task;
 use crate::zones::Zone;
 
+use super::agent::agents_in;
 use super::checkouts::{
     Checkout, Working, archive_at, checkouts, gone, paths, register_lanes, say_gone, working,
 };
@@ -40,8 +42,8 @@ changed=$(git status --porcelain) && [ -z \"$changed\" ] || printf '(uncommitted
 ///
 /// With `ask`, its agent is asked first to get ready, and the snapshot waits for it to say it is
 /// (interrupt); unless it's done nothing since its last snapshot (activity::quiet_since), when it
-/// was ready, and is still. The sessions are stopped then, and waited for, so Claude has written its
-/// conversation out. Nothing is deleted until both archives are in the thread's slot and read back
+/// was ready, and is still. The sessions are stopped then, and waited for, so its agent has written its
+/// conversation out. Nothing is deleted until the archives are in the thread's slot and read back
 /// whole; if anything fails before that, the bottle is left as it is. What the agent did to get ready
 /// doesn't count as its last work (activity::restore).
 pub fn pause(engine: &Engine, zone: &Zone, thread: &Thread, ask: bool) -> Result<(), String> {
@@ -80,7 +82,7 @@ fn ready(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
     let state = state_of(engine, zone, thread)?;
     if state == State::Paused {
         return Err(format!(
-            "thread {name} is already paused; `bottle claude {name}` resumes it",
+            "thread {name} is already paused; `bottle agent {name}` resumes it",
             name = thread.name
         ));
     }
@@ -141,9 +143,9 @@ pub fn pause_on(task: &Task, name: &str) -> Result<Vec<String>, String> {
 /// a while (idle.rs). Returns whether it was taken. The agent isn't asked, since the bottle
 /// is kept and what only its context holds isn't lost. With `check`, it's put off while the bottle
 /// is busy (busy.rs), so it doesn't disturb a benchmark, say. Its archives are made at the lowest
-/// CPU and I/O priority, and leave out untracked files over MAX_UNTRACKED (Take::Light). Claude
-/// goes on running. Its archive is taken last, so whatever it writes as it finishes a turn has the
-/// most time to be written, and it's tried again if tar saw it change (archive_claude).
+/// CPU and I/O priority, and leave out untracked files over MAX_UNTRACKED (Take::Light). Its agent
+/// goes on running, and is archived last, so whatever it writes as it finishes a turn has the
+/// most time to be written, and it's tried again if tar saw it change (archive_agent).
 ///
 /// It's put off too while something else is being done to the thread, or if its bottle isn't running,
 /// as a command run in one that's stopped starts it. The thread's lock is held as the snapshot's taken,
@@ -248,7 +250,7 @@ impl Take {
     }
 }
 
-/// Archive the thread's mounts, then what's unpushed, then Claude's, into a new slot of its, in
+/// Archive the thread's mounts, then what's unpushed, then its agents', into a new slot of its, in
 /// place of the snapshot before only once all are read back whole.
 fn take(
     held: &lock::Held,
@@ -312,10 +314,26 @@ fn take(
                 .iter()
                 .map(|(name, file)| (name.as_str(), Content::Move(file.clone()))),
         );
-        let claude = staging.join(snapshots::CLAUDE_ARCHIVE);
-        archive_claude(engine, thread, &claude, how)?;
-        snapshots::check(&claude)?;
-        archived.push((snapshots::CLAUDE_ARCHIVE, Content::Move(claude)));
+        // One the bottle hasn't, the slot keeps as it was.
+        let mut agents: Vec<(String, PathBuf)> = Vec::new();
+        for (id, agent) in agents_in(engine, thread)? {
+            let name = snapshots::agent_archive(&id);
+            let archive = staging.join(&name);
+            archive_agent(engine, thread, &agent, &archive, how)?;
+            agents.push((name, archive));
+        }
+        // Before they're read back: what an agent does from here on, the snapshot hasn't.
+        let taken = staging.join(snapshots::TAKEN);
+        fs::write(&taken, "").map_err(|e| format!("{}: {e}", taken.display()))?;
+        for (_, archive) in &agents {
+            snapshots::check(archive)?;
+        }
+        archived.extend(
+            agents
+                .iter()
+                .map(|(name, file)| (name.as_str(), Content::Move(file.clone()))),
+        );
+        archived.push((snapshots::TAKEN, Content::Move(taken)));
         save(held, zone, thread, archived)
     })();
     let _ = fs::remove_dir_all(&staging);
@@ -334,25 +352,33 @@ fn working_in(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<Vec<Worki
     Ok(all)
 }
 
-/// How many times Claude's archive is tried, and how long apart.
-const CLAUDE_TRIES: u32 = 4;
-const CLAUDE_RETRY: Duration = Duration::from_secs(2);
+/// How many times an agent's archive is tried, and how long apart.
+const AGENT_TRIES: u32 = 4;
+const AGENT_RETRY: Duration = Duration::from_secs(2);
 
-/// Claude's archive, in `path`. Claude may still be writing its transcript as tar reads it, as it
+/// An agent's archive, in `path`. The agent may still be writing its transcript as tar reads it, as it
 /// finishes the turn that answered a pause's ask, or one begun during an idle snapshot. tar then
 /// exits 1 ("file changed as we read it"), so that's tried again a little later, a few times. Any
 /// other failure isn't.
-fn archive_claude(engine: &Engine, thread: &Thread, path: &Path, how: Take) -> Result<(), String> {
+fn archive_agent(
+    engine: &Engine,
+    thread: &Thread,
+    agent: &Agent,
+    path: &Path,
+    how: Take,
+) -> Result<(), String> {
     let mut tried = 1;
     loop {
-        match engine.run_to_file(&thread.bottle, &how.sh(snapshots::claude_out()), path) {
-            Err(e) if e.code == Some(1) && tried < CLAUDE_TRIES => {
+        let script = how.sh(snapshots::agent_out(&agent.state));
+        match engine.run_to_file(&thread.bottle, &script, path) {
+            Err(e) if e.code == Some(1) && tried < AGENT_TRIES => {
                 crate::log::log!(
                     "threads",
-                    "{}: Claude's archive failed, trying again: {e}",
-                    thread.name
+                    "{}: {}'s archive failed, trying again: {e}",
+                    thread.name,
+                    agent.name
                 );
-                std::thread::sleep(CLAUDE_RETRY);
+                std::thread::sleep(AGENT_RETRY);
                 tried += 1;
             }
             done => return done.map_err(String::from),
@@ -360,8 +386,8 @@ fn archive_claude(engine: &Engine, thread: &Thread, path: &Path, how: Take) -> R
     }
 }
 
-/// What the agent is told when a pause asks it to get ready for a snapshot (BOTTLE.md says what one
-/// is, and what to do).
+/// What the agent is told when a pause asks it to get ready for a snapshot (its instructions say what
+/// one is, and what to do).
 fn interrupt_text(zone: &Zone, thread: &Thread) -> String {
     let mut there = checkouts(zone, thread);
     there.retain(Checkout::is_there);
@@ -375,7 +401,7 @@ fn interrupt_text(zone: &Zone, thread: &Thread) -> String {
     };
     format!(
         "Snapshot interrupt: the user is pausing this thread. Get ready for the snapshot \
-         (BOTTLE.md, \"Snapshots and pauses\"), then reply `snapshot` to this message's from: the \
+         (\"Snapshots and pauses\", in your instructions), then reply `snapshot` to this message's from: the \
          pause waits for it. It keeps {}, all but ignored files, and your conversation and memory. \
          {last}",
         kept.join(" and ")
@@ -385,34 +411,45 @@ fn interrupt_text(zone: &Zone, thread: &Thread) -> String {
 /// Ask the thread's agent to get ready for a pause's snapshot, and wait for it to answer
 /// `snapshot`. Its answers come from bottle serve, which forwards what the bottle says to the
 /// snapshot address while this listens, and refuses it otherwise. One with no session to take the
-/// event (Claude isn't running), or no channel to send it by, isn't asked: there's no one to get
+/// event (it isn't running), or that can't be sent messages (Agent::message), isn't asked: there's no one to get
 /// ready, and it's as good as ready.
 ///
 /// It waits as long as it takes. Ctrl-C stops waiting, and the pause. The agent's other answers
 /// are shown, and waited past.
 fn interrupt(engine: &Engine, zone: &Zone, thread: &Thread) -> Result<(), String> {
-    // Listening before it's asked: an answer can't come too soon.
-    let mut listening = engine.listen(&thread.bottle)?;
-    let from = addresses::address(addresses::SNAPSHOT, &thread.bottle)
-        .map_err(|e| format!("couldn't ask: {e}"))?;
-    let sent = engine.run(
-        &thread.bottle,
-        &addresses::send(&from, 10),
-        Some(&interrupt_text(zone, thread)),
-        false,
-    )?;
-    if sent.code != 0 {
-        let because = if sent.code == addresses::NOT_TAKEN {
-            "no Claude session took the message".to_string()
-        } else {
-            format!("its channel didn't take the message: exit {}", sent.code)
-        };
+    let unasked = |because: &str| {
         crate::task::say!(
             engine.task(),
             "threads",
             "bottle: {}'s agent wasn't asked to get ready ({because}): snapshotting it as it is",
             thread.name
         );
+    };
+    let agents = agents_in(engine, thread)?;
+    let Some(script) = agents.iter().find_map(|(_, agent)| agent.message.as_ref()) else {
+        match agents.first() {
+            Some((_, agent)) => unasked(&format!("{} can't be sent messages", agent.name)),
+            None => unasked("its bottle has none"),
+        }
+        return Ok(());
+    };
+    // Listening before it's asked: an answer can't come too soon.
+    let mut listening = engine.listen(&thread.bottle)?;
+    let from = addresses::address(addresses::SNAPSHOT, &thread.bottle)
+        .map_err(|e| format!("couldn't ask: {e}"))?;
+    let sent = engine.run(
+        &thread.bottle,
+        &addresses::send(script, &from, 10),
+        Some(&interrupt_text(zone, thread)),
+        false,
+    )?;
+    if sent.code != 0 {
+        let because = if sent.code == addresses::NOT_TAKEN {
+            "no session took the message".to_string()
+        } else {
+            format!("it didn't take the message: exit {}", sent.code)
+        };
+        unasked(&because);
         return Ok(());
     }
     crate::task::say!(
@@ -476,7 +513,7 @@ pub(super) fn resume(
         }
         return Err(format!(
             "thread {name} works in {path} too, and its repo, {repo}, isn't there. Put it back, say \
-             where it is now (`{moved}`), or go on without it, what the snapshot has of it kept: `bottle claude {name} --force`",
+             where it is now (`{moved}`), or go on without it, what the snapshot has of it kept: `bottle agent {name} --force`",
             name = thread.name,
             path = one.path,
             repo = one.repo.display(),
@@ -563,13 +600,20 @@ pub(super) fn resume(
                 })?;
             crate::timing::inside(&rebuilt.stdout);
         }
-        engine.task().step("Restoring Claude's conversation", || {
-            engine.run_from_file(
-                &thread.bottle,
-                &sh(snapshots::CLAUDE_IN),
-                &slot.join(snapshots::CLAUDE_ARCHIVE),
-            )
-        })?;
+        // None for one it hasn't had before.
+        for (id, agent) in agents_in(engine, thread)? {
+            let archive = slot.join(snapshots::agent_archive(&id));
+            if archive.exists() {
+                let step = format!("Restoring {}'s conversation", agent.name);
+                engine.task().step(&step, || {
+                    engine.run_from_file(
+                        &thread.bottle,
+                        &sh(snapshots::agent_in(&agent.state)),
+                        &archive,
+                    )
+                })?;
+            }
+        }
         Ok(())
     })();
     if let Err(e) = done {

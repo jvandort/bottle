@@ -1,4 +1,4 @@
-//! What a bottle is told of itself: its machine's environment, and its context (BOTTLE.md).
+//! What a bottle is told of itself: its machine's environment, and its context (AGENTS.md).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -32,7 +32,7 @@ pub(super) fn machine_env(
     Ok(env)
 }
 
-/// What the agent should know about its bottle, written to ~/BOTTLE.md when its workspace is set
+/// What the agent should know about its bottle, written to ~/AGENTS.md when its workspace is set
 /// up: what the bottle is, what its features give it, and nothing about how to work in it.
 ///
 /// Agent-neutral: agent features point their own instruction files at it (the claude feature links

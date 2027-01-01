@@ -28,7 +28,7 @@ struct Drone {
 
 impl Drone {
     fn new() -> Drone {
-        let mut f = Bottle::new();
+        let mut f = Bottle::with_agent();
         let box_ = f.add_runner("box");
         let upstream = f.make_repo("upstream/project");
         let repo = f.repo.display().to_string();
@@ -287,7 +287,7 @@ fn a_paused_thread_it_cant_resume_on_is_told_it_can_resume_here() {
     d.f.ok(&["pause", "t"]);
     d.box_.power(false);
     d.f.ok(&["runner", "detach", "box", "--offline"]);
-    let out = d.f.bottle(&["claude", "t"]);
+    let out = d.f.bottle(&["agent", "t"]);
     assert_eq!(out.code, 1);
     assert!(
         out.stderr
@@ -296,7 +296,7 @@ fn a_paused_thread_it_cant_resume_on_is_told_it_can_resume_here() {
         out.stderr
     );
     assert!(
-        out.stderr.contains("`bottle claude t --runner local`"),
+        out.stderr.contains("`bottle agent t --runner local`"),
         "{}",
         out.stderr
     );
@@ -321,16 +321,16 @@ fn a_thread_whose_runner_is_off_is_taken_over_from_its_snapshot_once_agreed() {
     d.box_.power(false);
     assert_eq!(d.f.rows()["t"][0], "unreachable");
     // Never without a terminal to agree on, nor anything but its name typed.
-    let out = d.f.bottle(&["claude", "t"]);
+    let out = d.f.bottle(&["agent", "t"]);
     assert_eq!(out.code, 1);
     assert!(
         out.stderr
-            .contains("`bottle claude t`, on a terminal, offers to"),
+            .contains("`bottle agent t`, on a terminal, offers to"),
         "{}",
         out.stderr
     );
     let (code, out) =
-        d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"yes\r")]);
+        d.f.on_terminal(&["agent", "t"], &[(b"to take it over: ", b"yes\r")]);
     assert_eq!(code, 1, "{out}");
     assert!(
         out.contains("not taken over: thread t's bottle is on box, which is unreachable"),
@@ -339,7 +339,7 @@ fn a_thread_whose_runner_is_off_is_taken_over_from_its_snapshot_once_agreed() {
     assert_eq!(d.f.rows()["t"][0], "unreachable");
 
     let (code, out) =
-        d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
+        d.f.on_terminal(&["agent", "t"], &[(b"to take it over: ", b"t\r")]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("on box, which is unreachable"), "{out}");
     assert!(
@@ -386,7 +386,7 @@ fn taken_over() -> Drone {
     let d = snapshotted();
     d.box_.power(false);
     let (code, out) =
-        d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
+        d.f.on_terminal(&["agent", "t"], &[(b"to take it over: ", b"t\r")]);
     assert_eq!(code, 0, "{out}");
     d.box_.power(true);
     d
@@ -482,7 +482,7 @@ fn a_takeover_and_whats_left_say_what_another_repo_has_too() {
     d.f.ok(&["shell", "t"]);
     d.box_.power(false);
     let (code, out) =
-        d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
+        d.f.on_terminal(&["agent", "t"], &[(b"to take it over: ", b"t\r")]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("  uncommitted changes in /workspace/tool, in the snapshot"),
@@ -519,7 +519,7 @@ fn one_whose_thread_isnt_found_is_asked_about_as_that() {
 fn without_a_snapshot_its_not_offered() {
     let d = Drone::new();
     d.box_.power(false);
-    let (code, out) = d.f.on_terminal(&["claude", "t"], &[]);
+    let (code, out) = d.f.on_terminal(&["agent", "t"], &[]);
     assert_eq!(code, 1, "{out}");
     assert!(!out.contains("take it over"), "{out}");
 }
@@ -529,7 +529,7 @@ fn coming_back_its_attached_before_its_used_again() {
     let d = snapshotted();
     d.box_.power(false);
     let (code, out) =
-        d.f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
+        d.f.on_terminal(&["agent", "t"], &[(b"to take it over: ", b"t\r")]);
     assert_eq!(code, 0, "{out}");
     d.box_.power(true);
     // The thread, here, goes on; box isn't used till what's left there is dealt with.
@@ -555,7 +555,7 @@ fn a_takeover_that_fails_leaves_the_thread_as_it_was() {
     d.box_.power(false);
     let (code, out) = d.f.on_terminal_in(
         None,
-        &["claude", "t"],
+        &["agent", "t"],
         &[(b"to take it over: ", b"t\r")],
         &[(
             "FAKE_CLI_FAIL_EXEC",

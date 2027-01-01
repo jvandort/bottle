@@ -102,7 +102,7 @@ pub(super) fn sidecar_told(zone: &Zone, thread: &Thread) -> Result<String, Strin
 }
 
 /// Make the running thread's sidecar, and let its bottle into it, which goes on as it is if that
-/// fails. Its agent isn't told: ~/BOTTLE.md says so, to whatever reads it next.
+/// fails. Its agent isn't told: ~/AGENTS.md says so, to whatever reads it next.
 fn bring_sidecar(
     held: &lock::Held,
     engine: &Engine,
@@ -292,7 +292,7 @@ pub(super) fn running_sidecar(
     let state = state_of(engine, zone, thread)?;
     if state != State::Running {
         return Err(format!(
-            "thread {name} is {state}: its sidecar is there while it runs (`bottle claude {name}` or `bottle shell {name}`)",
+            "thread {name} is {state}: its sidecar is there while it runs (`bottle agent {name}` or `bottle shell {name}`)",
             name = thread.name
         ));
     }

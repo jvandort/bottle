@@ -1,0 +1,18 @@
+{
+  "id": "agent",
+  "version": "1.0.0",
+  "name": "What agents share",
+  "description": "bottle-event, which brings events into an agent's session, sends its messages to other bottles, and says when it's at work. For an agent's feature to depend on.",
+  "customizations": {
+    "bottle": {
+      "context": "`bottle-event` is installed, which brings messages from other bottles into your session, and `jq`, `inotifywait`, and `curl`, which it needs.",
+      "apt": {
+        "packages": [
+          "jq",
+          "inotify-tools",
+          "curl"
+        ]
+      }
+    }
+  }
+}

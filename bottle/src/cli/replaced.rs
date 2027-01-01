@@ -22,8 +22,8 @@ pub(super) fn by(
     let line = machines::argv(&command);
     task.check()?;
     let mut out = std::io::stdout();
-    // As xterm's OSC 0 sets it. Claude in the bottle doesn't set one (the claude feature's managed
-    // settings), so it stays while attached.
+    // As xterm's OSC 0 sets it. The claude feature has Claude set none (its managed settings),
+    // so it stays while attached.
     if let Some(title) = title.filter(|_| out.is_terminal()) {
         let _ = write!(out, "\x1b]0;{title}\x07");
     }

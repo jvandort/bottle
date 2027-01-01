@@ -36,6 +36,10 @@ answer any that messages you.
 
 ## Features
 
+### Feature 'agent'
+
+`bottle-event` is installed, which brings messages from other bottles into your session, and `jq`, `inotifywait`, and `curl`, which it needs.
+
 ### Feature 'claude'
 
 Claude Code (`claude`) is installed, and already logged in through the host.
@@ -109,8 +113,8 @@ one, and it works in these too:
 
 The Git workflow above holds in each of them, and each has a lane of its own.
 
-- **Read its `CLAUDE.md`**, if it has one, before you work in it, and follow it
-  there. Only `/workspace/project`'s loads by itself.
+- **Read its `CLAUDE.md` or `AGENTS.md`**, if it has one, before you work in it,
+  and follow it there. Only `/workspace/project`'s loads by itself.
 - **Its shared notes** are for agents working in it, whichever repo their thread is
   of. Their rules load by themselves, as the others do. What you learn about that
   repo is proposed there, not in `/repo-notes/project`.
@@ -181,7 +185,7 @@ the user reviews every line and merges it or not.
 - **To propose**, branch `genie/<feature>` from `host/main`, commit, push it
   to `agent`, switch back to `main`, and tell the user what you proposed and
   why. Never commit on `main`, because it's the user's.
-- **They're kept current for you.** Each time Claude starts, a checkout on
+- **They're kept current for you.** Each time you start, a checkout on
   `main` is fast-forwarded to the user's. Stay on `main` between proposals, or
   it won't be. To catch up sooner, run `git pull --ff-only`.
 
@@ -214,7 +218,7 @@ finish or stop what you're doing, if it can be interrupted, then:
 The pause waits for your reply. bottle also takes a snapshot on its own once
 you've been at rest for a while, without asking, and keeps the bottle. It waits
 while a core is busy, so it won't disturb a benchmark, and leaves out untracked
-files over 8 MiB. If Claude isn't running, or the user forces a pause, bottle
+files over 8 MiB. If you aren't running, or the user forces a pause, bottle
 snapshots without asking, so keep your notes and pushes current anyway.
 
 Keep only throwaway files outside the checkouts. Work worth saving from clones

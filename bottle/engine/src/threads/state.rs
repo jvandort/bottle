@@ -25,7 +25,7 @@ pub fn last_active(zone: &Zone, thread: &Thread, row: &Row) -> f64 {
         return when;
     }
     match snapshot(zone, thread) {
-        Some(slot) => mtime(&slot.join(snapshots::CLAUDE_ARCHIVE)),
+        Some(slot) => snapshots::taken(&slot).map_or(0.0, |file| mtime(&file)),
         None => thread.created,
     }
 }

@@ -1,4 +1,4 @@
-//! What an agent is told: the whole of ~/BOTTLE.md, word for word, as bottle writes it in a bottle.
+//! What an agent is told: the whole of ~/AGENTS.md, word for word, as bottle writes it in a bottle.
 //! tests/fixtures/ has it for a thread that has some of everything, and for that thread's sidecar, so
 //! a change to any of it shows in review as the agent would read it. BOTTLE_WRITE_FIXTURES=1 writes
 //! them as they are now.
@@ -10,10 +10,10 @@ use std::path::Path;
 
 use harness::{Bottle, Runner};
 
-/// The ~/BOTTLE.md in `machine`, a stand-in's directory for one, is what the fixture `name` says, with
+/// The ~/AGENTS.md in `machine`, a stand-in's directory for one, is what the fixture `name` says, with
 /// what's this run's own said as if it were always the same.
 fn is_as_kept(f: &Bottle, machine: &Path, name: &str) {
-    let mut told = fs::read_to_string(machine.join("home/BOTTLE.md")).unwrap();
+    let mut told = fs::read_to_string(machine.join("home/AGENTS.md")).unwrap();
     // The stand-in has a machine's files, and each disk, in directories of its own, and says their
     // paths there.
     let disks = f.record("fix-it")["disks"].as_array().unwrap().clone();
@@ -72,7 +72,7 @@ fn configured(f: &mut Bottle) -> Runner {
 
 #[test]
 fn an_agent_is_told_this() {
-    let mut f = Bottle::new();
+    let mut f = Bottle::with_agent();
     let desktop = configured(&mut f);
     let tool = f.make_repo("tool");
     f.ok(&["configure", "--git", tool.to_str().unwrap()]);
@@ -80,11 +80,11 @@ fn an_agent_is_told_this() {
     // Its next bottle is made with its sidecar.
     f.ok(&["pause", "fix-it"]);
     f.ok(&["sidecar", "configure", "fix-it", "--runner", "desktop"]);
-    f.ok(&["claude", "fix-it"]);
-    is_as_kept(&f, &f.there("fix-it"), "BOTTLE.md");
+    f.ok(&["agent", "fix-it"]);
+    is_as_kept(&f, &f.there("fix-it"), "told.md");
     let sidecar = f.bottle_name("fix-it") + "-sidecar";
     let there = desktop.home.join(".standin/machines").join(sidecar);
-    is_as_kept(&f, &there, "BOTTLE-sidecar.md");
+    is_as_kept(&f, &there, "told-sidecar.md");
 }
 
 /// A bottle given its sidecar as it runs is told the same, and one given another repo is still told
@@ -97,10 +97,10 @@ fn an_agent_is_told_the_same_of_what_its_given_as_it_runs() {
     f.ok(&["configure", "--git", tool.to_str().unwrap()]);
     f.ok(&["new", "fix-it"]);
     f.ok(&["sidecar", "add", "fix-it"]);
-    is_as_kept(&f, &f.there("fix-it"), "BOTTLE.md");
+    is_as_kept(&f, &f.there("fix-it"), "told.md");
     let more = f.make_repo("more");
     f.ok(&["configure", "fix-it", "--git", more.to_str().unwrap()]);
-    let told = fs::read_to_string(f.there("fix-it").join("home/BOTTLE.md")).unwrap();
+    let told = fs::read_to_string(f.there("fix-it").join("home/AGENTS.md")).unwrap();
     assert!(told.contains("/workspace/more"), "{told}");
     assert!(told.contains("\n## Disks\n"), "{told}");
 }

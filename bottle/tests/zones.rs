@@ -15,6 +15,7 @@ fn work() -> (Bottle, PathBuf, PathBuf) {
     fs::create_dir(&work).unwrap();
     let app = f.make_repo("work/app");
     f.ok_in(&work, &["zone", "init"]);
+    f.ok_in(&work, &["configure", "--feature=claude"]);
     (f, work, app)
 }
 
@@ -52,7 +53,7 @@ fn a_zones_thread_lives_as_a_repos_does_but_with_no_repo() {
     // Where its permissions reach from, which its first mount isn't.
     assert_eq!(record()["zone"], json!(work));
 
-    // Its agent is told as a repo's is (tests/fixtures/BOTTLE.md), but of no repo of its own.
+    // Its agent is told as a repo's is (tests/fixtures/told.md), but of no repo of its own.
     let context = record()["context"].as_str().unwrap().to_string();
     assert!(context.contains("in the `work` zone."), "{context}");
     assert!(!context.contains("git fetch bottle/"), "{context}");
@@ -60,7 +61,7 @@ fn a_zones_thread_lives_as_a_repos_does_but_with_no_repo() {
     // It's worked in, paused, resumed, archived and renamed, from anywhere.
     f.ok_in(&work, &["shell", "broker"]);
     f.ok_in(&f.tmp, &["pause", "work/broker"]);
-    f.ok_in(&f.tmp, &["claude", "work/broker"]);
+    f.ok_in(&f.tmp, &["agent", "work/broker"]);
     f.ok_in(&work, &["pause", "broker"]);
     f.ok_in(&work, &["archive", "broker"]);
     let said = f.ok_in(&work, &["unarchive", "broker"]);
@@ -75,7 +76,7 @@ fn a_zones_thread_lives_as_a_repos_does_but_with_no_repo() {
         &work,
         &["configure", "desk", "--git", app.to_str().unwrap()],
     );
-    f.ok_in(&work, &["claude", "desk"]);
+    f.ok_in(&work, &["agent", "desk"]);
     let record = read_json(&dir.join(format!("desk/bottles/{key}-desk.json"))).unwrap();
     assert_eq!(paths(&record)[0], "/workspace/app");
     assert_eq!(record["zone"], json!(work));
@@ -126,7 +127,7 @@ fn a_thread_mistaken_for_a_nearer_zones_is_asked_of_by_directory() {
     let (f, work, _) = work();
     let near = work.join("near");
     fs::create_dir(&near).unwrap();
-    let args = ["claude", "broker"];
+    let args = ["agent", "broker"];
     let (code, out) = f.on_terminal_in(Some(&near), &args, &[(b"[y/N] ", b"n\r")], &[]);
     assert_eq!(code, 0, "{out}");
     let asked = format!("Start a new thread broker in {}?", work.display());

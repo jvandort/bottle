@@ -273,7 +273,7 @@ fn move_to(
         if from.is_off() {
             return Err(format!(
                 "thread {}'s {} is on runner {}, which is off: turn it on, or take the thread over \
-                 with a new one (`bottle claude {}` on a terminal offers to)",
+                 with a new one (`bottle agent {}` on a terminal offers to)",
                 thread.name,
                 disk.said(),
                 disk.runner,

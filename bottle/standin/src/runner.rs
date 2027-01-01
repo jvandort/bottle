@@ -206,7 +206,7 @@ fn step_of(argv: &[String]) -> &'static str {
         "hosts"
     } else if script.starts_with("install -d -o") {
         "mkdir"
-    } else if script.contains("safe.directory") || script.contains("BOTTLE.md") {
+    } else if script.contains("safe.directory") || script.contains("$HOME/AGENTS.md") {
         "workspace"
     } else {
         ""
@@ -1218,17 +1218,18 @@ fn pretended(name: &str, command: &[String]) -> Option<ExitCode> {
         [
             "env",
             _,
+            script,
             "shpool",
             "attach",
             "--background",
             "--dir",
             _,
             "--cmd",
-            what,
+            _,
             session,
         ] => {
-            let program = words(what).get(2).cloned().unwrap_or_default();
-            machine["sessions"][*session] = json!(program);
+            let script = script.strip_prefix("BOTTLE_SESSION=").unwrap_or_default();
+            machine["sessions"][*session] = json!(script);
             ExitCode::SUCCESS
         }
         ["kill", "-0", pid] => {
@@ -1248,8 +1249,8 @@ fn pretended(name: &str, command: &[String]) -> Option<ExitCode> {
             ExitCode::SUCCESS
         }
         // Attached: the call log is the evidence.
-        ["sh", "-c", _, "attach", _, _, _] => return Some(ExitCode::SUCCESS),
-        ["/usr/local/bin/bottle-event", "send", ..] => return Some(event(name, &c)),
+        ["sh", "-c", _, "attach", _, _, _, _] => return Some(ExitCode::SUCCESS),
+        ["sh", "-c", _, "message", from, _] => return Some(event(name, from)),
         ["cat", "/proc/stat"] => {
             let reads = machine["stat_reads"].as_u64().unwrap_or(0);
             machine["stat_reads"] = json!(reads + 1);
@@ -1295,17 +1296,12 @@ fn proc_stat(reads: u64) -> String {
 /// bottle's agent does (answer), by a process of its own that outlives this one.
 // The answering process outlives this one, which exits at once: nothing here is left to wait.
 #[allow(clippy::zombie_processes)]
-fn event(machine: &str, command: &[&str]) -> ExitCode {
+fn event(machine: &str, from: &str) -> ExitCode {
     let answers = std::env::var("FAKE_CLI_EVENT").unwrap_or_default();
     if answers.is_empty() {
         return ExitCode::from(75);
     }
     if answers != "taken" {
-        let from = command
-            .iter()
-            .position(|a| *a == "-f")
-            .and_then(|i| command.get(i + 1))
-            .unwrap();
         let socket = format!(
             "{}/services/messages.sock",
             std::env::var("BOTTLE_HOME").unwrap()

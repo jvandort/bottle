@@ -1,6 +1,9 @@
-//! The sections of a feature's customizations.bottle: credentials (inject, rewrites), cache and apt.
+//! The sections of a feature's customizations.bottle: credentials (inject, rewrites), cache, apt and
+//! agent.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -8,14 +11,15 @@ use crate::quoted;
 use crate::routes::Route;
 
 use super::feature::{
-    Apt, BuildCache, Cache, Credential, FeatureOption, Inject, Repository, Rewrite,
+    Agent, AgentState, Apt, BuildCache, Cache, Credential, FeatureOption, Inject, Repository,
+    Rewrite,
 };
 use super::names::{
     is_env_name, is_header_name, is_id, is_package, or_none, references, unsupported,
 };
 use super::{
-    APT_KEYS, BASE64, BUILD_CACHE_KEYS, CACHE_KEYS, CREDENTIAL_KEYS, CREDENTIAL_PLACEHOLDER,
-    INJECT_KEYS, RAW, REPOSITORY_KEYS, REWRITE_KEYS,
+    AGENT_KEYS, AGENT_STATE_KEYS, APT_KEYS, BASE64, BUILD_CACHE_KEYS, CACHE_KEYS, CREDENTIAL_KEYS,
+    CREDENTIAL_PLACEHOLDER, INJECT_KEYS, RAW, REPOSITORY_KEYS, REWRITE_KEYS,
 };
 
 use super::Result;
@@ -509,6 +513,80 @@ pub(super) fn apt(spec: &Value, options: &BTreeMap<String, FeatureOption>) -> Re
         architectures,
         repositories: parsed,
         packages,
+    })
+}
+
+/// What a feature in directory `dir` is as an agent, its session's script read.
+pub(super) fn agent(spec: &Value, dir: &Path) -> Result<Agent> {
+    let place = "customizations.bottle.agent";
+    let Some(spec) = spec.as_object() else {
+        return Err(format!("{place} must be an object"));
+    };
+    let extra = unsupported(spec, &AGENT_KEYS);
+    if !extra.is_empty() {
+        return Err(format!("{place}: unsupported: {}", extra.join(", ")));
+    }
+    let name = spec
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("{place}.name must say what to call it"))?;
+    let script = |key: &str| -> Result<String> {
+        let script = spec
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+            .ok_or_else(|| {
+                format!("{place}.{key} must be the name of a script in the feature's directory")
+            })?;
+        fs::read_to_string(dir.join(script))
+            .map_err(|e| format!("{place}.{key}: {}: {e}", quoted(script)))
+    };
+    let session = script("session")?;
+    let message = match spec.contains_key("message") {
+        true => Some(script("message")?),
+        false => None,
+    };
+    let state = spec
+        .get("state")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{place}.state must be an object"))?;
+    let extra = unsupported(state, &AGENT_STATE_KEYS);
+    if !extra.is_empty() {
+        return Err(format!("{place}.state: unsupported: {}", extra.join(", ")));
+    }
+    // Both go into a shell's script as they are (snapshots.rs).
+    let plain = |s: &str, extra: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+            && s.split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..")
+    };
+    let path = state
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| plain(p, "._/-"))
+        .ok_or_else(|| format!("{place}.state.path must be a directory in home, e.g. .claude"))?;
+    let exclude: Option<Vec<String>> = match state.get("exclude") {
+        None => Some(vec![]),
+        Some(exclude) => exclude.as_array().and_then(|patterns| {
+            patterns
+                .iter()
+                .map(|p| p.as_str().filter(|p| plain(p, "._/*-")).map(String::from))
+                .collect()
+        }),
+    };
+    let exclude = exclude.ok_or_else(|| {
+        format!("{place}.state.exclude must be a list of path patterns from its path, e.g. cache")
+    })?;
+    Ok(Agent {
+        name: name.into(),
+        session,
+        message,
+        state: AgentState {
+            path: path.into(),
+            exclude,
+        },
     })
 }
 

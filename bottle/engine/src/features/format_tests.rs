@@ -185,6 +185,7 @@ fn every_shipped_feature_is_valid() {
     assert_eq!(
         available(),
         [
+            "agent",
             "cc",
             "chromium",
             "claude",
@@ -253,10 +254,9 @@ fn claude_renders_without_capturing_the_mouse() {
     // Fullscreen would copy a selection to a clipboard a bottle hasn't got.
     let _f = Features::shipped();
     assert_eq!(option_env(&load_json("claude").unwrap())["TUI"], "default");
-    assert_eq!(
-        option_env(&one("claude:tui=fullscreen"))["TUI"],
-        "fullscreen"
-    );
+    // After the feature it depends on.
+    let all = resolve_json(&["claude:tui=fullscreen"]).unwrap();
+    assert_eq!(option_env(all.last().unwrap())["TUI"], "fullscreen");
     fails(
         resolve_json(&["claude:tui=full"]),
         "option tui must be one of default, fullscreen",
@@ -1823,4 +1823,74 @@ fn base_isnt_a_feature_to_depend_on() {
     fails(resolve_json(&["base"]), "base is in every bottle");
     f.feature("needy", json!({"dependsOn": {"base": {}}}));
     fails(load_json("needy"), "installed on base already");
+}
+
+// --- agents ---
+
+#[test]
+fn a_feature_says_what_it_is_as_an_agent() {
+    let state = json!({"path": ".bad", "exclude": ["cache", "policy-*"]});
+    let good = json!({"name": "Bad", "session": "run.sh", "state": state});
+    let with = |key: &str, value: Value| {
+        let mut agent = good.clone();
+        agent[key] = value;
+        agent
+    };
+    for (agent, said) in [
+        (json!("bad"), "agent must be an object"),
+        (
+            with("sesion", json!("run.sh")),
+            "agent: unsupported: sesion",
+        ),
+        (with("name", json!("")), "agent.name must say"),
+        (
+            with("session", json!("../run.sh")),
+            "agent.session must be the name of a script",
+        ),
+        (
+            with("message", json!("../run.sh")),
+            "agent.message must be the name of a script",
+        ),
+        (
+            with("session", json!("gone.sh")),
+            "agent.session: \"gone.sh\"",
+        ),
+        (with("state", json!(null)), "agent.state must be an object"),
+        (
+            with("state", json!({"path": "/etc"})),
+            "agent.state.path must be a directory in home",
+        ),
+        (
+            with("state", json!({"path": "a/../.."})),
+            "agent.state.path must be a directory in home",
+        ),
+        (
+            with("state", json!({"path": "$(id)"})),
+            "agent.state.path must be a directory in home",
+        ),
+        (
+            with("state", json!({"path": ".bad", "exclude": ["it's"]})),
+            "agent.state.exclude must be a list",
+        ),
+        (good.clone(), ""),
+    ] {
+        let f = Features::empty();
+        f.feature(
+            "bad",
+            json!({"customizations": {"bottle": {"agent": agent}}}),
+        );
+        fs::write(super::dir().join("bad/run.sh"), "exec bad\n").unwrap();
+        if said.is_empty() {
+            let agent = load("bad").unwrap().agent.unwrap();
+            assert_eq!(
+                (agent.name.as_str(), agent.session.as_str()),
+                ("Bad", "exec bad\n")
+            );
+            assert_eq!(agent.state.exclude, ["cache", "policy-*"]);
+            assert_eq!(super::agents(), ["bad"]);
+        } else {
+            fails(load_json("bad"), said);
+        }
+        f.remove("bad");
+    }
 }

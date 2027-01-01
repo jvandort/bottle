@@ -42,6 +42,9 @@ pub struct Told {
     /// Its bottle's name, which a message goes to, if that's running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bottle: Option<String>,
+    /// That it's running, but no message can be sent to its agent, or it has none.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub takes_no_messages: bool,
     /// The links it claims to work on (claims.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<String>,
@@ -124,12 +127,18 @@ impl Asked<'_> {
         active: Option<SystemTime>,
     ) -> Result<Told, String> {
         let bottle = self.bottles.get(&thread.bottle);
+        let running = (self.running)(&thread.bottle);
+        let takes = match bottle {
+            Some(bottle) => crate::features::message_script(&bottle.features)?.is_some(),
+            None => false,
+        };
         Ok(Told {
             thread: thread.name.clone(),
             you: thread.bottle == self.you,
             goal: goal(zone, thread)?,
             active: active.map(minute),
-            bottle: (self.running)(&thread.bottle).then(|| thread.bottle.clone()),
+            bottle: running.then(|| thread.bottle.clone()),
+            takes_no_messages: running && !takes,
             claims: claims(zone, thread)?,
             // Those it has, or its next bottle would.
             permissions: match bottle {

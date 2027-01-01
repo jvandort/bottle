@@ -230,7 +230,7 @@ fn a_disk_moves_with_its_thread_to_another_runner() {
 
 /// A thread t on box with a disk at /data, with something on it, paused there.
 fn on_box() -> (Bottle, Runner, String) {
-    let mut f = Bottle::new();
+    let mut f = Bottle::with_agent();
     let box_ = f.add_runner("box");
     f.ok(&["configure", "--disk", "/data:50G"]);
     f.ok(&["new", "t", "--runner", "box"]);
@@ -255,7 +255,7 @@ fn resumed_elsewhere_with_its_runner_off_it_gets_new_ones_if_agreed_and_attachin
         out.stderr
     );
     let (code, out) = f.on_terminal(
-        &["claude", "t", "--runner", "local"],
+        &["agent", "t", "--runner", "local"],
         &[(b"to resume with new disks: ", b"no\r")],
     );
     assert_eq!(code, 1, "{out}");
@@ -266,7 +266,7 @@ fn resumed_elsewhere_with_its_runner_off_it_gets_new_ones_if_agreed_and_attachin
     assert_eq!(placed(&f, "t")[0].1, old);
 
     let (code, out) = f.on_terminal(
-        &["claude", "t", "--runner", "local"],
+        &["agent", "t", "--runner", "local"],
         &[(b"to resume with new disks: ", b"t\r")],
     );
     assert_eq!(code, 0, "{out}");
@@ -292,7 +292,7 @@ fn a_takeover_leaves_its_disks_with_its_bottle_and_gives_it_new_ones() {
     f.ok(&["pause", "t"]);
     f.ok(&["shell", "t", "--runner", "box"]);
     box_.power(false);
-    let (code, out) = f.on_terminal(&["claude", "t"], &[(b"to take it over: ", b"t\r")]);
+    let (code, out) = f.on_terminal(&["agent", "t"], &[(b"to take it over: ", b"t\r")]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains(

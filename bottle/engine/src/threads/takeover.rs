@@ -1,7 +1,7 @@
 //! Taking a thread over: resuming it from its latest snapshot, here (or on another runner), while
 //! its bottle is on a runner that's off, so a thread whose runner was turned off without a pause
 //! goes on from where its snapshot has it. Whatever the bottle did since is thrown away: the user
-//! agrees to that first (`bottle claude` asks, when the runner is off).
+//! agrees to that first (`bottle agent` asks, when the runner is off).
 //!
 //! The bottle is left on its runner, bottle's no longer (bottles::abandon): nothing starts it or
 //! answers it, and bottle serve answers a machine only by the runner it's bound on, so one of the

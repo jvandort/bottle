@@ -3,9 +3,9 @@
 //! there are (Bound).
 //!
 //! A message is sent to a bottle's name, for one with the message-zone permission, or to an address
-//! (addresses.rs), for whoever it was issued to. It's delivered by `bottle-event send` in the
-//! recipient (the claude feature's channel), which queues it and waits until its session takes it, or
-//! says none did in time. The recipient has the sender's address with it, to answer by.
+//! (addresses.rs), for whoever it was issued to. It's delivered by the script of the recipient's agent
+//! for that (Agent::message), run there, which waits until its session takes it, or says none did in
+//! time. A recipient whose agent has none, or that has no agent, is refused it at once. The recipient has the sender's address with it, to answer by.
 //!
 //! A permission reaches only the bottles of the sender's own zone and of those beneath it (reaches): a
 //! thread of ~/work's messages those of ~/work/app, and not those of ~/personal/app. An address
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use crate::addresses;
 use crate::control::Bind;
+use crate::features::message_script;
 use crate::log::log;
 use crate::machines::{self, Cli, Exec};
 use crate::task::Task;
@@ -57,6 +58,8 @@ pub enum Undelivered {
     /// There's no such bottle, or the sender may not reach it: it isn't said which.
     NoneReached(String),
     TimedOut(String),
+    /// It has no agent that can be sent messages.
+    NoneTaken(String),
     /// No session took it in time.
     NotTaken(String),
     Failed {
@@ -72,6 +75,7 @@ impl fmt::Display for Undelivered {
             Undelivered::ToItself => write!(f, "a bottle can't send a message to itself"),
             Undelivered::NoneReached(to) => write!(f, "no running bottle you can reach as {to}"),
             Undelivered::TimedOut(to) => write!(f, "couldn't reach {to} to deliver the message"),
+            Undelivered::NoneTaken(to) => write!(f, "{to} has no agent that takes messages"),
             Undelivered::NotTaken(to) => write!(
                 f,
                 "{to} has no session that took the message within {DELIVERY_TIMEOUT}s"
@@ -134,9 +138,12 @@ pub fn send(
         return Err(Undelivered::NoneReached(to.into()));
     };
     let failed = |why: String| Undelivered::Failed { to: to.into(), why };
+    let Some(script) = message_script(&recipient.features).map_err(failed)? else {
+        return Err(Undelivered::NoneTaken(to.into()));
+    };
     let reply_to =
         addresses::address(&sender.bottle, &recipient.bottle).map_err(|e| failed(e.to_string()))?;
-    let send = addresses::send(&reply_to, DELIVERY_TIMEOUT);
+    let send = addresses::send(&script, &reply_to, DELIVERY_TIMEOUT);
     let mut command =
         exec_command(task, &recipient, &send, "genie").map_err(|e| failed(e.to_string()))?;
     let mut child = command

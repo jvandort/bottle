@@ -169,7 +169,7 @@ fn its_workspace_borrows_the_repos_objects_and_serves_its_lane() {
         "git -C /workspace/project remote add origin http://git.bottle.internal/workspace/project/origin",
         "git -C /workspace/project remote add agent http://git.bottle.internal/workspace/project/agent",
         "> /workspace/project/.git/packed-refs",
-        "> \"$HOME/BOTTLE.md\"",
+        "> \"$HOME/AGENTS.md\"",
         "running in bottle `",
     ] {
         assert!(text.contains(line), "{line} in {text}");
@@ -515,7 +515,7 @@ fn a_paused_threads_image_is_kept_and_an_archived_ones_isnt() {
     f.ok(&["pause", "t"]);
     // Its own, on an image no other bottle would be on.
     f.ok(&["configure", "t", "--feature", "cc"]);
-    f.ok(&["claude", "t"]);
+    f.ok(&["shell", "t"]);
     f.ok(&["pause", "t"]);
     let theirs = disk_tags(&f);
     assert!(
@@ -526,7 +526,7 @@ fn a_paused_threads_image_is_kept_and_an_archived_ones_isnt() {
     f.ok(&["delete", "u", "--yes"]);
     assert_eq!(disk_tags(&f), theirs);
     let before = builds(&f).len();
-    f.ok(&["claude", "t"]);
+    f.ok(&["shell", "t"]);
     assert_eq!(builds(&f).len(), before);
     f.ok(&["pause", "t"]);
     f.ok(&["archive", "t"]);
@@ -1152,12 +1152,12 @@ fn a_credential_it_cant_store_is_refused() {
 /// Each check reads the Keychain, and a resume runs a dozen commands in the bottle.
 #[test]
 fn an_unset_credential_is_warned_of_once_a_command() {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     f.ok(&["configure", "--feature", "github"]);
     f.ok(&["new", "t"]);
     f.ok(&["pause", "t"]);
     for state in ["paused", "running"] {
-        let out = f.bottle(&["claude", "t"]);
+        let out = f.bottle(&["agent", "t"]);
         assert_eq!(out.code, 0, "{}", out.stderr);
         let warned = out
             .stderr
@@ -1485,7 +1485,7 @@ fn its_workspace_has_its_remotes() {
 #[test]
 fn its_workspace_script_writes_what_the_agent_is_told() {
     let w = Workspace::new();
-    let told = fs::read_to_string(w.genie.join("BOTTLE.md")).unwrap();
+    let told = fs::read_to_string(w.genie.join("AGENTS.md")).unwrap();
     assert!(
         told.contains(&format!(
             "You are `genie`, running in bottle `{}`",
@@ -1537,14 +1537,14 @@ fn a_push_to_agent_lands_in_the_threads_lane() {
 
 // --- what was bottles.rs's to test in-process, from outside --------------------------
 
-/// What a thread's bottle is told (~/BOTTLE.md), as its workspace script writes it.
+/// What a thread's bottle is told (~/AGENTS.md), as its workspace script writes it.
 fn told(f: &Bottle, thread: &str) -> String {
     let script = workspace_script(f, thread)["argv"][2]
         .as_str()
         .unwrap()
         .to_string();
     let start = script.find("printf '%s' ").unwrap() + "printf '%s' ".len();
-    let end = script.rfind(" > \"$HOME/BOTTLE.md\"").unwrap();
+    let end = script.rfind(" > \"$HOME/AGENTS.md\"").unwrap();
     let quoted = &script[start..end];
     quoted.trim_matches('\'').replace("'\\''", "'")
 }
@@ -1952,7 +1952,7 @@ fn a_bottle_without_features_has_its_base_updated() {
     f.ok(&["sidecar", "configure", "t", "--runner", "box"]);
     let again = || {
         f.ok(&["pause", "t"]);
-        f.ok(&["claude", "t"]);
+        f.ok(&["shell", "t"]);
         box_.cli()["builds"].as_array().unwrap().clone()
     };
     assert_eq!(again().len(), 1);

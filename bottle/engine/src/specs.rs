@@ -221,6 +221,7 @@ pub fn canonical(data: &Value, memory_mib: Option<u64>, place: &str) -> Result<S
     let mut canonical_specs = canonical_features(&specs)?;
     canonical_specs.sort();
     features::resolve(&canonical_specs)?; // every dependency exists, and none is cyclic
+    features::one_agent(&canonical_specs)?;
     let memory = match data.get("memory") {
         None | Some(Value::Null) => {
             return Err(

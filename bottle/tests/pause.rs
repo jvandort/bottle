@@ -12,13 +12,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use harness::{
-    Bottle, CLAUDE_ARCHIVE, NOTES_ARCHIVE, SNAPSHOT, WORKSPACE_ARCHIVE, argv, current_slot, git_in,
-    read_json, screen, workspace_out, write_json,
+    Bottle, CLAUDE_ARCHIVE, NOTES_ARCHIVE, SNAPSHOT, TAKEN, WORKSPACE_ARCHIVE, argv, current_slot,
+    git_in, read_json, screen, workspace_out, write_json,
 };
 use serde_json::json;
 
 fn started() -> Bottle {
-    let f = Bottle::new();
+    let f = Bottle::with_agent();
     f.ok(&["new", "fix-it"]);
     f
 }
@@ -96,7 +96,7 @@ fn a_pause_and_resume_keep_everything_but_processes() {
     assert!(f.machine("fix-it").is_null());
     assert_eq!(state(&f), "paused");
 
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(state(&f), "running");
     assert_eq!(
         ws(&f, &["symbolic-ref", "--short", "HEAD"]),
@@ -143,7 +143,7 @@ fn a_pause_and_resume_keep_everything_but_processes() {
     let ran = f.ran("fix-it");
     let last = ran.last().unwrap();
     assert_eq!(
-        last[last.len() - 4..last.len() - 2],
+        last[last.len() - 5..last.len() - 3],
         argv(&["attach", "claude"])
     );
 }
@@ -171,7 +171,7 @@ fn a_resume_checks_out_only_what_its_snapshot_lacks() {
         cli
     });
     fs::remove_file(slot(&f).join(NOTES_ARCHIVE)).unwrap();
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     let made = scripts(&f);
     assert!(made.contains("safe.directory /workspace/project"), "{made}");
     assert!(!made.contains("git -C /workspace/project"), "{made}");
@@ -217,7 +217,7 @@ fn a_merge_under_way_comes_back_as_it_was() {
     );
     assert_eq!(before, ["UU both.txt"]);
     f.ok(&["pause", "fix-it"]);
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     let there = f.workspace("fix-it");
     assert_eq!(status(&f, &there), before);
     assert_eq!(fs::read_to_string(there.join("both.txt")).unwrap(), both);
@@ -436,7 +436,7 @@ fn a_thread_goes_on_without_another_repo_thats_gone_and_its_work_there_is_kept_t
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert!(
         out.stderr.contains("works in /workspace/tool too")
-            && out.stderr.contains("bottle claude fix-it --force"),
+            && out.stderr.contains("bottle agent fix-it --force"),
         "{}",
         out.stderr
     );
@@ -587,7 +587,7 @@ fn a_resume_says_what_its_doing_and_where_its_time_went() {
     f.ok(&["pause", "fix-it"]);
     let (code, out) = f.on_terminal_in(
         None,
-        &["claude", "fix-it"],
+        &["agent", "fix-it"],
         &[],
         &[
             ("BOTTLE_SLOW", "0"),
@@ -623,7 +623,7 @@ fn a_resume_says_what_its_doing_and_where_its_time_went() {
     }
     let log = fs::read_to_string(f.home.join("logs/bottle.log")).unwrap();
     let (_, timing) = log
-        .split_once("timing bottle claude fix-it, until it was attached: ")
+        .split_once("timing bottle agent fix-it, until it was attached: ")
         .unwrap_or_else(|| panic!("{log}"));
     for step in steps {
         assert!(timing.contains(&format!("s ({step})")), "{step}: {timing}");
@@ -634,7 +634,7 @@ fn a_resume_says_what_its_doing_and_where_its_time_went() {
     );
     // Off a terminal, none of it's said.
     f.ok(&["pause", "fix-it"]);
-    let out = f.bottle(&["claude", "fix-it"]);
+    let out = f.bottle(&["agent", "fix-it"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
         !out.stderr.contains("Starting its machine"),
@@ -678,7 +678,7 @@ fn names_of(names: &[&str], more: &str) -> Vec<String> {
 #[test]
 fn the_sessions_are_stopped_before_the_snapshot() {
     let f = started();
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     f.ok(&["pause", "fix-it"]);
     let ran = f.ran("fix-it");
     let kill = ran
@@ -700,7 +700,7 @@ fn a_resume_gets_the_repos_spec_as_it_is_now() {
     let f = started();
     f.ok(&["pause", "fix-it"]);
     f.ok(&["configure", "--feature", "claude"]);
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(
         f.record("fix-it")["spec"]["features"],
         json!(["claude", "tools"])
@@ -715,7 +715,7 @@ fn a_resume_gets_the_advice_as_it_is_now() {
     f.ok(&["pause", "fix-it"]);
     // What it's told of the sidecar it's given meanwhile, say.
     f.ok(&["sidecar", "configure", "fix-it", "--runner", "box"]);
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert!(
         f.record("fix-it")["context"]
             .as_str()
@@ -845,7 +845,7 @@ fn a_bottle_from_before_notes_pauses_without_them_and_resumes_with_them() {
 fn events(f: &Bottle) -> Vec<(Vec<String>, String)> {
     f.execs("fix-it")
         .iter()
-        .filter(|e| e["argv"][0] == "/usr/local/bin/bottle-event")
+        .filter(|e| e["argv"][3] == "message")
         .map(|e| {
             let argv = e["argv"]
                 .as_array()
@@ -861,7 +861,7 @@ fn events(f: &Bottle) -> Vec<(Vec<String>, String)> {
 #[test]
 fn a_pause_asks_the_agent_to_get_ready_and_waits_for_it() {
     let f = started();
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     let out = f.with(
         &["pause", "fix-it"],
         &[("FAKE_CLI_EVENT", "a minute, pushing|snapshot")],
@@ -882,16 +882,16 @@ fn a_pause_asks_the_agent_to_get_ready_and_waits_for_it() {
     let sent = events(&f);
     assert_eq!(sent.len(), 1);
     let (asked, text) = &sent[0];
-    assert_eq!(asked[1..5], argv(&["send", "-t", "10", "-f"]));
+    assert_eq!(asked[5], "10");
     // An address of the snapshot ask's, for this bottle to answer.
-    assert!(asked[5].starts_with("snapshot~"), "{asked:?}");
+    assert!(asked[4].starts_with("snapshot~"), "{asked:?}");
     assert!(text.starts_with("Snapshot interrupt: the user is pausing this thread."));
     assert!(text.contains("This thread has no snapshot yet."), "{text}");
     // Asked while its sessions ran, and only then were they stopped.
     let ran = f.ran("fix-it");
     let event = ran
         .iter()
-        .position(|r| r[0] == "/usr/local/bin/bottle-event")
+        .position(|r| r.get(3).is_some_and(|a| a == "message"))
         .unwrap();
     let kill = ran
         .iter()
@@ -918,9 +918,8 @@ fn with_no_session_to_ask_or_forced_it_snapshots_as_it_is() {
     let out = f.with(&["pause", "fix-it"], &[]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
-        out.stderr.contains(
-            "fix-it's agent wasn't asked to get ready (no Claude session took the message)"
-        ),
+        out.stderr
+            .contains("fix-it's agent wasn't asked to get ready (no session took the message)"),
         "{}",
         out.stderr
     );
@@ -976,7 +975,7 @@ fn idling(cpu: &str) -> Bottle {
 
 /// idling, an agent quiet for `seconds` taken as at rest.
 fn idling_for(cpu: &str, seconds: u64) -> Bottle {
-    let mut f = Bottle::new();
+    let mut f = Bottle::with_agent();
     f.set("BOTTLE_IDLE_SECONDS", seconds.to_string());
     f.set("FAKE_CLI_CPU", cpu);
     f.set("FAKE_CLI_EVENT", "snapshot");
@@ -993,7 +992,7 @@ fn at_work(f: &Bottle) {
 
 /// When its snapshot was taken, if it has one.
 fn taken(f: &Bottle) -> Option<std::time::SystemTime> {
-    fs::metadata(slot(f).join(CLAUDE_ARCHIVE))
+    fs::metadata(slot(f).join(TAKEN))
         .and_then(|m| m.modified())
         .ok()
 }
@@ -1201,7 +1200,7 @@ fn a_resume_that_fails_leaves_it_paused() {
     let f = started();
     f.ok(&["pause", "fix-it"]);
     let out = f.with(
-        &["claude", "fix-it"],
+        &["agent", "fix-it"],
         &[(
             "FAKE_CLI_FAIL_EXEC",
             "find . -mindepth 1 -maxdepth 1 -exec rm -rf",
@@ -1212,7 +1211,7 @@ fn a_resume_that_fails_leaves_it_paused() {
     assert!(f.machine("fix-it").is_null());
     assert_eq!(state(&f), "paused");
     // And it resumes once whatever it was is fixed.
-    f.ok(&["claude", "fix-it"]);
+    f.ok(&["agent", "fix-it"]);
     assert_eq!(state(&f), "running");
 }
 

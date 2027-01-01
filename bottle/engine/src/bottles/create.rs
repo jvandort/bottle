@@ -25,7 +25,7 @@ use super::state::Known;
 use super::{Bottle, CONTEXT_FILE, Mount, NETWORK, ORIGIN, SshGrant, USER, load};
 
 /// A bottle to make: named `name`, from `spec`, with `mounts`, its creator's `context` for
-/// ~/BOTTLE.md, on `runner` (None: this machine), that may ssh to its `sidecar`, if it's given one,
+/// ~/AGENTS.md, on `runner` (None: this machine), that may ssh to its `sidecar`, if it's given one,
 /// with `disks` (each by its name, at a path its spec gives a disk: there already, on `runner`);
 /// its record kept in `owner`, its creator's directory. What's to be at the `restored` paths of its
 /// mounts is its creator's to put there, from a snapshot: nothing is checked out at them.
@@ -505,7 +505,7 @@ pub(super) fn run_machine(
 }
 
 /// Let the running bottle ssh to `sidecar`, made since it was, with `context` its creator's for
-/// ~/BOTTLE.md from now on. It's as it was if that fails.
+/// ~/AGENTS.md from now on. It's as it was if that fails.
 pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(), String> {
     let before = super::get(name)?;
     let bottle = Bottle {
@@ -542,7 +542,7 @@ pub fn join(known: &Known, name: &str, sidecar: &str, context: &str) -> Result<(
 }
 
 /// Give the running bottle more repos, fetched without old files' contents if they're worked in
-/// (`blobless`), as a machine's mounts are its for good. `context` is its creator's for ~/BOTTLE.md from
+/// (`blobless`), as a machine's mounts are its for good. `context` is its creator's for ~/AGENTS.md from
 /// now on. It's as it was if that fails.
 pub fn add_mounts(
     known: &Known,
@@ -607,7 +607,7 @@ pub fn add_mounts(
     Ok(())
 }
 
-/// The script that writes the bottle's ~/BOTTLE.md, as it is now.
+/// The script that writes the bottle's ~/AGENTS.md, as it is now.
 fn write_context(bottle: &Bottle) -> Result<String, String> {
     Ok(format!(
         "printf '%s' {} > \"$HOME/{CONTEXT_FILE}\"",

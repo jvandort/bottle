@@ -4,15 +4,16 @@
 
 [Bottle](../README.md) gives an agent a sandbox. Bottle gives it a **thread**:
 one line of work in one repo, with a bottle to work in, a lane in the repo for
-its commits, and Claude running in the bottle, where closing your terminal
+its commits, and an agent running in the bottle, where closing your terminal
 doesn't stop it.
 
 ```sh
 cd ~/src/foo
+bottle configure --feature claude  # once per repo: the agent its threads run
 bottle new fix-flaky-test       # a bottle, and a lane for its commits
-bottle claude fix-flaky-test    # Claude, in the bottle
+bottle agent fix-flaky-test     # Claude, in the bottle
                                # ...close the terminal; Claude carries on
-bottle claude fix-flaky-test    # back to it
+bottle agent fix-flaky-test     # back to it
 bottle shell fix-flaky-test     # a shell beside it, in a session of its own
 git fetch bottle/fix-flaky-test && git switch genie/fix-flaky-test-1
 ```
@@ -28,18 +29,23 @@ never clashes. The repo key is the repo's name and a hash of its path.
 
 - **Its bottle** is made from the repo's spec, with what it's given of its own over it (see `bottle configure`), with
   the repo checked out at `/workspace/<repo>` (`/workspace` itself, for a thread
-  made before it could have others beside it). In it, Claude and a shell each run in a
+  made before it could have others beside it). In it, its agent and a shell each run in a
   [shpool](https://github.com/shell-pool/shpool) session of their own, started
   the first time you attach to it. Attaching starts the bottle and the session
   if they've stopped. Closing the terminal only detaches it, and whatever is
   running carries on. shpool passes output straight through, so your terminal's
   own scrollback, mouse wheel and selection work; a reattach replays the
   session's last 10000 lines into that scrollback. A session shpool can no
-  longer show (an attach that fails at once) is started again, and Claude
+  longer show (an attach that fails at once) is started again, and its agent
   carries on with its conversation. Claude starts with the `claude` feature's
   channel, so events and other bottles' messages reach its session; Claude Code
   asks you to confirm loading it each time it starts. Detach with Ctrl+Space
   Ctrl+Q, or by closing the terminal. tmux is there too, to start in one.
+- **Its agent** is the one of its features that's an agent (see Features), from the
+  repo's spec or its own (`bottle configure --feature`). Every repo starts without
+  one, and until it has one `bottle agent` says which there are, and makes and
+  starts nothing, while `bottle shell` works. A bottle has one at most, so a
+  second is refused. bottle ships `claude`.
 - **Its lane** is two git namespaces in your repo: one the agent pushes into
   and you read, one you push into and it reads. Neither side's push is ever
   refused for what the other did, so conflicts are always the agent's to
@@ -91,7 +97,7 @@ its name, is there at once, and to a stopped one as it's started. It's fetched
 rather than mounted then: all its history, without old files' contents, which
 git fetches as it needs them. Each snapshot has a copy of that until the thread
 is paused and resumed, which mounts it. A feature of the repo's own comes then
-too. The agent isn't told, so tell it if it should know. Its `~/BOTTLE.md` says
+too. The agent isn't told, so tell it if it should know. Its `~/AGENTS.md` says
 so from then on. A sidecar gets the repo when it's next made. A thread keeps each repo it's had, even
 once that's taken away from the settings, and one can't be taken from a thread,
 so `--no-git` is refused with one. If one has moved, `--git` with where it is
@@ -113,7 +119,7 @@ for a while. Unlike a pause it's quick, asks the agent nothing, and keeps the
 whole disk, installed packages and build output too, but it takes no snapshot.
 bottle serve leaves a stopped thread alone, so no message or idle snapshot
 starts it. `bottle start` (or `resume`) brings a stopped or paused thread back
-without attaching to it, and Claude starts when you next attach.
+without attaching to it, and its agent starts when you next attach.
 
 One thing is done to a thread at a time. A command that would stop, start,
 pause, configure, rename, or delete it while bottle serve is taking its idle
@@ -134,7 +140,7 @@ bottle zone rm ~/work               # forget one, and its settings, by its name,
 ```
 
 A command works on the repo you're in, or, outside one, on the nearest zone at or
-above where you are. So with `~` and `~/work` both zones, `bottle claude broker`
+above where you are. So with `~` and `~/work` both zones, `bottle agent broker`
 starts a thread of `~/work` in `~/work/docs`, one of `~` in `~/personal`, and one of
 the repo's own in `~/work/app`, even if bottle has never been used there. Before
 a thread is started this way, bottle says which directory it'd be in.
@@ -181,7 +187,7 @@ until you merge it. A thread that works in other repos too has each one's notes,
 at `/repo-notes/<name>`, with a lane there named as in the global. One made before
 threads could has its own repo's at `/repo-notes`, and the others' in `/repo-notes2`.
 
-In each, `rules/` is what Claude is given without asking: a rule loads with
+In each, `rules/` is what the agent is given without asking: a rule loads with
 every session, or, with `paths:` frontmatter, when the agent reads a file it
 names (`paths: ["**/*.groovy"]`). The rest is read when wanted. So a change
 under `rules/` changes every agent's context: review it as such. Lines both
@@ -258,13 +264,13 @@ thread's included, `x` opens them in Obsidian, as netrw opens a file with the
 system's app, and `!` leaves bottle with your shell moved there. A program can't
 move the shell it was started from, so `!` is only there when `shell.sh`'s
 function is, to do it once bottle's gone. `a` on a thread, or anywhere in its view, leaves
-bottle for the thread's Claude, as `bottle claude` does (vim's `a` has no use in a
+bottle for the thread's agent, as `bottle agent` does (vim's `a` has no use in a
 list). `R` renames a thread, as `bottle
 rename` does, so a paused one only. `D` deletes a thread, as `bottle delete`
 does, once you've been told what that loses and typed its name. `A` archives
 it, as `bottle archive` does, asking first whether to pause one that has a
 bottle. `P` pauses it, asking its agent to get ready as `bottle pause` does, or
-resumes one that's paused or stopped, as `bottle start` does: Claude starts once
+resumes one that's paused or stopped, as `bottle start` does: its agent starts once
 you attach (`a`). `S` stops a running one, as `bottle stop` does, without asking
 its agent. vim's `A`, `P`, and `S` edit text, so they have no use in a list, and netrw's `P` opens a file in another window, which the TUI has no
 use for. A row whose keys don't fit on the line under the TUI has them on two. `c` on a thread's branch begins (or goes
@@ -289,10 +295,10 @@ kept.
 `bottle pause` snapshots a thread and deletes its bottle, so a thread you're
 not working on holds no VM. The snapshot is the workspace and its worktrees,
 wherever they are (every branch and stash, staged and unstaged changes,
-untracked files, though not ignored ones like build output), and Claude's
-conversation and memory. Of the files, it holds only what git can't give back:
+untracked files, though not ignored ones like build output), and its agent's
+conversation and memory, as the agent's feature says (see Features). Of the files, it holds only what git can't give back:
 those the index has as they are come back from it, so a snapshot is the size
-of the work, not of the checkout. `bottle claude` or
+of the work, not of the checkout. `bottle agent` or
 `bottle shell` resumes it, in a new bottle made from the repo's spec as it is
 then, so a resume is also how a thread gets features added since. The thread
 keeps the snapshot it resumed from until its next one replaces it: the TUI
@@ -304,13 +310,13 @@ only its context has to its notes, pushes, clears large untracked files out of
 the checkouts, and replies `snapshot` to that address; the pause waits for the
 reply, as long as it takes, and shows you anything else the agent replies
 meanwhile. Ctrl-C stops the pause and leaves the thread running; `bottle pause
---force` doesn't ask. One with no Claude session running isn't asked: there's
+--force` doesn't ask. One with no agent's session running isn't asked: there's
 no one to get ready. Nor is one that's done nothing since its last snapshot
 but finish the turn that answered it, and has been at rest 15 minutes since:
 it got ready then, and still is. The pause snapshots it all the same.
 
 bottle serve snapshots a running thread on its own, too, once its agent has
-been at rest a while. Claude's hooks tell it whenever the agent is at work
+been at rest a while. The agent's hooks tell it whenever the agent is at work
 (every prompt, tool use and stop). After 15 minutes with none, and work since the
 thread's last snapshot, it snapshots the thread and keeps its bottle. It doesn't
 ask the agent, since nothing is lost while the bottle is kept. It first samples the
@@ -328,7 +334,7 @@ what the hooks said, the bottle logs each one, with its time, event, and tool, i
 
 A thread whose bottle is on a runner that's off (turned off, or booted into
 something else, without `bottle runner detach`) can go on here from its latest
-snapshot: `bottle claude fix-it` offers to take it over (onto `--runner`, if you
+snapshot: `bottle agent fix-it` offers to take it over (onto `--runner`, if you
 give one, else this machine). Whatever its bottle did since the snapshot is
 thrown away, so it says what's at stake first: the runner, how old the snapshot
 is, and what it has that the lane doesn't. You type the thread's name to agree;
@@ -384,9 +390,9 @@ deletes them. The root is the bottle's, and goes with it. `--no-disk /` gives
 it the size it'd have without: 64G, for the repo, and the repo's, for a thread.
 
 A runner that's off keeps its disks. A thread taken over from it gets new
-ones, empty, and `bottle claude` says so before you agree. A paused thread
+ones, empty, and `bottle agent` says so before you agree. A paused thread
 resumed elsewhere while its disks' runner is off is a choice too: `bottle
-claude` offers new ones, or you turn the runner on and they move as it resumes.
+agent` offers new ones, or you turn the runner on and they move as it resumes.
 Either way, and for a thread deleted while its runner is off, the old ones are
 left on the runner, which is detached, and `bottle runner attach` deletes them
 without asking, since you agreed to that already. Nothing else deletes one.
@@ -424,7 +430,7 @@ here. A repo's threads are made on the repo's runner
 own (`bottle new fix-it --runner desktop`, or `bottle configure fix-it --runner
 desktop`; `--runner local` is this machine, whatever the repo's). It applies
 whenever the thread's bottle is made, so moving a thread is pausing it and
-resuming it where it's to go: `bottle pause fix-it`, then `bottle claude fix-it
+resuming it where it's to go: `bottle pause fix-it`, then `bottle agent fix-it
 --runner desktop` (or `bottle configure fix-it --runner desktop`, to resume it
 there later). Its
 snapshot comes back here and goes out again, so it resumes whatever the
@@ -470,7 +476,7 @@ bottle. (Untested on a real runner yet.)
   says it's safe to turn off. A thread that isn't paused (Ctrl-C while its
   agent is getting ready) leaves the runner attached. Until it's attached
   again, nothing asks it anything: the TUI shows its bottles as
-  `detached`, at once. Using one of them again (`bottle claude`, `shell`, and
+  `detached`, at once. Using one of them again (`bottle agent`, `shell`, and
   the like) attaches it again if it answers, and says it's still off if it
   doesn't. `--offline` marks one that's off already, unasked.
 - **`bottle runner attach RUNNER`** attaches a detached runner again, once it
@@ -563,7 +569,7 @@ scratch: it's made just before the thread's bottle, started with it, and
 deleted with it, a pause included, which keeps nothing of it: what's worth
 keeping there is pushed before. A running thread given a sidecar gets it at
 once, and a stopped one as it's started. The agent isn't told, so tell it if it
-should know. Its `~/BOTTLE.md` says so from then on. A sidecar that's there is
+should know. Its `~/AGENTS.md` says so from then on. A sidecar that's there is
 never replaced or deleted while its thread runs, since it may be at work. Its
 memory and nested virtualization change when it's stopped and started, with
 `bottle sidecar stop` and `start` while the thread runs on, or with the thread.
@@ -573,7 +579,7 @@ start it, run something in it from here, or start the thread again. The TUI
 shows each thread's sidecar's runner, and its state (`running`, `stopped`, or
 `detached` while its runner is turned off: see `bottle runner detach`).
 
-A sidecar's runner that's off holds nothing up. `bottle claude` and `bottle
+A sidecar's runner that's off holds nothing up. `bottle agent` and `bottle
 shell` go on without the sidecar, saying so. A pause leaves it there. It's
 deleted when the thread next gets a bottle, or once bottle finds its runner on:
 the next time something's built or deleted there, or `bottle runner attach`. A
@@ -670,6 +676,9 @@ Features, in the [Dev Container feature](https://containers.dev/implementors/fea
 format (a `devcontainer-feature.json` per directory, and an `install.sh` for
 what it needs beyond what it declares):
 
+- `agent`: what agents share, for an agent's feature to depend on: `bottle-event`, which
+  brings events into an agent's session, gives the agent its tools for other
+  threads, and tells bottle serve that it's at work.
 - `tools`: a minimal working environment (ripgrep, fd, jq, curl, vim, tmux, shpool, ...).
 - `jvm`: Eclipse Temurin JDKs, from Adoptium's signed apt repository. Options:
   `version` (default `25`), the default `java` and `JAVA_HOME`; and
@@ -699,17 +708,17 @@ what it needs beyond what it declares):
   render; Chromium's own `--screenshot` captures before scripts have run.
   Brings `python`. Option: `playwright` (default `1.66.1`); its Chromium comes
   with it.
-- `claude`: Claude Code, from Anthropic's signed apt repository, ready to work:
+- `claude`: an agent, Claude Code, from Anthropic's signed apt repository, ready to work:
   every directory is trusted (the bottle is the sandbox), first-run setup is done, it reaches the
   API through bottle serve, which holds the `claude` credential
   (`bottle auth set claude`) so the agent can spend its own subscription
   token without ever being able to read it, and it reads
-  bottle's context for the agent (`~/BOTTLE.md`) as its instructions. Sessions
+  bottle's context for the agent (`~/AGENTS.md`) as its instructions. Sessions
   start on Opus 5.6 at medium effort, with a status line under the prompt
   saying how much of the context window the session is using
   (`context 45k / 200k (22%)`). Claude leaves your terminal's title alone, and
   attaching to a thread sets it to the thread's name. It also
-  has a channel, `bottle-event`, an MCP server that brings events into a
+  has a channel, the `agent` feature's `bottle-event`, an MCP server that brings events into a
   running session (`bottle vm exec MACHINE -- bottle-event send -f FROM TEXT`, which
   waits until the session takes it) and gives the agent a `send` tool for
   messages to other bottles: bottle serve delivers each one as an event whose `from`
@@ -787,17 +796,65 @@ their defaults.
 bottle runs features itself (no Dev Container tooling or Node) and supports a
 subset of the format: `id`, `version`, metadata, `options` (string and boolean),
 `containerEnv`, `dependsOn` / `installsAfter` naming local features, and
-`customizations.bottle` (the credentials a feature needs, the hosts each one is
+`customizations.bottle` (`agent`, which makes the feature an agent, the credentials a feature needs, the hosts each one is
 attached to, the stand-in it wants and the routes it's refused, allowed or
 rewritten on, `cache`, the hosts whose downloads are
 kept, `buildCache`, the hosts and paths whose files never change, kept for image builds alone, `apt`, the repositories, architectures, and packages it installs, all features' together
 in one step before their `install.sh`, `requiredOptions`, the options a user
 has to set, and `context`, a sentence or two for the agent about what the
-feature gives it, added to `~/BOTTLE.md` with `${option}` filled in).
+feature gives it, added to `~/AGENTS.md` with `${option}` filled in).
 Anything else in a definition is an error. Remote features aren't supported.
 As an image is built, each `install.sh` is announced (`Installing feature jvm`).
 What it downloads from what any feature's `cache` or `buildCache` names is kept
 for the next build.
+
+### Adding an agent
+
+An agent is a feature, and the rest of bottle doesn't tell one agent from another. So
+adding one is adding a directory to `bottle/features/`, whose name is what
+`--feature` takes. Its `install.sh` installs the agent and makes it read
+`~/AGENTS.md` as its instructions. Its `devcontainer-feature.json` depends on the
+`agent` feature, and says how to run it:
+
+```json
+{"id": "example", "version": "1.0.0", "name": "Example", "dependsOn": {"agent": {}},
+ "customizations": {"bottle": {
+   "agent": {"name": "Example", "session": "session.sh", "message": "message.sh",
+             "state": {"path": ".example", "exclude": ["cache"]}}}}}
+```
+
+- `name` is what bottle calls it to you.
+- `session` is a script beside the JSON, in POSIX sh, that starts the agent in the
+  thread's first checkout, or carries on with its last conversation there. Its
+  arguments are `NAME=DIRECTORY` for each set of rules the thread follows (see
+  Notes), then `--`, then the path of each checkout. It ends by running the
+  agent with `exec`. bottle sends the script to the bottle as a session
+  starts, so a bottle that's already there runs the one you have now.
+- `message` is a script too, sent the same way, that hands the agent's session the
+  message on its stdin. Its arguments are the address the message is from, which
+  the agent answers by, and how many seconds to wait for a session to take it. It
+  exits 0 once one has, and 75 if none did. It can be left out, and then the agent
+  can't be sent messages: a pause doesn't ask it to get ready, another thread's
+  message to it is refused, and `list_threads` says so.
+- `state` is what a snapshot keeps of it: a directory in the bottle's home, less
+  what `exclude` names. It should hold the agent's conversations, and a resume
+  puts it back. A snapshot keeps this of every agent the bottle has.
+
+Its credential goes in `credentials`, as any feature's does. `features/claude` is an
+example of all of these.
+
+The `agent` feature installs `bottle-event`, and the agent's own feature has the
+agent run it:
+
+- `bottle-event activity` on each prompt and tool use, as from a hook, says the
+  agent is at work. Without it, bottle serve takes no idle snapshots of its thread.
+- `bottle-event serve` is an MCP server, with the tools `send`, `set_goal`, and the
+  rest. It also passes what `bottle-event send` queues on to the session, as
+  Claude Code's channels take it (`notifications/claude/channel`), which is how
+  claude's `message` works. An agent whose MCP client doesn't take those needs
+  another way for its own.
+
+### A repo's own feature
 
 A repo can have one feature of its own, in `.bottle/feature/`
 (`devcontainer-feature.json`, and an `install.sh` if apt can't do all it
@@ -911,7 +968,7 @@ neither side's push is ever refused for what the other did: that's how
 `host:fetch=heads`, `agent:fetch=ns/T-out,push=ns/T-out`, `user:fetch=ns/T-in`).
 A repo given none gets `origin` (`upstream`) and `host` (`heads`), both read-only.
 
-`~/BOTTLE.md` says what the bottle, its remotes and its features are, and,
+`~/AGENTS.md` says what the bottle, its remotes and its features are, and,
 after that, what its maker adds: bottle's say how to work in a thread.
 
 Its machine runs on a runner: `local`, this machine, by default, or one added
@@ -962,7 +1019,7 @@ whenever it rebuilds bottle, so a bottle's ssh never reaches the new bottle-runn
 | Command | |
 | --- | --- |
 | `bottle new THREAD [--from BRANCH] [--runner RUNNER]` | Start a thread: its bottle and its lane |
-| `bottle claude [THREAD] [--runner RUNNER] [--force]` | Attach to the thread's Claude, starting the thread if it's new, or offering to take it over if its runner is off |
+| `bottle agent [THREAD] [--runner RUNNER] [--force]` | Attach to the thread's agent, the one of its features that's an agent, starting the thread if it's new, or offering to take it over if its runner is off |
 | `bottle shell [THREAD] [--runner RUNNER] [--force]` | Attach to the thread's shell, starting the thread if it's new |
 | `bottle exec [-t] THREAD [--] COMMAND...` | Run one command in a thread's bottle, wherever it runs, and exit with its status |
 | `bottle cp SRC DST` | Copy into or out of a thread's bottle, wherever it runs: `THREAD:PATH`, or a path here |
@@ -987,7 +1044,7 @@ Each command records what it did in `~/.bottle/logs/bottle.log`. One that takes
 longer than `BOTTLE_SLOW` seconds (a fifth of a second unless set) also records where
 the time went, under `timing`: how long it took, how much of that was the
 processes it ran, and each of them, with when it started and how long it took.
-`bottle claude` and `bottle shell` record theirs just before they attach.
+`bottle agent` and `bottle shell` record theirs just before they attach.
 In the TUI it's each view, from your key to its being drawn, the first from
 bottle's start. Time spent waiting for you to answer isn't counted, and a fast
 command records nothing more. So when bottle feels slow, see what it says:
@@ -1021,11 +1078,11 @@ given as `./ZONE/THREAD:PATH`.
 
 Leave the thread out, on a terminal, and you choose it from a list: the
 repo's threads, most recently active first, with their state. Move with j/k
-or the arrow keys, Enter to choose, q or Esc to leave. For `claude` and
+or the arrow keys, Enter to choose, q or Esc to leave. For `agent` and
 `shell` the list starts with a new thread, which asks for its name.
 
 **`bottle new`** starts from origin's default branch, or `--from BRANCH`.
-`bottle claude` and `bottle shell` given a thread that doesn't exist list the
+`bottle agent` and `bottle shell` given a thread that doesn't exist list the
 repo's threads, in case it's one of them mistyped, and ask whether to start
 it. Say yes and they start it as `bottle new` would, from origin's default
 branch, and attach to it. Without a terminal they refuse, and `bottle new`
@@ -1050,12 +1107,12 @@ checked against the runner each bottle is made on. `--permission` gives them
 every thread's sessions run in: it can't be taken away, and a spec saved
 without it gets it. `--git` and `--no-git` are for the other repos its threads
 work in (see Threads). A repo with no spec gets just that, and 2G of memory; add
-`claude` for Claude.
+an agent, such as `claude`, for `bottle agent`.
 
-When what Claude runs takes all of a bottle's memory, Claude and your sessions
+When what an agent runs takes all of a bottle's memory, the agent and your sessions
 (shpool) stay responsive: the kernel leaves the memory they use alone (up to a
 quarter of the bottle's) and gives them the CPUs first. Nothing is held back
-for them: what runs out is what Claude runs, and the kernel's OOM killer picks
+for them: what runs out is what the agent runs, and the kernel's OOM killer picks
 among that, as it would anyway.
 
 ```sh
@@ -1082,7 +1139,7 @@ of a repo with nested virtualization goes without it with
 own. Shown, what it overrides says so. A running thread's memory and nested
 virtualization, its own or the repo's, change when it's stopped and started
 (`bottle stop`, then `bottle start`). Any other change comes with the
-thread's next bottle (`bottle pause`, then `bottle claude`); a thread with a
+thread's next bottle (`bottle pause`, then `bottle agent`); a thread with a
 bottle on another runner than the one it comes to is refused: pause it first.
 
 ```sh

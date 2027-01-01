@@ -76,7 +76,7 @@ pub fn create(
     let held = &lock::claim(engine.task(), zone, name)?;
     if let Some(taken) = taken(zone, name) {
         return Err(if exists(zone, name) {
-            format!("{taken}; attach with `bottle claude {name}`")
+            format!("{taken}; attach with `bottle agent {name}`")
         } else {
             taken
         });
@@ -231,7 +231,7 @@ pub(super) fn elsewhere(thread: &Thread, runner: Option<&str>, e: String) -> Str
         return e;
     }
     format!(
-        "{e}; or make its bottle on this machine instead: `bottle claude {name} --runner local`",
+        "{e}; or make its bottle on this machine instead: `bottle agent {name} --runner local`",
         name = thread.name
     )
 }

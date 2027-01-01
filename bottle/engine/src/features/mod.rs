@@ -19,7 +19,7 @@
 //!
 //! customizations.bottle declares what a feature needs from bottle itself:
 //! credentials, downloads to cache, what it installs with apt, options a user has
-//! to set, and what to tell the agent.
+//! to set, what to tell the agent, and, if it is an agent, how to run it.
 //!
 //! A credential is a secret bottle keeps on the controller and a bottle's tools need
 //! (auth.rs). It never enters a bottle: a credential says which hosts it belongs to, and
@@ -140,11 +140,40 @@
 //!   "customizations": {"bottle": {"requiredOptions": ["server"]}}
 //!
 //! context is what the agent in a bottle with the feature should know about it,
-//! added to its ~/BOTTLE.md under a heading of its own: Markdown, a sentence or
+//! added to its ~/AGENTS.md under a heading of its own: Markdown, a sentence or
 //! two, saying what it can now do, not how the feature was installed. `${option}`
 //! is the value of one of the feature's options.
 //!
 //!   "customizations": {"bottle": {"context": "The `teamcity` command talks to ${server}."}}
+//!
+//! agent makes the feature an agent, which `bottle agent` runs in a thread that has it. A bottle has
+//! one at most (one_agent). Nothing else in bottle knows one agent from another.
+//!
+//!   "customizations": {"bottle": {"agent": {
+//!       "name": "Example", "session": "session.sh", "message": "message.sh",
+//!       "state": {"path": ".example", "exclude": ["cache"]}}}}
+//!
+//!     name     What to call it to the user.
+//!     session  A POSIX sh script in the feature's directory that starts the agent, or carries on
+//!              with its last conversation, in a terminal. bottle sends the script to the bottle
+//!              as a session starts, so it isn't the image's. The script runs as the bottle's user,
+//!              in the thread's first checkout. Its arguments are NAME=DIRECTORY for each set of
+//!              rules the thread is to follow (notes.rs), then --, then the path of each checkout.
+//!              It should end with exec, so the agent is the session's own process. What a hangup
+//!              (SIGHUP) leaves unsaved is lost.
+//!     message  A POSIX sh script too, sent and run the same way, that hands the agent's session the
+//!              message on its stdin. Its arguments are the address the message is from, which the
+//!              agent is to see, as it answers by it, and how many seconds to wait for a session to
+//!              take it. It exits 0 once one has, and 75 if none did in time. An agent without it
+//!              can't be sent messages: a pause doesn't ask it to get ready, another thread's message
+//!              to it is refused, list_threads says so, and it isn't told of being asked.
+//!     state    What a snapshot keeps of the agent, as its conversation: path, a directory in
+//!              home, but for what exclude has, tar's patterns from that directory.
+//!
+//! An agent reads ~/AGENTS.md as its instructions, which its install.sh sees to. It depends on the
+//! feature called agent, which installs bottle-event, and has its harness run that (see
+//! features/agent/bottle-event): serve, for its tools, such as the one to send a message, and
+//! activity, to say it's at work. One that never says so is given no idle snapshots.
 //!
 //! Features are requested as specs: an id, optionally with option values, e.g.
 //! `jvm:version=17` or `name:a=1,b=true`. Unset options take their defaults.
@@ -173,8 +202,8 @@ pub mod repo;
 mod resolve;
 mod sections;
 
-pub use feature::{Credential, Feature, Repository, Rewrite};
-pub use load::{available, load};
+pub use feature::{Agent, AgentState, Credential, Feature, Repository, Rewrite};
+pub use load::{agents, agents_among, available, load, message_script, one_agent};
 pub use resolve::{canonical, resolve};
 
 pub const BASE: &str = "base";
@@ -199,7 +228,8 @@ const SUPPORTED_KEYS: [&str; 7] = [
     "installsAfter",
     "customizations",
 ];
-const BOTTLE_KEYS: [&str; 6] = [
+const BOTTLE_KEYS: [&str; 7] = [
+    "agent",
     "credentials",
     "cache",
     "buildCache",
@@ -211,6 +241,8 @@ const CACHE_KEYS: [&str; 2] = ["hosts", "exclude"];
 const BUILD_CACHE_KEYS: [&str; 2] = ["host", "paths"];
 const APT_KEYS: [&str; 3] = ["architectures", "repositories", "packages"];
 const REPOSITORY_KEYS: [&str; 4] = ["uri", "suite", "components", "key"];
+const AGENT_KEYS: [&str; 4] = ["name", "session", "message", "state"];
+const AGENT_STATE_KEYS: [&str; 2] = ["path", "exclude"];
 const CREDENTIAL_KEYS: [&str; 3] = ["description", "inject", "properties"];
 const INJECT_KEYS: [&str; 7] = [
     "hosts", "header", "value", "standin", "forbid", "allow", "rewrite",

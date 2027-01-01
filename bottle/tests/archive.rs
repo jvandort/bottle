@@ -144,7 +144,7 @@ fn nothing_reaches_it_by_name() {
     let f = archived();
     assert!(f.threads().is_empty());
     for args in [
-        &["claude", "fix-it"][..],
+        &["agent", "fix-it"][..],
         &["shell", "fix-it"],
         &["pause", "fix-it"],
         &["rename", "fix-it", "sort-it"],

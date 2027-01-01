@@ -1,4 +1,4 @@
-//! bottle: threads of work in bottles, each one a bottle, a lane for its commits, and Claude. This
+//! bottle: threads of work in bottles, each one a bottle, a lane for its commits, and an agent. This
 //! program is what asks for things to be done, and bottle-engine (engine/) is what does them. What you
 //! type is cli/'s (clap), what serves the bottles serve/'s, and what git asks of a push hook.rs's.
 //!

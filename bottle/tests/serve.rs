@@ -485,12 +485,12 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     );
     serve.bind(record(
         "broker",
-        json!({"permissions": ["message-zone"], "repo": "memories", "zone": "/"}),
+        json!({"permissions": ["message-zone"], "repo": "memories", "zone": "/", "features": ["claude"]}),
     ));
     for thread in ["foo", "bar"] {
         serve.bind(record(
             &format!("app-{thread}"),
-            json!({"path": "/src/app", "labels": {"thread": thread}}),
+            json!({"path": "/src/app", "labels": {"thread": thread}, "features": ["claude"]}),
         ));
     }
     let send = |from: &str, to: &str, text: &str| -> String {
@@ -533,10 +533,14 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         ("app-foo", "status?\nall of it")
     );
     assert_eq!(
-        argv[..5],
-        ["/usr/local/bin/bottle-event", "send", "-t", "10", "-f"]
+        (argv[0].as_str(), argv[1].as_str()),
+        ("sh", "-c"),
+        "{argv:?}"
     );
-    let broker_for_foo = argv[5].clone();
+    // The agent's own script, which is its lines here.
+    let args = &argv[argv.len() - 3..];
+    assert_eq!((args[0].as_str(), args[2].as_str()), ("message", "10"));
+    let broker_for_foo = args[1].clone();
     assert!(broker_for_foo.starts_with("broker~"), "{broker_for_foo}");
 
     // The recipient answers by it; the sender gets an address of the recipient's, its own.
@@ -544,7 +548,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     let (machine, argv, _) = ran().unwrap();
     assert_eq!(machine, "broker");
-    assert!(argv[5].starts_with("app-foo~"), "{argv:?}");
+    assert!(argv[argv.len() - 2].starts_with("app-foo~"), "{argv:?}");
 
     // An address works for the bottle it was issued to alone; a bottle without message-zone can't
     // send by name; and a forged address is refused as a missing bottle is.
@@ -580,12 +584,30 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         "{answer}"
     );
 
+    // One whose bottle has no agent that takes messages is refused at once, without asking there.
+    serve.bind(record(
+        "app-bare",
+        json!({"path": "/src/app", "labels": {"thread": "bare"}, "features": ["tools"]}),
+    ));
+    let answer = send("broker", "app-bare", "hi");
+    assert!(
+        answer.starts_with("HTTP/1.1 409")
+            && answer.contains("app-bare has no agent that takes messages"),
+        "{answer}"
+    );
+    assert!(ran().is_none());
+
     // The threads it reaches, in their zones as those nest, without a host's paths: a message goes to
     // the bottle of a running one. A zone with nothing in it isn't there, its directory being gone.
     let home = serve.dir.join("home");
     harness::write_zone(&home, "all", "/", &[("broker", "broker")]);
     harness::write_zone(&home, "src", "/src", &[("desk", "src")]);
-    let app = [("foo", "app-foo"), ("bar", "app-bar"), ("old", "app-old")];
+    let app = [
+        ("foo", "app-foo"),
+        ("bar", "app-bar"),
+        ("old", "app-old"),
+        ("bare", "app-bare"),
+    ];
     harness::write_zone(&home, "app", "/src/app", &app);
     harness::write_zone(&home, "nothing", "/src/nothing", &[]);
     harness::write_zone(&home, "far", "/other/app", &[("far", "far")]);
@@ -600,9 +622,12 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
     serve.bind(record(
         "src",
         // Its zone is what counts, not its first mount, which is its notes if that's no repo.
-        json!({"permissions": ["message-zone"], "path": "/kept/notes", "zone": "/src"}),
+        json!({"permissions": ["message-zone"], "path": "/kept/notes", "zone": "/src", "features": ["claude"]}),
     ));
-    serve.bind(record("far", json!({"path": "/other/app"})));
+    serve.bind(record(
+        "far",
+        json!({"path": "/other/app", "features": ["claude"]}),
+    ));
     let listed = |to: &str| -> Value {
         let list = String::from_utf8_lossy(&serve.flow(
             "bottles",
@@ -625,6 +650,7 @@ fn a_message_goes_to_the_bottle_its_address_names_as_an_event_from_the_sender() 
         json!({"zone": "src", "threads": [desk], "zones": [{"zone": "app", "threads": [
             {"thread": "old", "active": "1970-01-01T00:02Z"},
             {"thread": "foo", "active": "1970-01-01T00:01Z", "bottle": "app-foo"},
+            {"thread": "bare", "bottle": "app-bare", "takes_no_messages": true},
             {"thread": "bar", "bottle": "app-bar"},
         ]}]})
     };

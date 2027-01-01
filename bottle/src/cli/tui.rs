@@ -47,7 +47,7 @@ use bottle_engine::units::{ago, human_size};
 use bottle_engine::zones::{self, Zone};
 use bottle_engine::{git, obsidian, threads};
 
-use super::thread_commands::{archive_asking, claude, delete_asking, interactive};
+use super::thread_commands::{agent, archive_asking, delete_asking, interactive};
 use super::{Outcome, prompt};
 
 /// `bottle` alone: the TUI, in the repo's view in a repo, else the global. Without a terminal, that
@@ -417,8 +417,8 @@ pub enum Action {
     DeleteRemnant(PathBuf, Leftover),
     /// A branch of the view's thread reviewed in curate, in its repo.
     ReviewBranch(Place, String),
-    /// Claude attached to, in a thread, as `bottle claude`: the repo, and the thread.
-    Claude(Zone, String),
+    /// The agent attached to, in a thread, as `bottle agent`: the repo, and the thread.
+    Agent(Zone, String),
     /// A proposal deleted from its thread's lane, unaccepted.
     DeleteProposal(Proposal),
     /// A thread deleted, archived or not, as `bottle delete`: the repo, and the thread.
@@ -427,7 +427,7 @@ pub enum Action {
     Archive(Zone, String),
     /// An archived thread brought back, as `bottle unarchive`.
     Unarchive(Zone, String),
-    /// A thread paused, as `bottle pause`; one that's paused or stopped resumed instead, Claude
+    /// A thread paused, as `bottle pause`; one that's paused or stopped resumed instead, its agent
     /// started in it, not attached to.
     Pause(Zone, String),
     /// A running thread stopped, as `bottle stop`.
@@ -1716,13 +1716,12 @@ impl Tui {
     fn row_keys(&self) -> Vec<RowKey> {
         let mut keys: Vec<RowKey> = Vec::new();
         let mut add = |key, what, action| keys.push(RowKey { key, what, action });
-        let claude =
-            |(zone, thread): (&Zone, &String)| Action::Claude(zone.clone(), thread.clone());
-        // Claude anywhere in a thread's view, unless the row is of another. Vim's a appends, which
+        let agent = |(zone, thread): (&Zone, &String)| Action::Agent(zone.clone(), thread.clone());
+        // The agent anywhere in a thread's view, unless the row is of another. Vim's a appends, which
         // a list has no use for.
         let here = self.thread.as_ref().map(|(zone, thread)| (zone, thread));
         let Some(item) = self.selected() else {
-            here.into_iter().for_each(|t| add("a", "claude", claude(t)));
+            here.into_iter().for_each(|t| add("a", "agent", agent(t)));
             return keys;
         };
         // As netrw: x opens with what the system has for it, D deletes, and R renames.
@@ -1752,7 +1751,7 @@ impl Tui {
                 let archived = *state == ThreadIs::Archived;
                 add("enter", "go in", Action::Go(View::Thread(of(), name())));
                 if !archived {
-                    add("a", "claude", Action::Claude(of(), name()));
+                    add("a", "agent", Action::Agent(of(), name()));
                 }
                 notes(&mut add, "Obsidian");
                 if !archived {
@@ -1781,7 +1780,7 @@ impl Tui {
                 // Another repo's thread's says whose it is. No enter: there's nothing in it to go into.
                 let theirs = b.from.as_ref().and_then(|f| f.thread.as_ref());
                 if let Some(thread) = theirs.map(|(zone, thread)| (zone, thread)).or(here) {
-                    add("a", "claude", claude(thread));
+                    add("a", "agent", agent(thread));
                 }
                 // An archived thread's lane has no remote for curate to have it by.
                 if b.out && !self.archived {
@@ -1805,10 +1804,10 @@ impl Tui {
         if let Some(thread) = here
             && !keys.iter().any(|k| k.key == "a")
         {
-            let action = claude(thread);
+            let action = agent(thread);
             keys.push(RowKey {
                 key: "a",
-                what: "claude",
+                what: "agent",
                 action,
             });
         }
@@ -2427,7 +2426,7 @@ fn archive_paused(engine: &Engine, zone: &Zone, thread: &str) -> Result<bool, St
 }
 
 /// Pause the thread, asking its agent to get ready, as `bottle pause` does; resume one that's
-/// paused or stopped, as `bottle start` does: Claude starts once it's attached to (`a`).
+/// paused or stopped, as `bottle start` does: its agent starts once it's attached to (`a`).
 fn pause_or_resume(engine: &Engine, zone: &Zone, thread: &str) -> String {
     println!();
     let done = threads::load(zone, thread).and_then(|t| {
@@ -2562,7 +2561,7 @@ pub fn run(engine: &Engine, current: Option<&Zone>) -> Result<(), String> {
     enum Then {
         Review(Box<dyn FnOnce() -> Result<(String, PathBuf), String>>),
         Cd(PathBuf),
-        Claude(Zone, String),
+        Agent(Zone, String),
     }
     let shown = (|| -> Result<Option<Then>, String> {
         loop {
@@ -2602,7 +2601,7 @@ pub fn run(engine: &Engine, current: Option<&Zone>) -> Result<(), String> {
                 })
                 .map_err(failed)?,
                 Action::Cd(path) => return Ok(Some(Then::Cd(path))),
-                Action::Claude(zone, thread) => return Ok(Some(Then::Claude(zone, thread))),
+                Action::Agent(zone, thread) => return Ok(Some(Then::Agent(zone, thread))),
                 Action::DeleteProposal(p) => {
                     outside(&mut screen, || delete_proposal(&p)).map_err(failed)?
                 }
@@ -2684,7 +2683,7 @@ pub fn run(engine: &Engine, current: Option<&Zone>) -> Result<(), String> {
             made(&path)?;
             cd_to(&path)
         }
-        Some(Then::Claude(zone, thread)) => claude(engine, &zone, &thread),
+        Some(Then::Agent(zone, thread)) => agent(engine, &zone, &thread),
     }
 }
 
@@ -3539,7 +3538,7 @@ mod tests {
     }
 
     #[test]
-    fn another_repos_threads_branch_isnt_gone_into_and_has_its_claude() {
+    fn another_repos_threads_branch_isnt_gone_into_and_has_its_agent() {
         let app = (Zone::new("app", "/app"), "fix-it".to_string());
         let mut m = Tui::new(vec![Item::Branch(Branch {
             from: Some(Theirs {
@@ -3552,7 +3551,7 @@ mod tests {
         assert_eq!(m.press(key(KeyCode::Enter)), Action::Nothing);
         assert_eq!(
             m.press(key(KeyCode::Char('a'))),
-            Action::Claude(app.0, app.1)
+            Action::Agent(app.0, app.1)
         );
     }
 
@@ -3755,7 +3754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_attaches_to_claude_in_a_thread() {
+    fn a_attaches_to_the_agent_in_a_thread() {
         let zone = Zone::new("bottle", "/repos/bottle");
         let thread = |name: &str| Item::Thread {
             zone: zone.clone(),
@@ -3778,16 +3777,16 @@ mod tests {
         ]);
         assert_eq!(
             m.press(key(KeyCode::Char('a'))),
-            Action::Claude(zone.clone(), "memory".into())
+            Action::Agent(zone.clone(), "memory".into())
         );
         // Said on the row, in an 80-column terminal, with every other key it has, on two lines.
         m.moves = true;
         let rows = drawn(&mut m, 80, 8);
         assert_eq!(
             rows[5],
-            " enter go in  ·  a claude  ·  x Obsidian  ·  ! cd there  ·  R rename"
+            " enter go in  ·  a agent  ·  x Obsidian  ·  ! cd there  ·  R rename  ·  D delete"
         );
-        assert_eq!(rows[6], " D delete  ·  A archive  ·  P resume  ·  q quit");
+        assert_eq!(rows[6], " A archive  ·  P resume  ·  q quit");
         // Anywhere else in a view that's no thread's, nothing.
         m.press(key(KeyCode::Char('G')));
         assert_eq!(m.press(key(KeyCode::Char('a'))), Action::Nothing);
@@ -3803,7 +3802,7 @@ mod tests {
         m.thread = Some((zone.clone(), "fix-it".into()));
         assert_eq!(
             m.press(key(KeyCode::Char('a'))),
-            Action::Claude(zone, "fix-it".into())
+            Action::Agent(zone, "fix-it".into())
         );
     }
 

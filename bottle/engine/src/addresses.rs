@@ -19,16 +19,16 @@ const MARK: char = '~';
 const KEY_BYTES: usize = 32;
 /// 26 base32 characters: 130 bits of the HMAC, well past guessing.
 const SIGNATURE_CHARS: usize = 26;
-const BOTTLE_EVENT: &str = "/usr/local/bin/bottle-event";
 /// The address a bottle is asked to get ready for a snapshot from, and answers.
 pub const SNAPSHOT: &str = "snapshot";
 /// What send's command exits when no session took the message in time (EX_TEMPFAIL).
 pub const NOT_TAKEN: i32 = 75;
 
 /// The command that, run in a bottle, hands its agent's session the message on its stdin, as from the
-/// address `from`: it waits until a session takes it, for `timeout` seconds at most.
-pub fn send(from: &str, timeout: u64) -> Vec<String> {
-    [BOTTLE_EVENT, "send", "-t", &timeout.to_string(), "-f", from]
+/// address `from`: it waits until a session takes it, for `timeout` seconds at most. `script` is the
+/// agent's (Agent::message).
+pub fn send(script: &str, from: &str, timeout: u64) -> Vec<String> {
+    ["sh", "-c", script, "message", from, &timeout.to_string()]
         .map(String::from)
         .to_vec()
 }

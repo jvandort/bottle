@@ -144,7 +144,7 @@ fn a_thread_of_another_repo_is_named_with_it_wherever_its_run() {
     // What's to be done next is said as it'd work there.
     let out = f.ok_in(&other, &["pause", "--force", &format!("{name}/fix-it")]);
     assert!(
-        out.contains(&format!("bottle claude {name}/fix-it")),
+        out.contains(&format!("bottle agent {name}/fix-it")),
         "{out}"
     );
 }

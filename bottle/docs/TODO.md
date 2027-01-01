@@ -1,9 +1,5 @@
 # TODO
 
-- **A spec without `claude` fails confusingly.** `bottle claude` then gets a
-  plain shell: the session's command exits at once, and shpool starts a shell
-  in its place when it's attached to. Say that the repo's spec has no
-  `claude`, and how to add it.
 - **What's in a thread's lane, in `bottle list`.** How far the agent's branches
   are ahead of your copy, and whether you've commits it hasn't seen. Both
   directions, because the loop has two.

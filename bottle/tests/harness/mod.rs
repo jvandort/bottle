@@ -233,6 +233,13 @@ impl Bottle {
         bottle
     }
 
+    /// One whose repo has an agent, claude.
+    pub fn with_agent() -> Bottle {
+        let bottle = Bottle::new();
+        bottle.ok(&["configure", "--feature=claude"]);
+        bottle
+    }
+
     pub fn set(&mut self, key: &str, value: impl Into<String>) {
         let value = value.into();
         self.env.retain(|(k, _)| k != key);
@@ -774,7 +781,9 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// What each session runs, and the script that attaches to one (threads.rs).
-pub const CLAUDE_SESSION: &str = r#"for notes in /repo-notes/project /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done; ln -sfn /repo-notes/project/rules "$HOME/.claude/rules/"repo 2>/dev/null; ln -sfn /global-notes/rules "$HOME/.claude/rules/"global 2>/dev/null; c="$HOME/.claude.json"; if jq "reduce \$ARGS.positional[] as \$d (.; .projects[\$d].hasTrustDialogAccepted = true)" "$c" --args /workspace/project /notes /repo-notes/project /global-notes >"$c.new" 2>/dev/null; then mv "$c.new" "$c"; else rm -f "$c.new"; fi; set --; if ls "$HOME/.claude/projects/$(pwd | sed "s|[^A-Za-z0-9]|-|g")"/*.jsonl >/dev/null 2>&1; then set -- --continue; fi; if [ -d /usr/local/share/bottle/claude-plugins ]; then set -- "$@" --channels plugin:events@bottle; elif command -v bottle-event >/dev/null; then set -- "$@" --dangerously-load-development-channels server:events; fi; exec claude "$@""#;
+const REFRESH: &str = r#"for notes in /repo-notes/project /global-notes; do [ "$(git -C $notes symbolic-ref -q --short HEAD 2>/dev/null)" != main ] || git -C $notes pull -q --ff-only host main >/dev/null 2>&1; done
+"#;
+const CLAUDE_SESSION: &str = include_str!("../../features/claude/session.sh");
 pub const SHELL_SESSION: &str = "exec bash -l";
 pub const ATTACH: &str = r#"attach() {
   for i in $(seq 20); do [ "$(stty size)" = "0 0" ] || { shpool attach -f "$1"; return; }; sleep 0.1; done
@@ -786,14 +795,14 @@ status=$?
 [ $(($(date +%s) - started)) -le 1 ] || exit $status
 echo "bottle: shpool couldn't show the $1 session any more, so it's been started again" >&2
 shpool kill "$1"
-env TERM=xterm-256color shpool attach --background --dir "$3" --cmd "$2" "$1" || exit $status
+env TERM=xterm-256color BOTTLE_SESSION="$4" shpool attach --background --dir "$3" --cmd "$2" "$1" || exit $status
 attach "$1"
 "#;
 
-pub fn session(name: &str) -> &'static str {
+pub fn session(name: &str) -> String {
     match name {
-        "claude" => CLAUDE_SESSION,
-        "shell" => SHELL_SESSION,
+        "claude" => format!("{REFRESH}{CLAUDE_SESSION}"),
+        "shell" => SHELL_SESSION.into(),
         _ => panic!("no session {name}"),
     }
 }
@@ -809,13 +818,40 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
-/// What a session runs, as shpool's --cmd takes it.
+/// What a session runs, as shpool's --cmd takes it: its script from its environment, and its arguments.
 pub fn session_command(name: &str) -> String {
-    ["sh", "-c", session(name)]
+    let run = r#"script=$BOTTLE_SESSION; unset BOTTLE_SESSION; eval "$script""#;
+    let mut words = vec!["sh", "-c", run, name];
+    if name == "claude" {
+        words.extend([
+            "repo=/repo-notes/project/rules",
+            "global=/global-notes/rules",
+            "--",
+            "/workspace/project",
+            "/notes",
+            "/repo-notes/project",
+            "/global-notes",
+        ]);
+    }
+    words
         .iter()
         .map(|w| shell_quote(w))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// What attaches to session `name` of a thread of the repo's.
+pub fn attach_argv(name: &str) -> Vec<String> {
+    argv(&[
+        "sh",
+        "-c",
+        ATTACH,
+        "attach",
+        name,
+        &session_command(name),
+        "/workspace/project",
+        &session(name),
+    ])
 }
 
 impl Bottle {
@@ -879,13 +915,17 @@ pub const REPO_NOTES_ARCHIVE: &str = "repo-notes-project.tar.gz";
 pub const GLOBAL_NOTES_ARCHIVE: &str = "global-notes.tar.gz";
 pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
 pub const WORK: &str = "work.txt";
-pub const SNAPSHOT: [&str; 6] = [
+/// Written as it's taken.
+pub const TAKEN: &str = "taken";
+/// A snapshot's of a bottle with the claude feature.
+pub const SNAPSHOT: [&str; 7] = [
     WORKSPACE_ARCHIVE,
     NOTES_ARCHIVE,
     REPO_NOTES_ARCHIVE,
     GLOBAL_NOTES_ARCHIVE,
     CLAUDE_ARCHIVE,
     WORK,
+    TAKEN,
 ];
 
 /// The start of the script that writes a workspace's archive for a pause, every file kept

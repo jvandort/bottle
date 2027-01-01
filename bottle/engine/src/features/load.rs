@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 
 use crate::quoted;
 
-use super::feature::{Apt, Feature, FeatureOption, OptionValue};
+use super::feature::{Agent, Apt, Feature, FeatureOption, OptionValue};
 use super::names::{is_env_name, is_id, option_env_name, or_none, references, unsupported};
-use super::sections::{apt, build_cache, cache, credential};
+use super::sections::{agent, apt, build_cache, cache, credential};
 use super::{BASE, BOTTLE_KEYS, METADATA_KEYS, OPTION_KEYS, SUPPORTED_KEYS, dir};
 
 use super::Result;
@@ -26,6 +26,51 @@ pub fn available() -> Vec<String> {
         .collect();
     ids.sort();
     ids
+}
+
+/// The features that are agents.
+pub fn agents() -> Vec<String> {
+    let mut ids = available();
+    ids.retain(|id| load(id).is_ok_and(|f| f.agent.is_some()));
+    ids
+}
+
+/// Those of `features`, as a bottle has them, that are agents, by id. One that's gone since the bottle
+/// was made isn't said to be one: what it was is no longer known.
+pub fn agents_among(features: &[String]) -> Result<Vec<(String, Agent)>> {
+    let known = available();
+    let mut agents = Vec::new();
+    for feature in features {
+        let id = feature.split(':').next().unwrap_or(feature);
+        if known.iter().any(|k| k == id)
+            && let Some(agent) = load(id)?.agent
+        {
+            agents.push((id.to_string(), agent));
+        }
+    }
+    Ok(agents)
+}
+
+/// The script that hands a message to the agent of a bottle with `features`; None if it has no agent
+/// that can be sent any.
+pub fn message_script(features: &[String]) -> Result<Option<String>> {
+    let agents = agents_among(features)?;
+    Ok(agents.into_iter().find_map(|(_, agent)| agent.message))
+}
+
+/// The one agent among `features`, by its id, if there's any. Refused if there's more than one, as a
+/// thread runs one and nothing says which.
+pub fn one_agent(features: &[String]) -> Result<Option<(String, Agent)>> {
+    let mut agents = agents_among(features)?;
+    if agents.len() > 1 {
+        let ids: Vec<String> = agents.into_iter().map(|(id, _)| id).collect();
+        return Err(format!(
+            "a bottle has one agent at most, and its features have {}: {}",
+            ids.len(),
+            ids.join(", ")
+        ));
+    }
+    Ok(agents.pop())
 }
 
 pub fn load(id: &str) -> Result<Feature> {
@@ -101,6 +146,7 @@ pub fn load(id: &str) -> Result<Feature> {
         cache: None,
         build_cache: vec![],
         apt: Apt::default(),
+        agent: None,
         required_options: vec![],
         context: String::new(),
         overrides: BTreeMap::new(),
@@ -198,7 +244,7 @@ pub(super) fn options(options: &Value) -> Result<BTreeMap<String, FeatureOption>
 }
 
 /// What the feature asks of bottle: its credentials, its cache, what it installs with apt, the
-/// options a user has to set, and its context.
+/// options a user has to set, its context, and what it is as an agent.
 pub(super) fn customizations(feature: &mut Feature, customizations: &Value) -> Result<()> {
     let Some(customizations) = customizations.as_object() else {
         return Err("customizations must be an object".into());
@@ -272,6 +318,9 @@ pub(super) fn customizations(feature: &mut Feature, customizations: &Value) -> R
     }
     if let Some(a) = bottle.get("apt") {
         feature.apt = apt(a, &feature.options)?;
+    }
+    if let Some(a) = bottle.get("agent") {
+        feature.agent = Some(agent(a, &feature.path)?);
     }
     feature.required_options = required;
     feature.context = context;

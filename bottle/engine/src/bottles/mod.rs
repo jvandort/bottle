@@ -51,7 +51,7 @@ pub use record::{Bottle, Mount, SshGrant, get, load, on, touch};
 
 pub const USER: &str = "genie";
 /// In genie's home.
-const CONTEXT_FILE: &str = "BOTTLE.md";
+const CONTEXT_FILE: &str = "AGENTS.md";
 /// The remote a checkout's branches default to (git's checkout.defaultRemote), if it has one.
 const ORIGIN: &str = "origin";
 /// The version of the policy network() makes: 1, its routes to bottle serve's one socket; 2, bottle

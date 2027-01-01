@@ -129,7 +129,14 @@ pub(super) fn configure_arguments(command: Command, runner_help: &'static str) -
 
 pub(super) fn command() -> Command {
     let mut attaches = Vec::new();
-    for (name, what) in [("claude", "Claude"), ("shell", "shell")] {
+    for (name, what) in [("agent", "agent"), ("shell", "shell")] {
+        let set = match name {
+            "agent" => {
+                " Its agent is the one of its features that's an agent, e.g. claude, from `bottle configure \
+                 --feature`. With none, it's refused."
+            }
+            _ => "",
+        };
         attaches.push(
             Command::new(name)
                 .about(format!("attach to a thread's {what}"))
@@ -137,7 +144,7 @@ pub(super) fn command() -> Command {
                     "Attach to the thread's {what}, starting its bottle and the session if they've stopped, or \
                      starting the thread itself, as `bottle new` does, if there's none of that name and you agree \
                      (off a terminal, it's refused). Closing the terminal only detaches: what's running in it \
-                     carries on."
+                     carries on.{set}"
                 ))
                 .arg(thread_arg(true))
                 .arg(Arg::new("runner").long("runner").value_name("RUNNER").help(format!(
@@ -212,9 +219,9 @@ pub(super) fn command() -> Command {
     }
     let [exec, cp] = exec_and_cp(false);
     Command::new("bottle")
-        .about("Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.")
+        .about("Threads of work in bottles: each one a bottle, a lane for its commits, and an agent.")
         .long_about(
-            "Threads of work in bottles: each one a bottle, a lane for its commits, and Claude.\n\nWith no \
+            "Threads of work in bottles: each one a bottle, a lane for its commits, and an agent.\n\nWith no \
              command, a TUI of your repos and their threads: what threads propose to the notes they share, \
              waiting for your review, the notes themselves, and each thread's branches. \
              In a repo it starts in that repo's view, elsewhere in the global one. Without a \
@@ -225,7 +232,7 @@ pub(super) fn command() -> Command {
                 .about("start a thread")
                 .long_about(
                     "Start a thread in the repo you're in: a bottle for it, and a lane for its commits, fetched from \
-                     the remote bottle/THREAD. Then `bottle claude THREAD` or `bottle shell THREAD` to work in it.",
+                     the remote bottle/THREAD. Then `bottle agent THREAD` or `bottle shell THREAD` to work in it.",
                 )
                 .arg(
                     Arg::new("thread")
@@ -252,7 +259,7 @@ pub(super) fn command() -> Command {
                      on their disks is kept, installed packages and build output too; only running processes are \
                      lost. Its agent isn't asked to get ready, and carries on with its conversation. No snapshot \
                      is taken. It stays stopped until a command for it: `bottle start`, or one that starts it \
-                     first, as `bottle claude` does.",
+                     first, as `bottle agent` does.",
                 )
                 .arg(thread_arg(true)),
         )
@@ -262,8 +269,8 @@ pub(super) fn command() -> Command {
                 .about("start a stopped thread or resume a paused one, without attaching")
                 .long_about(
                     "Bring the thread to running without attaching to it: its bottle started, if it's stopped, or \
-                     resumed from its snapshot in a new one, if it's paused. Nothing runs in it, Claude included, \
-                     until `bottle claude` or `bottle shell`.",
+                     resumed from its snapshot in a new one, if it's paused. Nothing runs in it, its agent included, \
+                     until `bottle agent` or `bottle shell`.",
                 )
                 .arg(thread_arg(true))
                 .arg(Arg::new("runner").long("runner").value_name("RUNNER").help(format!(
@@ -279,9 +286,9 @@ pub(super) fn command() -> Command {
                 .about("snapshot a thread and delete its bottle")
                 .long_about(
                     "Snapshot the thread -- its workspace, every branch and stash, uncommitted changes, and \
-                     Claude's conversation -- and delete its bottle. Only running processes are lost. Its agent \
+                     its agent's conversation -- and delete its bottle. Only running processes are lost. Its agent \
                      is asked first to get ready, and the snapshot waits for it to say it is; --force doesn't \
-                     ask. `bottle claude` or `bottle shell` resumes it, in a new bottle made from the repo's spec \
+                     ask. `bottle agent` or `bottle shell` resumes it, in a new bottle made from the repo's spec \
                      as it is then.",
                 )
                 .arg(thread_arg(true))

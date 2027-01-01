@@ -231,6 +231,7 @@ impl RepoFeature {
             cache: None,
             build_cache: vec![],
             apt: self.apt.clone(),
+            agent: None,
             required_options: vec![],
             context: String::new(),
             overrides: BTreeMap::new(),

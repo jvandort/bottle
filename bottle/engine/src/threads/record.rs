@@ -53,7 +53,7 @@ pub struct Thread {
     /// Its sidecar, if it has one: what that has that the repo's for them (Zone::spec_for) doesn't.
     pub sidecar: Option<Settings>,
     /// Where its bottles have its repo checked out: chosen as it's made, and kept (others::place), as
-    /// Claude's conversation, its snapshot, and what its agent knows are all of that path. Unsaid,
+    /// its agent's conversation, its snapshot, and what its agent knows are all of that path. Unsaid,
     /// it's WORKSPACE itself, as every thread's was once.
     #[serde(default = "workspace", skip_serializing_if = "is_workspace")]
     pub workspace: String,
@@ -270,8 +270,8 @@ pub(super) fn save(
 
 /// The bytes the thread's snapshot takes up; None if it has none.
 pub fn snapshot_size(zone: &Zone, thread: &Thread) -> Option<u64> {
-    // A slot is the record and the snapshot: each checkout's archive, Claude's, and the work found
-    // as it was paused.
+    // A slot is the record and the snapshot: each checkout's archive, each agent's, and the work
+    // found as it was paused.
     let slot = snapshot(zone, thread)?;
     Some(
         fs::read_dir(&slot)
@@ -286,10 +286,9 @@ pub fn snapshot_size(zone: &Zone, thread: &Thread) -> Option<u64> {
     )
 }
 
-/// When the thread's snapshot was taken (its Claude archive written, the last of it); None if it
-/// has none.
+/// When the thread's snapshot was taken; None if it has none.
 pub fn snapshot_taken(zone: &Zone, thread: &Thread) -> Option<f64> {
-    let written = fs::metadata(snapshot(zone, thread)?.join(snapshots::CLAUDE_ARCHIVE))
+    let written = fs::metadata(snapshots::taken(&snapshot(zone, thread)?)?)
         .and_then(|m| m.modified())
         .ok()?;
     Some(
@@ -300,10 +299,10 @@ pub fn snapshot_taken(zone: &Zone, thread: &Thread) -> Option<f64> {
     )
 }
 
-/// The slot holding the thread's snapshot, if it has one: every snapshot has Claude's archive.
+/// The slot holding the thread's snapshot, if it has one.
 pub(super) fn snapshot(zone: &Zone, thread: &Thread) -> Option<PathBuf> {
     store::current_slot(&directory(zone, &thread.name))
-        .filter(|slot| slot.join(snapshots::CLAUDE_ARCHIVE).exists())
+        .filter(|slot| snapshots::taken(slot).is_some())
 }
 
 /// The thread whose bottle is `bottle`, and its zone.

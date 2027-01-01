@@ -1,4 +1,4 @@
-//! Snapshots: what a paused thread keeps of its bottle, in an archive per mount and one of Claude's.
+//! Snapshots: what a paused thread keeps of its bottle, in an archive per mount and one per agent.
 //!
 //! Each mount is archived the same way, by its path in the bottle: `workspace-app.tar.gz` is
 //! /workspace/app (and `workspace.tar.gz` /workspace, an older thread's), `notes.tar.gz` /notes, and
@@ -18,12 +18,19 @@
 //! so the alternates file still points at the objects it borrows. A worktree outside the checkout
 //! is archived by its path, and comes back there.
 //!
-//! `claude.tar.gz` is ~/.claude, less what's only cache: the conversation, its subagents and
-//! memory, /rewind's file history, the prompt history, and settings.json, with the choices made in
-//! the thread (`/model` and the like). settings.json comes back whole, over the one the claude
-//! feature wrote into the new image, so a change to that feature's options since reaches a thread
-//! only when it's started afresh; the feature rarely changes, and threads don't live long. Leaving
-//! out by name means a new kind of Claude Code state is kept without anyone having to notice it.
+//! Each agent the bottle has is archived by its feature's name, the directory its feature says it
+//! keeps its state in, less what that says to leave out. `claude.tar.gz` is ~/.claude, less what's
+//! only cache: the conversation, its subagents and memory, /rewind's file history, the prompt
+//! history, and settings.json, with the choices made in the thread (`/model` and the like).
+//! settings.json comes back whole, over the one the claude feature wrote into the new image, so a
+//! change to that feature's options since reaches a thread only when it's started afresh; the
+//! feature rarely changes, and threads don't live long. Leaving out by name means a new kind of
+//! Claude Code state is kept without anyone having to notice it. The archive of an agent the bottle
+//! hasn't any more is kept from the snapshot before, for a bottle that has it again.
+//!
+//! `taken`, an empty file, is written once the agents are archived. Every snapshot has it, and its
+//! time is the snapshot's. A snapshot from before there was a `taken` has `claude.tar.gz` for that,
+//! whatever its bottle had.
 //!
 //! Restoring them gets back the exact checkouts and conversation; a pause loses only running
 //! processes. A restored checkout is then pointed at the new bottle's objects and remotes
@@ -42,12 +49,16 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::features::{self, AgentState};
 use crate::shell::quote as q;
 
-pub const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
-/// What a checkout's archive's name ends in.
+/// What every snapshot has, written as it's taken.
+pub const TAKEN: &str = "taken";
+/// What one from before TAKEN has in its place.
+const CLAUDE_ARCHIVE: &str = "claude.tar.gz";
+/// What a checkout's archive's name ends in, and an agent's.
 const ARCHIVE: &str = ".tar.gz";
 /// The workspace's branches and whether it had changes, as the bottle saw them at pause.
 pub const WORK: &str = "work.txt";
@@ -72,23 +83,27 @@ pub fn work_name(path: &str) -> String {
     )
 }
 
-/// Whether `name`, a file in a thread's slot, is there for one checkout, and goes when the thread
-/// no longer has it: any archive but Claude's, or the work found in another repo's.
-pub fn is_a_checkouts(name: &str) -> bool {
-    (name.ends_with(ARCHIVE) && name != CLAUDE_ARCHIVE) || name.starts_with(OTHER_WORK)
+/// The name of the archive of agent `id`.
+pub fn agent_archive(id: &str) -> String {
+    format!("{id}{ARCHIVE}")
 }
 
-/// ~/.claude's files that are only cache, and CLAUDE.md: a link to the ~/BOTTLE.md that every
-/// bottle writes afresh.
-const CLAUDE_LEFT_OUT: [&str; 7] = [
-    "CLAUDE.md",
-    "plugins",
-    "cache",
-    "telemetry",
-    "policy-limits*",
-    "remote-settings.json",
-    "backups",
-];
+/// Whether `name`, a file in a thread's slot, is there for one checkout, and goes when the thread
+/// no longer has it: any archive but an agent's, or the work found in another repo's.
+pub fn is_a_checkouts(name: &str) -> bool {
+    match name.strip_suffix(ARCHIVE) {
+        Some(id) => !features::agents().iter().any(|a| a == id),
+        None => name.starts_with(OTHER_WORK),
+    }
+}
+
+/// The file in `slot` that's there if a snapshot is, and was written as it was taken.
+pub fn taken(slot: &Path) -> Option<PathBuf> {
+    [TAKEN, CLAUDE_ARCHIVE]
+        .iter()
+        .map(|name| slot.join(name))
+        .find(|file| file.exists())
+}
 
 /// Writes `workspace`'s archive to stdout. Tracked files since deleted are skipped, and so are
 /// untracked files bigger than `max` bytes, if it's given.
@@ -270,18 +285,23 @@ const SLIM: &str = r#"( cd "$p/.git/objects/pack" && t=$(mktemp -d) || exit 0
   git prune-packed -q
 ) || true"#;
 
-pub fn claude_out() -> String {
-    let excludes: Vec<String> = CLAUDE_LEFT_OUT
-        .iter()
-        .map(|n| format!("--exclude='./{n}'"))
+/// Writes an agent's archive to stdout.
+pub fn agent_out(state: &AgentState) -> String {
+    let excludes: String = (state.exclude.iter())
+        .map(|n| format!("--exclude='./{n}' "))
         .collect();
-    format!(
-        "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -czf - {} .",
-        excludes.join(" ")
-    )
+    format!("{} && tar -czf - {excludes}.", agent_cd(state))
 }
 
-pub const CLAUDE_IN: &str = "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -xzf -";
+/// Puts the archive on stdin over what the agent has there.
+pub fn agent_in(state: &AgentState) -> String {
+    format!("{} && tar -xzf -", agent_cd(state))
+}
+
+fn agent_cd(state: &AgentState) -> String {
+    let path = &state.path;
+    format!("mkdir -p \"$HOME/{path}\" && cd \"$HOME/{path}\"")
+}
 
 /// Fail unless `path` is a whole gzipped tar: read to the end, every member.
 pub fn check(path: &Path) -> Result<(), String> {
@@ -321,12 +341,13 @@ mod tests {
     }
 
     #[test]
-    fn every_archive_in_a_slot_but_claudes_is_a_checkouts_and_so_is_other_repos_work() {
+    fn every_archive_in_a_slot_but_an_agents_is_a_checkouts_and_so_is_other_repos_work() {
         assert_eq!(work_name("/workspace/app"), "work-workspace-app.txt");
         assert!(is_a_checkouts("workspace.tar.gz"));
         assert!(is_a_checkouts("workspace-app.tar.gz"));
         assert!(is_a_checkouts(&work_name("/workspace/app")));
-        assert!(!is_a_checkouts(CLAUDE_ARCHIVE));
+        assert!(!is_a_checkouts(&agent_archive("claude")));
+        assert!(!is_a_checkouts(TAKEN));
         assert!(!is_a_checkouts(WORK));
         assert!(!is_a_checkouts("thread.json"));
     }
@@ -346,7 +367,7 @@ mod tests {
             format!("p='/my work'\n{}\n{REBUILD}", crate::timing::AT)
         );
         assert_eq!(
-            claude_out(),
+            agent_out(&features::load("claude").unwrap().agent.unwrap().state),
             "mkdir -p \"$HOME/.claude\" && cd \"$HOME/.claude\" && tar -czf - --exclude='./CLAUDE.md' --exclude='./plugins' --exclude='./cache' --exclude='./telemetry' --exclude='./policy-limits*' --exclude='./remote-settings.json' --exclude='./backups' ."
         );
         let urls = BTreeMap::from([(
