@@ -188,6 +188,7 @@ fn a_thread_end_to_end() {
     a_private_address_is_refused_at_once(&e);
     git_through_bottle_host(&e);
     exec_carries_bytes_and_status(&e);
+    a_session_is_kept_from_the_oom_killer_and_what_it_runs_isnt(&e);
     the_network_after_a_restart_and_after_bottle_serve_restarts(&e);
 }
 
@@ -286,6 +287,23 @@ fn exec_carries_bytes_and_status(e: &EndToEnd) {
     assert_eq!(
         e.in_bottle(&["sh", "-c", "exit 7"], None).status.code(),
         Some(7)
+    );
+}
+
+/// Each in its cgroup, with its oom_score_adj (bottle-agent's memory.rs), some of its rounds later.
+fn a_session_is_kept_from_the_oom_killer_and_what_it_runs_isnt(e: &EndToEnd) {
+    let script =
+        "shpool attach --background --cmd \"sh -c 'sleep 61; :'\" oom </dev/null && sleep 2
+        ran=$(pgrep -f '^sleep 61')
+        session=$(ps -o ppid= -p $ran | tr -d ' ')
+        for pid in $session $ran $$; do echo $(cat /proc/$pid/cgroup /proc/$pid/oom_score_adj); done
+        shpool kill oom";
+    let said = e.ok(&["exec", THREAD, "--", "sh", "-c", script]);
+    let lines: Vec<&str> = said.lines().take(3).collect();
+    assert_eq!(
+        lines,
+        ["0::/core -900", "0::/work 0", "0::/work 0"],
+        "{said}"
     );
 }
 

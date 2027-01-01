@@ -17,6 +17,7 @@
 //! sorted every SORT, by name and by parent: a session is a child of shpool, whatever it's called,
 //! and a command run in one is in core only until the next round. What it allocated by then stays core's, as a cgroup's charges don't
 //! move with a process. core's are also the last the OOM killer picks (CORE_OOM_SCORE_ADJ).
+//! A process inherits that from its parent too, so it's taken back from one moved to work.
 
 use std::fs;
 use std::io;
@@ -33,6 +34,8 @@ const SESSIONS: &str = "shpool";
 
 /// core's oom_score_adj (-1000 to 1000): last, but not never, should the whole VM run out.
 const CORE_OOM_SCORE_ADJ: &str = "-900";
+/// What a process has unless it's given another.
+const DEFAULT_OOM_SCORE_ADJ: &str = "0";
 
 /// The most of the guest's memory core's use of is protected from reclaim: what's beyond it, if
 /// a session grows that far, is reclaimed like work's.
@@ -162,14 +165,24 @@ fn sort() {
         if in_group(&now, group) {
             continue;
         }
+        // Before it's moved: what it starts meanwhile is in core with it, and so is seen to next time.
+        let score = format!("/proc/{pid}/oom_score_adj");
+        if group == Group::Work && fs::read_to_string(&score).is_ok_and(|s| is_cores(&s)) {
+            let _ = write(&score, DEFAULT_OOM_SCORE_ADJ);
+        }
         let moved = write(
             &format!("{CGROUPS}/{}/cgroup.procs", group.name()),
             &pid.to_string(),
         );
         if moved.is_ok() && group == Group::Core {
-            let _ = write(&format!("/proc/{pid}/oom_score_adj"), CORE_OOM_SCORE_ADJ);
+            let _ = write(&score, CORE_OOM_SCORE_ADJ);
         }
     }
+}
+
+/// Whether /proc/PID/oom_score_adj's `content` is what core's have, rather than one of its own.
+fn is_cores(content: &str) -> bool {
+    content.trim_end() == CORE_OOM_SCORE_ADJ
 }
 
 /// Whether /proc/PID/cgroup's `content` says the process is in `group` (cgroup v2's one line,
@@ -223,6 +236,13 @@ mod tests {
         let process = Process::of("77 (a) S (b c) R 5 77 77 0").unwrap();
         assert_eq!((process.comm.as_str(), process.parent), ("a) S (b c", 5));
         assert_eq!(Process::of("77 (gone"), None);
+    }
+
+    #[test]
+    fn only_cores_oom_score_is_taken_back() {
+        assert!(is_cores("-900\n"));
+        assert!(!is_cores("0\n"));
+        assert!(!is_cores("500\n"));
     }
 
     #[test]
